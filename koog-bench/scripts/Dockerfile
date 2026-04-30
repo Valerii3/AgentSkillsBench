@@ -1,0 +1,40 @@
+# Sandbox image for koog-bench evaluation.
+# Provides: JDK 17 + Gradle 8.10 + Node 20 + Claude Code CLI
+# The koog-bench repo is mounted at /workspace at runtime.
+
+FROM eclipse-temurin:17-jdk-jammy
+
+ARG GRADLE_VERSION=8.10
+ARG NODE_MAJOR=20
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    GRADLE_HOME=/opt/gradle \
+    PATH=/opt/gradle/bin:/usr/local/bin:$PATH \
+    GRADLE_USER_HOME=/home/dev/.gradle
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        curl ca-certificates git unzip ripgrep jq python3 python3-pip \
+        build-essential \
+    && rm -rf /var/lib/apt/lists/*
+
+# Gradle
+RUN curl -fsSL "https://services.gradle.org/distributions/gradle-${GRADLE_VERSION}-bin.zip" -o /tmp/gradle.zip \
+ && unzip -q /tmp/gradle.zip -d /opt \
+ && mv "/opt/gradle-${GRADLE_VERSION}" /opt/gradle \
+ && rm /tmp/gradle.zip
+
+# Node + Claude Code CLI
+RUN curl -fsSL "https://deb.nodesource.com/setup_${NODE_MAJOR}.x" | bash - \
+ && apt-get install -y --no-install-recommends nodejs \
+ && rm -rf /var/lib/apt/lists/* \
+ && npm install -g @anthropic-ai/claude-code
+
+# Non-root dev user (matches old SWE-Skills-Bench convention)
+RUN useradd -m -u 1000 -s /bin/bash dev
+USER dev
+WORKDIR /workspace
+
+# Pre-warm gradle wrapper download path so first run is faster (best-effort)
+RUN gradle --version >/dev/null 2>&1 || true
+
+CMD ["/bin/bash"]
