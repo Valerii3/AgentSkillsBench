@@ -1,5 +1,5 @@
 # Sandbox image for koog-bench evaluation.
-# Provides: JDK 17 + Gradle 8.10 + Node 20 + Claude Code CLI
+# Provides: JDK 17 + Gradle 8.10 + Node 20 + Claude Code CLI + OpenAI Codex CLI
 # The koog-bench repo is mounted at /workspace at runtime.
 
 FROM eclipse-temurin:17-jdk-jammy
@@ -23,11 +23,11 @@ RUN curl -fsSL "https://services.gradle.org/distributions/gradle-${GRADLE_VERSIO
  && mv "/opt/gradle-${GRADLE_VERSION}" /opt/gradle \
  && rm /tmp/gradle.zip
 
-# Node + Claude Code CLI
+# Node + agent CLIs (Claude Code, OpenAI Codex)
 RUN curl -fsSL "https://deb.nodesource.com/setup_${NODE_MAJOR}.x" | bash - \
  && apt-get install -y --no-install-recommends nodejs \
  && rm -rf /var/lib/apt/lists/* \
- && npm install -g @anthropic-ai/claude-code
+ && npm install -g @anthropic-ai/claude-code @openai/codex
 
 # Non-root dev user (matches old SWE-Skills-Bench convention)
 RUN useradd -m -u 1000 -s /bin/bash dev

@@ -15,17 +15,21 @@ class Switch {
     fun isOn(): Boolean = state
 }
 
+@LLMDescription("Tools for controlling a switch")
 class SwitchTools(private val switch: Switch) : ToolSet {
     @Tool
     @LLMDescription("Switches the state of the switch")
-    fun switch(state: Boolean): String {
+    fun switch(
+        @LLMDescription("The state to set (true for on, false for off)")
+        state: Boolean
+    ): String {
         switch.switch(state)
         return "Switched to ${if (state) "on" else "off"}"
     }
 
     @Tool
     @LLMDescription("Returns the state of the switch")
-    fun switchState(state: Boolean): String =
+    fun switchState(): String =
         "Switch is ${if (switch.isOn()) "on" else "off"}"
 }
 

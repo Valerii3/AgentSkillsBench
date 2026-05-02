@@ -23,12 +23,17 @@ val taskIds = listOf(
     "02-switch",
     "03-tone",
     "04-calculator",
-    "05-transaction-analysis",
+    "05-functional-agent-tools",
     "06-money-transfer",
     "07-chat-memory",
     "08-structured-weather",
     "09-routing-via-graph",
     "10-routing-via-agents-as-tools",
+    "11-persistence-snapshot",
+    "12-opentelemetry-observability",
+    "13-tracing-filter",
+    "14-mcp-local-tool",
+    "15-rag-knowledge-base",
 )
 
 taskIds.forEach { id ->

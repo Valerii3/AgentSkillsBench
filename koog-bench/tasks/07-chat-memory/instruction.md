@@ -27,7 +27,7 @@ fun buildAgent(
 
 Hard requirements:
 
-- The agent MUST install the `ChatMemory` feature, wired to the `historyProvider`
+- The agent MUST add the `ChatMemory` feature, wired to the `historyProvider`
   passed in.
 - The agent MUST use a real `LLModel` (e.g. `OpenAIModels.Chat.GPT4oMini`).
 - No tools required; this task is about the feature wiring.

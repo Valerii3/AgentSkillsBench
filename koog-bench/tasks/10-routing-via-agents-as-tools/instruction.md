@@ -2,9 +2,12 @@
 
 ## Objective
 
-Same banking-routing problem as Task 09, but solved with the **agents-as-tools** pattern
-instead of subgraphs. A top-level "classifier" agent has a tool registry containing two
-nested `AIAgentService`s exposed as tools via `createAgentTool(...)`.
+Build a Koog banking agent that classifies the user's request as either a money
+**transfer** or a transaction **analytics** question, then delegates to a specialized
+sub-agent for that domain. Solve this with the **agents-as-tools** pattern: a top-level
+"classifier" agent has a tool registry containing two nested `AIAgentService`s exposed as
+tools via `createAgentTool(...)`. The classifier picks which nested agent to invoke; each
+nested agent owns its own toolset for its domain.
 
 ## Required entry point
 

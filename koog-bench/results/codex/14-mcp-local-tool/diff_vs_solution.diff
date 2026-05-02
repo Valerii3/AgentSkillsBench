@@ -1,0 +1,66 @@
+diff -ruN --label solution/14-mcp-local-tool --label submission/14-mcp-local-tool /Users/Valerii.Ovchinnikov/Documents/repo/Thesis/AgentSkillsBench/koog-bench/tasks/14-mcp-local-tool/solution/.gitkeep /Users/Valerii.Ovchinnikov/Documents/repo/Thesis/AgentSkillsBench/koog-bench/tasks/14-mcp-local-tool/submission/.gitkeep
+--- solution/14-mcp-local-tool
++++ submission/14-mcp-local-tool
+@@ -0,0 +1 @@
++
+diff -ruN --label solution/14-mcp-local-tool --label submission/14-mcp-local-tool /Users/Valerii.Ovchinnikov/Documents/repo/Thesis/AgentSkillsBench/koog-bench/tasks/14-mcp-local-tool/solution/src/main/kotlin/koogbench/task14/Agent.kt /Users/Valerii.Ovchinnikov/Documents/repo/Thesis/AgentSkillsBench/koog-bench/tasks/14-mcp-local-tool/submission/src/main/kotlin/koogbench/task14/Agent.kt
+--- solution/14-mcp-local-tool
++++ submission/14-mcp-local-tool
+@@ -2,24 +2,51 @@
+ 
+ import ai.koog.agents.core.agent.AIAgent
+ import ai.koog.agents.core.agent.GraphAIAgent
++import ai.koog.agents.core.agent.config.AIAgentConfig
++import ai.koog.agents.core.dsl.builder.forwardTo
++import ai.koog.agents.core.dsl.builder.strategy
++import ai.koog.agents.core.dsl.extension.nodeExecuteMultipleTools
++import ai.koog.agents.core.dsl.extension.nodeLLMRequestMultiple
++import ai.koog.agents.core.dsl.extension.nodeLLMSendMultipleToolResults
++import ai.koog.agents.core.dsl.extension.onAssistantMessage
++import ai.koog.agents.core.dsl.extension.onMultipleToolCalls
+ import ai.koog.agents.mcp.McpToolRegistryProvider
+ import ai.koog.agents.mcp.fromProcess
++import ai.koog.prompt.dsl.prompt
+ import ai.koog.prompt.executor.clients.openai.OpenAIModels
+ import ai.koog.prompt.executor.model.PromptExecutor
+ 
++private val mcpStrategy = strategy<String, String>("mcp-stdio-tools") {
++    val callLLM by nodeLLMRequestMultiple()
++    val executeTools by nodeExecuteMultipleTools(parallelTools = true)
++    val sendResults by nodeLLMSendMultipleToolResults()
++
++    edge(nodeStart forwardTo callLLM)
++    edge((callLLM forwardTo nodeFinish) transformed { it.first() } onAssistantMessage { true })
++    edge((callLLM forwardTo executeTools) onMultipleToolCalls { true })
++    edge(executeTools forwardTo sendResults)
++    edge((sendResults forwardTo executeTools) onMultipleToolCalls { true })
++    edge((sendResults forwardTo nodeFinish) transformed { it.first() } onAssistantMessage { true })
++}
++
+ suspend fun buildAgent(
+     executor: PromptExecutor,
+     stdioMcpProcess: Process,
+     installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
+ ): AIAgent<String, String> {
+-    val mcpTools = McpToolRegistryProvider.fromProcess(stdioMcpProcess)
+-
++    val toolRegistry = McpToolRegistryProvider.fromProcess(stdioMcpProcess)
++    val cfg = AIAgentConfig(
++        prompt = prompt("mcp-stdio") {
++            system("Use available MCP tools to answer questions about accounts.")
++        },
++        model = OpenAIModels.Chat.GPT4oMini,
++        maxAgentIterations = 50,
++    )
+     return AIAgent(
+         promptExecutor = executor,
+-        llmModel = OpenAIModels.Chat.GPT4oMini,
+-        systemPrompt = "Use available MCP tools to answer questions about accounts.",
+-        temperature = 0.0,
+-        toolRegistry = mcpTools,
++        strategy = mcpStrategy,
++        agentConfig = cfg,
++        toolRegistry = toolRegistry,
+     ) {
+         installExtraFeatures()
+     }

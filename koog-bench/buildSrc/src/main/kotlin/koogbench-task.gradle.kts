@@ -29,12 +29,14 @@ val submissionSourceSet = sourceSets.create("submission") {
 
 val goldenTestSources = sourceSets.create("goldenTest") {
     java.srcDir("tests/src/test/kotlin")
+    resources.srcDir("tests/src/test/resources")
     compileClasspath += solutionSourceSet.output
     runtimeClasspath += solutionSourceSet.output
 }
 
 val submissionTestSources = sourceSets.create("submissionTest") {
     java.srcDir("tests/src/test/kotlin")
+    resources.srcDir("tests/src/test/resources")
     compileClasspath += submissionSourceSet.output
     runtimeClasspath += submissionSourceSet.output
 }

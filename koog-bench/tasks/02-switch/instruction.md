@@ -35,7 +35,7 @@ Hard requirements:
   - `fun isOn(): Boolean` — reads internal state.
 - Register two tools using `ToolSet` + `@Tool`/`@LLMDescription`:
   - Tool name **`switch`** with one boolean argument **`state`** — calls `switch.switch(state)` and returns a confirmation string.
-  - Tool name **`switchState`** with one boolean argument (any name) — returns a string of the form `"Switch is on"` or `"Switch is off"` based on `switch.isOn()`.
+  - Tool name **`switchState`** with no arguments — returns a string of the form `"Switch is on"` or `"Switch is off"` based on `switch.isOn()`.
 - The agent MUST construct its `ToolRegistry` from `SwitchTools(switch).asTools()`.
 - Forward `installExtraFeatures` to the agent.
 

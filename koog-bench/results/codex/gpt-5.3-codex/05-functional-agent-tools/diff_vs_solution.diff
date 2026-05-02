@@ -1,0 +1,110 @@
+diff -ruN --label solution/05-functional-agent-tools --label submission/05-functional-agent-tools /Users/Valerii.Ovchinnikov/Documents/repo/Thesis/AgentSkillsBench/koog-bench/tasks/05-functional-agent-tools/solution/.gitkeep /Users/Valerii.Ovchinnikov/Documents/repo/Thesis/AgentSkillsBench/koog-bench/tasks/05-functional-agent-tools/submission/.gitkeep
+--- solution/05-functional-agent-tools
++++ submission/05-functional-agent-tools
+@@ -0,0 +1 @@
++
+diff -ruN --label solution/05-functional-agent-tools --label submission/05-functional-agent-tools /Users/Valerii.Ovchinnikov/Documents/repo/Thesis/AgentSkillsBench/koog-bench/tasks/05-functional-agent-tools/solution/src/main/kotlin/koogbench/task05/Agent.kt /Users/Valerii.Ovchinnikov/Documents/repo/Thesis/AgentSkillsBench/koog-bench/tasks/05-functional-agent-tools/submission/src/main/kotlin/koogbench/task05/Agent.kt
+--- solution/05-functional-agent-tools
++++ submission/05-functional-agent-tools
+@@ -3,31 +3,36 @@
+ import ai.koog.agents.core.agent.AIAgent
+ import ai.koog.agents.core.agent.FunctionalAIAgent
+ import ai.koog.agents.core.agent.functionalStrategy
++import ai.koog.agents.core.agent.config.AIAgentConfig
+ import ai.koog.agents.core.tools.ToolRegistry
+ import ai.koog.agents.core.tools.annotations.LLMDescription
+ import ai.koog.agents.core.tools.annotations.Tool
+ import ai.koog.agents.core.tools.reflect.ToolSet
++import ai.koog.prompt.dsl.prompt
+ import ai.koog.prompt.executor.clients.openai.OpenAIModels
+ import ai.koog.prompt.executor.model.PromptExecutor
+ 
+ class Notebook {
+     private val notes = mutableListOf<String>()
+ 
+-    fun add(note: String) { notes += note }
++    fun add(note: String) {
++        notes.add(note)
++    }
++
+     fun list(): List<String> = notes.toList()
+-    fun search(query: String): List<String> =
+-        notes.filter { it.contains(query, ignoreCase = true) }
+-    fun clear() { notes.clear() }
++
++    fun search(query: String): List<String> = notes.filter { it.contains(query, ignoreCase = true) }
++
++    fun clear() {
++        notes.clear()
++    }
+ }
+ 
+ @LLMDescription("Tools for managing the user's notebook")
+ class NotebookTools(private val notebook: Notebook) : ToolSet {
+-
+     @Tool
+     @LLMDescription("Append a note to the notebook")
+-    fun addNote(
+-        @LLMDescription("Content of the note to add") content: String,
+-    ): String {
++    fun addNote(@LLMDescription("Content of the note to add") content: String): String {
+         notebook.add(content)
+         return "Added note: $content"
+     }
+@@ -41,9 +46,7 @@
+ 
+     @Tool
+     @LLMDescription("Return notes that contain the given query substring (case-insensitive)")
+-    fun searchNotes(
+-        @LLMDescription("Substring to look for in stored notes") query: String,
+-    ): String {
++    fun searchNotes(@LLMDescription("Substring to look for in stored notes") query: String): String {
+         val matches = notebook.search(query)
+         return if (matches.isEmpty()) "No notes match '$query'" else matches.joinToString("\n")
+     }
+@@ -61,25 +64,31 @@
+     notebook: Notebook,
+     installExtraFeatures: FunctionalAIAgent.FeatureContext.() -> Unit = {},
+ ): AIAgent<String, String> {
+-    val toolRegistry = ToolRegistry {
+-        tools(NotebookTools(notebook).asTools())
++    val toolRegistry = ToolRegistry { tools(NotebookTools(notebook).asTools()) }
++
++    val strategy = functionalStrategy<String, String> { input ->
++        var responses = requestLLMMultiple(input)
++        while (containsToolCalls(responses)) {
++            val calls = extractToolCalls(responses)
++            val results = executeMultipleTools(calls)
++            responses = sendMultipleToolResults(results)
++        }
++        asAssistantMessage(responses.single()).content
+     }
+ 
++    val cfg = AIAgentConfig(
++        prompt = prompt("notebook-agent") {
++            system("Use notebook tools to manage the user's notes.")
++        },
++        model = OpenAIModels.Chat.GPT4oMini,
++        maxAgentIterations = 50,
++    )
++
+     return AIAgent(
+         promptExecutor = executor,
+-        llmModel = OpenAIModels.Chat.GPT4oMini,
+-        systemPrompt = "Use notebook tools to manage the user's notes.",
+-        temperature = 0.0,
++        agentConfig = cfg,
++        strategy = strategy,
+         toolRegistry = toolRegistry,
+-        strategy = functionalStrategy { input ->
+-            var responses = requestLLMMultiple(input)
+-            while (responses.containsToolCalls()) {
+-                val calls = extractToolCalls(responses)
+-                val results = executeMultipleTools(calls)
+-                responses = sendMultipleToolResults(results)
+-            }
+-            responses.single().asAssistantMessage().content
+-        },
+     ) {
+         installExtraFeatures()
+     }

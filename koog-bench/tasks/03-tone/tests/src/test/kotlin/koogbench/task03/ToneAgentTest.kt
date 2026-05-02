@@ -33,7 +33,7 @@ class ToneAgentTest {
     fun `positive routes to positive_tone_analyzer`() = runTest {
         val recorder = TraceRecorder()
         val mock = getMockExecutor {
-            mockLLMToolCall(ShadowPositive, ShadowPositive.Args(positiveText)) onRequestEquals positiveText
+            mockLLMToolCall(ShadowPositive, ShadowToneTool.Args(positiveText)) onRequestEquals positiveText
             mockLLMAnswer("The text has a positive tone.") onRequestContains "positive tone"
             mockLLMAnswer("Done.").asDefaultResponse
         }
@@ -50,7 +50,7 @@ class ToneAgentTest {
     fun `negative routes to negative_tone_analyzer`() = runTest {
         val recorder = TraceRecorder()
         val mock = getMockExecutor {
-            mockLLMToolCall(ShadowNegative, ShadowNegative.Args(negativeText)) onRequestEquals negativeText
+            mockLLMToolCall(ShadowNegative, ShadowToneTool.Args(negativeText)) onRequestEquals negativeText
             mockLLMAnswer("The text has a negative tone.") onRequestContains "negative tone"
             mockLLMAnswer("Done.").asDefaultResponse
         }
@@ -67,7 +67,7 @@ class ToneAgentTest {
     fun `neutral routes to neutral_tone_analyzer`() = runTest {
         val recorder = TraceRecorder()
         val mock = getMockExecutor {
-            mockLLMToolCall(ShadowNeutral, ShadowNeutral.Args(neutralText)) onRequestEquals neutralText
+            mockLLMToolCall(ShadowNeutral, ShadowToneTool.Args(neutralText)) onRequestEquals neutralText
             mockLLMAnswer("The text has a neutral tone.") onRequestContains "neutral tone"
             mockLLMAnswer("Done.").asDefaultResponse
         }

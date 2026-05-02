@@ -34,7 +34,7 @@ class CalculatorAgentTest {
     fun `single tool call answers 7 plus 5`() = runTest {
         val recorder = TraceRecorder()
         val mock = getMockExecutor {
-            mockLLMToolCall(ShadowPlus, ShadowPlus.Args(7f, 5f)) onRequestContains "7 plus 5"
+            mockLLMToolCall(ShadowPlus, ShadowMath.Args(7f, 5f)) onRequestContains "7 plus 5"
             mockLLMAnswer("The answer is 12.").asDefaultResponse
         }
         val agent = buildAgent(mock) {
@@ -51,9 +51,9 @@ class CalculatorAgentTest {
         val recorder = TraceRecorder()
         val mock = getMockExecutor {
             // First step: call plus(10, 20)
-            mockLLMToolCall(ShadowPlus, ShadowPlus.Args(10f, 20f)) onRequestContains "(10 + 20)"
+            mockLLMToolCall(ShadowPlus, ShadowMath.Args(10f, 20f)) onRequestContains "(10 + 20)"
             // After plus result, the prompt history will contain "30.0"; trigger multiply.
-            mockLLMToolCall(ShadowMultiply, ShadowMultiply.Args(30f, 2f)) onRequestContains "30.0"
+            mockLLMToolCall(ShadowMultiply, ShadowMath.Args(30f, 2f)) onRequestContains "30.0"
             mockLLMAnswer("The answer is 60.").asDefaultResponse
         }
         val agent = buildAgent(mock) {
@@ -71,9 +71,9 @@ class CalculatorAgentTest {
     fun `parallel calls dispatched in single LLM step`() = runTest {
         val recorder = TraceRecorder()
         @Suppress("UNCHECKED_CAST")
-        val pair1 = (ShadowPlus to ShadowPlus.Args(3f, 4f)) as Pair<Tool<ShadowMath.Args, *>, ShadowMath.Args>
+        val pair1 = (ShadowPlus to ShadowMath.Args(3f, 4f)) as Pair<Tool<ShadowMath.Args, *>, ShadowMath.Args>
         @Suppress("UNCHECKED_CAST")
-        val pair2 = (ShadowMinus to ShadowMinus.Args(8f, 2f)) as Pair<Tool<ShadowMath.Args, *>, ShadowMath.Args>
+        val pair2 = (ShadowMinus to ShadowMath.Args(8f, 2f)) as Pair<Tool<ShadowMath.Args, *>, ShadowMath.Args>
 
         val mock = getMockExecutor {
             mockLLMToolCall(listOf(pair1, pair2)) onRequestContains "at the same time"

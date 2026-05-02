@@ -1,0 +1,143 @@
+diff -ruN --label solution/15-rag-knowledge-base --label submission/15-rag-knowledge-base /Users/Valerii.Ovchinnikov/Documents/repo/Thesis/AgentSkillsBench/koog-bench/tasks/15-rag-knowledge-base/solution/.gitkeep /Users/Valerii.Ovchinnikov/Documents/repo/Thesis/AgentSkillsBench/koog-bench/tasks/15-rag-knowledge-base/submission/.gitkeep
+--- solution/15-rag-knowledge-base
++++ submission/15-rag-knowledge-base
+@@ -0,0 +1 @@
++
+diff -ruN --label solution/15-rag-knowledge-base --label submission/15-rag-knowledge-base /Users/Valerii.Ovchinnikov/Documents/repo/Thesis/AgentSkillsBench/koog-bench/tasks/15-rag-knowledge-base/solution/src/main/kotlin/koogbench/task15/Agent.kt /Users/Valerii.Ovchinnikov/Documents/repo/Thesis/AgentSkillsBench/koog-bench/tasks/15-rag-knowledge-base/submission/src/main/kotlin/koogbench/task15/Agent.kt
+--- solution/15-rag-knowledge-base
++++ submission/15-rag-knowledge-base
+@@ -4,7 +4,6 @@
+ import ai.koog.agents.core.agent.GraphAIAgent
+ import ai.koog.agents.core.tools.SimpleTool
+ import ai.koog.agents.core.tools.ToolRegistry
+-import ai.koog.agents.core.tools.annotations.LLMDescription
+ import ai.koog.embeddings.base.Vector
+ import ai.koog.prompt.executor.clients.openai.OpenAIModels
+ import ai.koog.prompt.executor.model.PromptExecutor
+@@ -15,69 +14,77 @@
+ 
+ data class KnowledgeDocument(val id: String, val text: String)
+ 
++@Serializable
++private data class SearchArgs(val query: String, val count: Int)
++
++private class HashingEmbedder(
++    private val dimension: Int = 64,
++) : DocumentEmbedder<KnowledgeDocument> {
++    override suspend fun embed(document: KnowledgeDocument): Vector = embedText(document.text)
++
++    override suspend fun embed(text: String): Vector = embedText(text)
++
++    override fun diff(a: Vector, b: Vector): Double = 1.0 - a.cosineSimilarity(b)
++
++    private fun embedText(text: String): Vector {
++        val values = DoubleArray(dimension)
++        for (token in tokenize(text)) {
++            val index = (token.hashCode() and Int.MAX_VALUE) % dimension
++            values[index] += 1.0
++        }
++        return Vector(values.toList())
++    }
++
++    private fun tokenize(text: String): List<String> =
++        text.lowercase()
++            .split(Regex("[^a-z0-9]+"))
++            .filter { it.isNotBlank() }
++}
++
++private class SearchKnowledgeBaseTool(
++    private val storage: InMemoryDocumentEmbeddingStorage<KnowledgeDocument>,
++) : SimpleTool<SearchArgs>(
++    SearchArgs.serializer(),
++    "search_knowledge_base",
++    "Search the knowledge base by similarity.",
++) {
++    override suspend fun execute(args: SearchArgs): String {
++        val limit = if (args.count > 0) args.count else 1
++        val request = SimilaritySearchRequest(
++            queryText = args.query,
++            limit = limit,
++            offset = 0,
++            minScore = null,
++            filterExpression = null,
++        )
++        val results = storage.search(request).filter { it.score.value > 0.0 }
++        if (results.isEmpty()) return "No relevant documents"
++
++        return results.joinToString(separator = "\n") { result ->
++            val document = result.document
++            "id: ${document.id}\ntext: ${document.text}"
++        }
++    }
++}
++
+ suspend fun buildAgent(
+     executor: PromptExecutor,
+     documents: List<KnowledgeDocument>,
+     installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
+ ): AIAgent<String, String> {
+-    val storage = InMemoryDocumentEmbeddingStorage(KnowledgeDocumentEmbedder())
++    val storage = InMemoryDocumentEmbeddingStorage(HashingEmbedder())
+     storage.add(documents)
+ 
+-    val toolRegistry = ToolRegistry {
+-        tool(SearchKnowledgeBaseTool(storage))
++    val toolRegistry = ToolRegistry().apply {
++        add(SearchKnowledgeBaseTool(storage))
+     }
+ 
+     return AIAgent(
+         promptExecutor = executor,
+         llmModel = OpenAIModels.Chat.GPT4oMini,
+-        systemPrompt = "Answer only from the knowledge base. Use the search tool before answering.",
+-        temperature = 0.0,
++        systemPrompt = "Answer questions using the knowledge base. Use the search_knowledge_base tool to retrieve relevant documents and cite their ids in your answer.",
+         toolRegistry = toolRegistry,
+     ) {
+         installExtraFeatures()
+-    }
+-}
+-
+-private class KnowledgeDocumentEmbedder : DocumentEmbedder<KnowledgeDocument> {
+-    override suspend fun embed(document: KnowledgeDocument): Vector = embed(document.text.lowercase())
+-
+-    override suspend fun embed(text: String): Vector = Vector(text.lowercase().map { it.code.toDouble() })
+-
+-    override fun diff(embedding1: Vector, embedding2: Vector): Double {
+-        val query = embedding1.values.map { it.toInt().toChar() }.joinToString("")
+-        val document = embedding2.values.map { it.toInt().toChar() }.joinToString("")
+-        return if (document.contains(query)) 0.0 else 1.0
+-    }
+-}
+-
+-private class SearchKnowledgeBaseTool(
+-    private val storage: InMemoryDocumentEmbeddingStorage<KnowledgeDocument>,
+-) : SimpleTool<SearchKnowledgeBaseTool.Args>(
+-    argsSerializer = Args.serializer(),
+-    name = "search_knowledge_base",
+-    description = "Search the local knowledge base",
+-) {
+-    @Serializable
+-    data class Args(
+-        @property:LLMDescription("Search query") val query: String,
+-        @property:LLMDescription("Maximum number of documents") val count: Int,
+-    )
+-
+-    override suspend fun execute(args: Args): String {
+-        val results = storage.search(
+-            SimilaritySearchRequest(
+-                queryText = args.query,
+-                limit = args.count,
+-                minScore = 0.5,
+-            )
+-        )
+-
+-        if (results.isEmpty()) {
+-            return "No relevant documents for: ${args.query}"
+-        }
+-
+-        return results.joinToString(separator = "\n") { result ->
+-            "${result.document.id}: ${result.document.text}"
+-        }
+     }
+ }

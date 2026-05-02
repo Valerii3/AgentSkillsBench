@@ -70,7 +70,7 @@ class PaymentStatusAgentTest {
             mockLLMToolCall(
                 ShadowPaymentStatusTool,
                 ShadowPaymentStatusTool.Args("T9999"),
-            ) onRequestContains "T9999"
+            ) onRequestContains "Look up transaction T9999"
             mockLLMAnswer("Cannot find a payment status for transaction T9999.").asDefaultResponse
         }
 

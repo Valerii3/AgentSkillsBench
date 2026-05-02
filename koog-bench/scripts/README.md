@@ -1,7 +1,11 @@
 # koog-bench eval pipeline
 
-End-to-end evaluation: spin up a Docker sandbox, give Claude Code the task
+End-to-end evaluation: spin up a Docker sandbox, give a coding agent the task
 instruction, let it write code into `submission/`, then run the rubric.
+
+Supported agents: `claude-code`, `codex`. Results are kept under
+`results/<agent>/...` so multiple agents can be benchmarked side-by-side and
+compared via `scripts/score.py`.
 
 ## Layout produced
 
@@ -9,47 +13,55 @@ instruction, let it write code into `submission/`, then run the rubric.
 results/
   claude-code/
     00-demo/
-      claude.log                     # full Claude CLI transcript (--print --verbose)
-      claude_thinking/
+      claude-code.log                # full CLI transcript
+      claude-code_thinking/
         home_dev_.claude_projects_..._<session>.jsonl   # structured tool_use stream
       compiles.log                   # one log per gradle/structural check
       smoke_test.log
     00-demo.rubric.json              # final scored result
+    _reports/grades.csv              # cumulative per-run log
+  codex/
+    00-demo/
+      codex.log
+      codex_thinking/                # *.jsonl from ~/.codex/sessions (if present)
+    00-demo.rubric.json
+    _reports/grades.csv
 ```
 
-The `claude_thinking/*.jsonl` files contain the assistant messages and `tool_use`
-records (Read/Write/Bash/Edit/…) — that's where you can see *which files* Claude
-read/wrote in machine-readable form.
+The `*_thinking/*.jsonl` files contain the agent's tool-use stream — that's
+where you can see *which files* the agent read/wrote in machine-readable form.
 
 ## One-time setup
 
 ```bash
-# 1. Sandbox image (JDK 17 + Gradle + Claude Code CLI)
+# 1. Sandbox image (JDK 17 + Gradle + Claude Code CLI + OpenAI Codex CLI)
 docker build -t koog-bench-sandbox:latest -f scripts/Dockerfile scripts/
 
 # 2. Python deps for the orchestrator
 pip install pyyaml
 
-# 3. Auth: export your Anthropic API key
-export ANTHROPIC_API_KEY=sk-ant-...
+# 3. Auth: export the API key for whichever agent you want to run
+export ANTHROPIC_API_KEY=sk-ant-...   # for --agent claude-code
+export OPENAI_API_KEY=sk-...          # for --agent codex
 ```
 
 ## Run the demo task
 
 ```bash
-# Full loop: build/start container, run Claude on instruction.md, grade.
-python3 scripts/eval.py 00-demo
+# Full loop: build/start container, run agent on instruction.md, grade.
+python3 scripts/eval.py 00-demo                    # default: claude-code
+python3 scripts/eval.py 00-demo --agent codex      # OpenAI Codex CLI
 ```
 
 Useful flags:
 
 | flag | purpose |
 |---|---|
-| `--skip-agent` | don't run Claude; just grade whatever is in `submission/` (good for checking the rubric / smoke-testing the image) |
+| `--agent NAME` | which coding agent to run (`claude-code` \| `codex`); also segregates output under `results/<agent>/` |
+| `--skip-agent` | don't run the agent; just grade whatever is in `submission/` (good for checking the rubric / smoke-testing the image) |
 | `--keep-container` | leave container alive after eval (so you can `docker exec` in to debug) |
 | `--no-cache-mount` | don't mount `~/.koog-bench-gradle-cache`; fully isolated but slow first run |
-| `--agent-timeout N` | seconds Claude is allowed (default 900) |
-| `--agent NAME` | folder name under `results/` (default `claude-code`) |
+| `--agent-timeout N` | seconds the agent is allowed (default 900) |
 
 ## How it works
 
@@ -65,12 +77,17 @@ Useful flags:
 6. Emits `results/<agent>/<id>.rubric.json` in the same shape `scripts/score.py`
    already understands.
 
-## Loop over all tasks
+## Loop over all tasks (one or more agents)
 
 ```bash
-for t in $(yq '.tasks[].id' bench.config.yaml | tr -d '"'); do
-    python3 scripts/eval.py "$t"
+# Run every task once per agent. Each agent gets its own results/<agent>/ folder.
+for agent in claude-code codex; do
+    for t in $(yq '.tasks[].id' bench.config.yaml | tr -d '"'); do
+        python3 scripts/eval.py "$t" --agent "$agent"
+    done
 done
+
+# Cross-agent leaderboard (one row per agent, one column per task).
 python3 scripts/score.py results/ > leaderboard.csv
 ```
 

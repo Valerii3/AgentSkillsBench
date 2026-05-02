@@ -20,17 +20,21 @@ import ai.koog.prompt.executor.model.PromptExecutor
 
 @LLMDescription("Tools for basic calculator operations")
 class CalculatorTools : ToolSet {
-    @Tool @LLMDescription("Adds two numbers")
-    fun plus(@LLMDescription("a") a: Float, @LLMDescription("b") b: Float): String = (a + b).toString()
+    @Tool 
+    @LLMDescription("Adds two numbers")
+    fun plus(@LLMDescription("first number") a: Float, @LLMDescription("second number") b: Float): String = (a + b).toString()
 
-    @Tool @LLMDescription("Subtracts second from first")
-    fun minus(@LLMDescription("a") a: Float, @LLMDescription("b") b: Float): String = (a - b).toString()
+    @Tool 
+    @LLMDescription("Subtracts second from first")
+    fun minus(@LLMDescription("first number") a: Float, @LLMDescription("second number") b: Float): String = (a - b).toString()
 
-    @Tool @LLMDescription("Divides first by second")
-    fun divide(@LLMDescription("a") a: Float, @LLMDescription("b") b: Float): String = (a / b).toString()
+    @Tool 
+    @LLMDescription("Divides first by second")
+    fun divide(@LLMDescription("first number") a: Float, @LLMDescription("second number") b: Float): String = (a / b).toString()
 
-    @Tool @LLMDescription("Multiplies two numbers")
-    fun multiply(@LLMDescription("a") a: Float, @LLMDescription("b") b: Float): String = (a * b).toString()
+    @Tool 
+    @LLMDescription("Multiplies two numbers")
+    fun multiply(@LLMDescription("first number") a: Float, @LLMDescription("second number") b: Float): String = (a * b).toString()
 }
 
 private val calcStrategy = strategy<String, String>("calculator") {
