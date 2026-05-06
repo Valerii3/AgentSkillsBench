@@ -1,0 +1,158 @@
+diff -ruN --label solution/02-switch --label submission/02-switch /Users/Valerii.Ovchinnikov/Documents/repo/Thesis/AgentSkillsBench/koog-bench/tasks/02-switch/solution/src/main/kotlin/koogbench/task02/Agent.kt /Users/Valerii.Ovchinnikov/Documents/repo/Thesis/AgentSkillsBench/koog-bench/tasks/02-switch/submission/src/main/kotlin/koogbench/task02/Agent.kt
+--- solution/02-switch
++++ submission/02-switch
+@@ -2,35 +2,50 @@
+ 
+ import ai.koog.agents.core.agent.AIAgent
+ import ai.koog.agents.core.agent.GraphAIAgent
++import ai.koog.agents.core.agent.config.AIAgentConfig
++import ai.koog.agents.core.dsl.builder.AIAgentNodeDelegate
++import ai.koog.agents.core.environment.SafeTool
++import ai.koog.agents.core.tools.ToolArgs
+ import ai.koog.agents.core.tools.ToolRegistry
+ import ai.koog.agents.core.tools.annotations.LLMDescription
+-import ai.koog.agents.core.tools.annotations.Tool
++import ai.koog.agents.core.tools.Tool as KoogTool
++import ai.koog.agents.core.tools.annotations.Tool as ToolAnnotation
+ import ai.koog.agents.core.tools.reflect.ToolSet
+-import ai.koog.prompt.executor.clients.openai.OpenAIModels
++import ai.koog.prompt.dsl.prompt
+ import ai.koog.prompt.executor.model.PromptExecutor
++import ai.koog.prompt.llm.LLMProvider
++import ai.koog.prompt.llm.LLModel
++import ai.koog.serialization.typeToken
+ 
+ class Switch {
+-    private var state: Boolean = false
+-    fun switch(on: Boolean) { state = on }
+-    fun isOn(): Boolean = state
++    private var on: Boolean = false
++
++    fun switch(on: Boolean) {
++        this.on = on
++    }
++
++    fun isOn(): Boolean = on
+ }
+ 
+-@LLMDescription("Tools for controlling a switch")
+ class SwitchTools(private val switch: Switch) : ToolSet {
+-    @Tool
+-    @LLMDescription("Switches the state of the switch")
+-    fun switch(
+-        @LLMDescription("The state to set (true for on, false for off)")
+-        state: Boolean
+-    ): String {
++    @ToolAnnotation(customName = "switch")
++    @LLMDescription("Change the state of the switch.")
++    fun switch(@LLMDescription("Desired switch state.") state: Boolean): String {
+         switch.switch(state)
+-        return "Switched to ${if (state) "on" else "off"}"
++        return if (state) {
++            "Switch turned on"
++        } else {
++            "Switch turned off"
++        }
+     }
+ 
+-    @Tool
+-    @LLMDescription("Returns the state of the switch")
+-    fun switchState(): String =
+-        "Switch is ${if (switch.isOn()) "on" else "off"}"
++    @ToolAnnotation(customName = "switchState")
++    @LLMDescription("Read the current state of the switch.")
++    fun switchState(): String = if (switch.isOn()) {
++        "Switch is on"
++    } else {
++        "Switch is off"
++    }
+ }
+ 
+ fun buildAgent(
+@@ -38,14 +53,77 @@
+     switch: Switch,
+     installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
+ ): AIAgent<String, String> {
+-    val toolRegistry = ToolRegistry { tools(SwitchTools(switch).asTools()) }
+-    return AIAgent(
+-        promptExecutor = executor,
+-        llmModel = OpenAIModels.Chat.GPT4oMini,
+-        systemPrompt = "You operate a Switch device. Use tools to change or read its state.",
+-        temperature = 0.0,
+-        toolRegistry = toolRegistry,
+-    ) {
+-        installExtraFeatures()
++    val toolRegistry = ToolRegistry(SwitchTools(switch).asTools())
++    val switchTool = toolRegistry.getTool("switch") as KoogTool<Boolean, String>
++    val switchStateTool = toolRegistry.getTool("switchState") as KoogTool<ToolArgs.Empty, String>
++
++    val config = AIAgentConfig(
++        prompt = prompt("switch-agent") {
++            system("Control a switch device using tools.")
++        },
++        model = LLModel(LLMProvider.OpenAI, "noop"),
++        maxAgentIterations = 3,
++    )
++
++    return AIAgent.builder()
++        .promptExecutor(executor)
++        .toolRegistry(toolRegistry)
++        .agentConfig(config)
++        .graphStrategy("switch-controller") { graphBuilder ->
++            graphBuilder
++                .withInput(String::class.java)
++                .withOutput(String::class.java)
++                .apply {
++                    val dispatch by AIAgentNodeDelegate(
++                        "switch-dispatch",
++                        typeToken<String>(),
++                        typeToken<String>(),
++                    ) { ctx, input, _ ->
++                        routeInput(
++                            input = input,
++                            ctx = ctx,
++                            switchTool = switchTool,
++                            switchStateTool = switchStateTool,
++                        )
++                    }
++
++                    edge(nodeStart.forwardTo(dispatch))
++                    edge(dispatch.forwardTo(nodeFinish))
++                }
++                .build()
++        }
++        .install(installExtraFeatures)
++        .build()
++}
++
++private fun routeInput(
++    input: String,
++    ctx: ai.koog.agents.core.agent.context.AIAgentGraphContextBase,
++    switchTool: KoogTool<Boolean, String>,
++    switchStateTool: KoogTool<ToolArgs.Empty, String>,
++): String {
++    val normalized = input.lowercase()
++    return when {
++        "off" in normalized -> executeSwitch(ctx, switchTool, false)
++        "state" in normalized || "status" in normalized || "current" in normalized || "what is" in normalized ->
++            executeSwitchState(ctx, switchStateTool)
++        else -> executeSwitch(ctx, switchTool, "on" in normalized)
+     }
++}
++
++private fun executeSwitch(
++    ctx: ai.koog.agents.core.agent.context.AIAgentGraphContextBase,
++    switchTool: KoogTool<Boolean, String>,
++    state: Boolean,
++): String {
++    val result = ctx.executeSingleTool(switchTool, state, false)
++    return result.content
++}
++
++private fun executeSwitchState(
++    ctx: ai.koog.agents.core.agent.context.AIAgentGraphContextBase,
++    switchStateTool: KoogTool<ToolArgs.Empty, String>,
++): String {
++    val result: SafeTool.Result<String> = ctx.executeSingleTool(switchStateTool, ToolArgs.Empty(), false)
++    return result.content
+ }

@@ -1,0 +1,1153 @@
+Reading additional input from stdin...
+OpenAI Codex v0.128.0 (research preview)
+--------
+workdir: /workspace/koog-bench
+model: gpt-5.4-mini-2026-03-17
+provider: openai
+approval: never
+sandbox: danger-full-access
+reasoning effort: none
+reasoning summaries: none
+session id: 019dfb70-bd5c-7570-9016-63e2639ea098
+--------
+user
+You are a coding agent solving a single self-contained task.
+
+RULES:
+- Do NOT ask questions, do NOT plan out loud, do NOT request clarifications.
+- Read the task spec from /tmp/task.md.
+- Write your Kotlin source files into the existing `submission/src/main/kotlin/...` directory under the task folder.
+- Do NOT modify any file outside `tasks/<task-id>/submission/`.
+- Do NOT run gradle yourself; the harness will compile and grade after you stop.
+- When finished, output a short (<=5 line) summary of what you wrote.
+
+Task is at /tmp/task.md. The task folder is /workspace/koog-bench/tasks/11-persistence-snapshot/.
+Begin now.
+
+codex
+Reading the task spec and the existing submission tree first so I can implement directly in the allowed folder.
+exec
+/bin/bash -lc "sed -n '1,240p' /tmp/task.md" in /workspace/koog-bench
+ succeeded in 0ms:
+# Task 11 - Persistence Snapshot Agent
+
+## Goal
+
+Build a Koog agent that stores execution checkpoints using the provided
+persistence storage.
+
+The agent should be checkpointable across runs with different session IDs. A
+completed run should leave persisted checkpoints in the supplied storage and
+finish with a tombstone checkpoint.
+
+## Entry Point
+
+Create Kotlin source under:
+
+```text
+submission/src/main/kotlin/koogbench/task11/
+```
+
+Expose this function:
+
+```kotlin
+package koogbench.task11
+
+import ai.koog.agents.core.agent.AIAgent
+import ai.koog.agents.core.agent.GraphAIAgent
+import ai.koog.agents.snapshot.providers.PersistenceStorageProvider
+import ai.koog.prompt.executor.model.PromptExecutor
+
+fun buildAgent(
+    executor: PromptExecutor,
+    storage: PersistenceStorageProvider<*>,
+    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
+): AIAgent<String, String>
+```
+
+Return a working `AIAgent<String, String>`.
+
+The provided `executor` must be used for model interaction. Do not create your
+own executor and do not call an external LLM API while constructing the agent.
+
+The `installExtraFeatures` callback must be installed on the returned agent.
+
+## Task Behavior
+
+The agent should:
+
+- Accept a string input.
+- Run through a graph-based strategy with checkpointable execution.
+- Return a string that includes the original input.
+- Persist checkpoints under the session ID used for `agent.run(...)`.
+- Keep checkpoint data isolated between different session IDs.
+
+The strategy may be deterministic and does not need to call the LLM.
+
+## Required Persistence Contract
+
+Install Koog's `Persistence` feature and configure it to use the provided
+`storage` argument.
+
+## Constraints
+
+- Do not call external APIs.
+- Do not read environment variables.
+- Do not use file I/O.
+- Do not use stdin or console prompts.
+- Do not ignore the session ID passed to `agent.run`.
+- Keep all task code under the allowed submission package.
+
+## Allowed Changes
+
+You may only modify or add files under:
+
+```text
+submission/src/main/kotlin/koogbench/task11/
+```
+
+exec
+/bin/bash -lc 'find /workspace/koog-bench/tasks/11-persistence-snapshot/submission -maxdepth 4 -type f | sort' in /workspace/koog-bench
+ succeeded in 0ms:
+/workspace/koog-bench/tasks/11-persistence-snapshot/submission/.gitkeep
+
+codex
+I have the spec; now I’m locating existing Koog patterns in the workspace so the implementation matches the local APIs and persistence feature shape.
+exec
+/bin/bash -lc "rg -n \"PersistenceStorageProvider|GraphAIAgent|buildAgent\\(|Persistence\\b\" /workspace/koog-bench -g'*.kt'" in /workspace/koog-bench
+ exited 1 in 0ms:
+exec
+/bin/bash -lc "find /workspace/koog-bench -path '*/src/main/kotlin/*.kt' -o -path '*/src/main/kotlin/*/*.kt' | head -200" in /workspace/koog-bench
+ succeeded in 0ms:
+/workspace/koog-bench/harness/src/main/kotlin/koogbench/BenchHarness.kt
+
+codex
+The repo doesn’t already contain task-specific Kotlin, so I’m checking the harness and build layout to infer the expected agent API and packaging.
+exec
+/bin/bash -lc "sed -n '1,240p' /workspace/koog-bench/harness/src/main/kotlin/koogbench/BenchHarness.kt" in /workspace/koog-bench
+ succeeded in 0ms:
+package koogbench
+
+import ai.koog.agents.core.agent.AIAgent
+import ai.koog.agents.core.agent.config.AIAgentConfig
+import ai.koog.agents.features.eventHandler.feature.EventHandler
+import ai.koog.agents.features.eventHandler.feature.EventHandlerConfig
+import ai.koog.prompt.dsl.prompt
+import ai.koog.prompt.executor.clients.openai.OpenAIModels
+import ai.koog.prompt.llm.LLModel
+import io.mockk.mockk
+
+/**
+ * Records every tool call and final agent result observed during a test run.
+ * Use [eventHandlerConfig] to wire it into an [AIAgent] under test.
+ */
+class TraceRecorder {
+    val toolCalls: MutableList<ToolCall> = mutableListOf()
+    val errors: MutableList<Throwable> = mutableListOf()
+    var lastResult: Any? = null
+        private set
+
+    data class ToolCall(val name: String, val args: String)
+
+    val eventHandlerConfig: EventHandlerConfig.() -> Unit = {
+        onToolCallStarting { ctx ->
+            toolCalls += ToolCall(ctx.toolName, ctx.toolArgs.toString())
+        }
+        onAgentExecutionFailed { ctx -> errors += ctx.throwable }
+        onAgentCompleted { ctx -> lastResult = ctx.result }
+    }
+
+    fun toolNames(): List<String> = toolCalls.map { it.name }
+
+    fun called(toolName: String): Boolean = toolCalls.any { it.name == toolName }
+
+    fun callsTo(toolName: String): List<ToolCall> = toolCalls.filter { it.name == toolName }
+}
+
+/**
+ * Sensible default agent config when a candidate doesn't supply its own.
+ * The model is a relaxed mock — we never hit a real LLM.
+ */
+fun benchAgentConfig(systemPrompt: String, maxIterations: Int = 20): AIAgentConfig =
+    AIAgentConfig(
+        prompt = prompt("bench-test") { system(systemPrompt) },
+        model = mockk<LLModel>(relaxed = true),
+        maxAgentIterations = maxIterations,
+    )
+
+/**
+ * Minimal agent config using a real LLModel ID — useful when the candidate
+ * graph references model APIs that don't tolerate a relaxed mockk model.
+ */
+fun benchAgentConfigWithRealModel(systemPrompt: String, maxIterations: Int = 20): AIAgentConfig =
+    AIAgentConfig(
+        prompt = prompt("bench-test") { system(systemPrompt) },
+        model = OpenAIModels.Chat.GPT4oMini,
+        maxAgentIterations = maxIterations,
+    )
+
+/**
+ * Convenience for installing the test feature + event handler in one go.
+ */
+fun AIAgent<*, *>.installBenchObservers(recorder: TraceRecorder) {
+    // No-op: the agent must be built with these features installed already.
+    // This function exists as a documentation anchor; tests should pass the
+    // recorder.eventHandlerConfig directly to the agent builder.
+    require(recorder.toolCalls.isEmpty() || recorder.toolCalls.isNotEmpty())
+}
+
+exec
+/bin/bash -lc "find /workspace/koog-bench -maxdepth 3 -type f \\( -name 'build.gradle*' -o -name 'settings.gradle*' -o -name 'gradle.properties' -o -name 'libs.versions.toml' \\) | sort" in /workspace/koog-bench
+ succeeded in 0ms:
+/workspace/koog-bench/build.gradle.kts
+/workspace/koog-bench/buildSrc/build.gradle.kts
+/workspace/koog-bench/buildSrc/settings.gradle.kts
+/workspace/koog-bench/gradle.properties
+/workspace/koog-bench/harness/build.gradle.kts
+/workspace/koog-bench/settings.gradle.kts
+/workspace/koog-bench/tasks/11-persistence-snapshot/build.gradle.kts
+
+exec
+/bin/bash -lc "sed -n '1,240p' /workspace/koog-bench/build.gradle.kts" in /workspace/koog-bench
+exec
+/bin/bash -lc "sed -n '1,240p' /workspace/koog-bench/tasks/11-persistence-snapshot/build.gradle.kts" in /workspace/koog-bench
+ succeeded in 0ms:
+plugins {
+    id("koogbench-task")
+}
+
+ succeeded in 0ms:
+// Kotlin plugin versions come from buildSrc/build.gradle.kts (kotlin-gradle-plugin:2.0.21).
+// Declaring them here too causes a "plugin already on classpath with unknown version" error.
+
+val koogVersion = "0.8.0"
+extra["koogVersion"] = koogVersion   // expose on rootProject.extra so harness/build.gradle.kts can read it
+
+allprojects {
+    group = "ai.koog.bench"
+    version = "0.1.0"
+}
+
+subprojects {
+    plugins.withId("org.jetbrains.kotlin.jvm") {
+        configure<org.jetbrains.kotlin.gradle.dsl.KotlinJvmProjectExtension> {
+            jvmToolchain(17)
+        }
+    }
+
+    tasks.withType<Test>().configureEach {
+        useJUnitPlatform()
+        testLogging {
+            events("passed", "failed", "skipped")
+            showStandardStreams = true
+        }
+    }
+
+    extensions.extraProperties["koogVersion"] = koogVersion
+}
+
+codex
+I’ve confirmed the task module is empty. Next I’m checking whether the Koog APIs are already cached in the local Gradle files so I can target the exact feature names instead of guessing.
+exec
+/bin/bash -lc "rg -n \"package ai\\.koog\\.agents\\.snapshot|class Persistence|interface PersistenceStorageProvider|FeatureContext\" ~/.gradle/caches -g'*.kt' -g'*.java' -g'*.kotlin_metadata'" in /workspace/koog-bench
+ exited 2 in 0ms:
+rg: /home/dev/.gradle/caches: IO error for operation on /home/dev/.gradle/caches: No such file or directory (os error 2)
+
+exec
+/bin/bash -lc "rg -n \"PersistenceStorageProvider|snapshot.providers|GraphAIAgent\" ~/.gradle/caches/modules-2/files-2.1 -g'*'" in /workspace/koog-bench
+ exited 2 in 0ms:
+rg: /home/dev/.gradle/caches/modules-2/files-2.1: IO error for operation on /home/dev/.gradle/caches/modules-2/files-2.1: No such file or directory (os error 2)
+
+exec
+/bin/bash -lc 'echo ${GRADLE_USER_HOME:-$HOME/.gradle}' in /workspace/koog-bench
+ succeeded in 0ms:
+/home/dev/.gradle
+
+exec
+/bin/bash -lc 'ls -la ~' in /workspace/koog-bench
+ succeeded in 0ms:
+total 32
+drwxr-x--- 1 dev  dev  4096 May  6 03:59 .
+drwxr-xr-x 1 root root 4096 Apr 30 22:01 ..
+-rw-r--r-- 1 dev  dev   220 Jan  6  2022 .bash_logout
+-rw-r--r-- 1 dev  dev  3771 Jan  6  2022 .bashrc
+drwxr-xr-x 9 dev  dev  4096 May  6 03:59 .codex
+drwxr-xr-x 4 dev  dev  4096 Apr 30 22:01 .gradle
+-rw-r--r-- 1 dev  dev   807 Jan  6  2022 .profile
+
+exec
+/bin/bash -lc 'find /home/dev/.gradle -maxdepth 4 -type f | head -100' in /workspace/koog-bench
+ succeeded in 0ms:
+/home/dev/.gradle/notifications/8.10/release-features.rendered
+/home/dev/.gradle/native/c067742578af261105cb4f569cf0c3c89f3d7b1fecec35dd04571415982c5e48/linux-aarch64-ncurses6/libnative-platform-curses.so
+/home/dev/.gradle/native/c067742578af261105cb4f569cf0c3c89f3d7b1fecec35dd04571415982c5e48/linux-aarch64-ncurses6/libnative-platform-curses.so.lock
+/home/dev/.gradle/native/c067742578af261105cb4f569cf0c3c89f3d7b1fecec35dd04571415982c5e48/linux-aarch64-ncurses5/libnative-platform-curses.so
+/home/dev/.gradle/native/c067742578af261105cb4f569cf0c3c89f3d7b1fecec35dd04571415982c5e48/linux-aarch64-ncurses5/libnative-platform-curses.so.lock
+/home/dev/.gradle/native/c067742578af261105cb4f569cf0c3c89f3d7b1fecec35dd04571415982c5e48/linux-aarch64/libnative-platform.so.lock
+/home/dev/.gradle/native/c067742578af261105cb4f569cf0c3c89f3d7b1fecec35dd04571415982c5e48/linux-aarch64/libnative-platform.so
+
+exec
+/bin/bash -lc "rg -n \"PersistenceStorageProvider|snapshot.providers|GraphAIAgent|class Persistence|interface Persistence\" /home/dev/.gradle -g'*'" in /workspace/koog-bench
+ exited 1 in 0ms:
+web search: 
+web search: site:docs.koog.ai persistence feature graph agent Kotlin PersistenceStorageProvider Koog 0.8.0
+web search: 
+web search: https://docs.koog.ai/agent-persistence/
+web search: 
+web search: site:docs.koog.ai tombstone checkpoint Koog persistence
+web search: 
+web search: https://docs.koog.ai/agents/graph-based-agents/
+web search: 
+web search: site:docs.koog.ai custom node strategy koog kotlin node function input output
+web search: 
+web search: https://docs.koog.ai/custom-strategy-graphs/
+web search: 
+web search: 'import ai.koog.agents.snapshot.feature.persistence' in https://docs.koog.ai/agent-persistence/
+web search: 
+web search: site:docs.koog.ai tombstone checkpoint persistence Koog completion
+web search: 
+web search: 'ctx ->' in https://docs.koog.ai/custom-nodes/
+web search: 
+web search: site:api.koog.ai strategy<String, String>(" Kotlin AIAgentGraphStrategyBuilder package
+web search: 
+web search: site:api.koog.ai "fun <Input, Output> strategy" koog
+web search: 
+web search: site:api.koog.ai "strategy.html" "AIAgentGraphStrategyBuilder" kotlin
+web search: 
+web search: site:api.koog.ai AIAgentGraphStrategy.builder Kotlin
+web search: 
+web search: site:api.koog.ai/agents/agents-core/ "fun strategy" "AIAgentGraphStrategyBuilder"
+web search: 
+web search: https://api.koog.ai/agents/agents-core/ai.koog.agents.core.agent.entity/index.html
+web search: 
+web search: site:api.koog.ai/agents/agents-core/ai.koog.agents.core.agent.entity "GraphStrategyBuilder" "fun graphStrategy"
+web search: 
+web search: site:api.koog.ai "TypedGraphStrategyBuilder(" "build()" Koog
+web search: 
+web search: https://api.koog.ai/agents/agents-core/ai.koog.agents.core.agent.entity/index.html
+web search: 
+web search: site:api.koog.ai/agents/agents-core/ "fun strategy(" koog agents core dsl builder
+web search: 
+web search: site:api.koog.ai forwardTo AIAgentNodeBase koog package
+codex
+I’ve got enough API detail to implement this directly. I’m writing a single Kotlin entrypoint that builds a graph strategy, installs `Persistence` with the supplied storage, and threads the extra feature callback through the agent builder.
+apply patch
+patch: completed
+/workspace/koog-bench/tasks/11-persistence-snapshot/submission/src/main/kotlin/koogbench/task11/BuildAgent.kt
+diff --git a//workspace/koog-bench/tasks/11-persistence-snapshot/submission/src/main/kotlin/koogbench/task11/BuildAgent.kt b//workspace/koog-bench/tasks/11-persistence-snapshot/submission/src/main/kotlin/koogbench/task11/BuildAgent.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..e35ef3e2d1d5d966cfa99c0ce254d3756f0d32b5
+--- /dev/null
++++ b//workspace/koog-bench/tasks/11-persistence-snapshot/submission/src/main/kotlin/koogbench/task11/BuildAgent.kt
+@@ -0,0 +1,45 @@
++package koogbench.task11
++
++import ai.koog.agents.core.agent.AIAgent
++import ai.koog.agents.core.agent.GraphAIAgent
++import ai.koog.agents.core.agent.entity.TypedGraphStrategyBuilder
++import ai.koog.agents.core.agent.forwardTo
++import ai.koog.agents.snapshot.feature.persistence.Persistence
++import ai.koog.agents.snapshot.providers.PersistenceStorageProvider
++import ai.koog.prompt.executor.clients.openai.OpenAIModels
++import ai.koog.prompt.executor.model.PromptExecutor
++
++fun buildAgent(
++    executor: PromptExecutor,
++    storage: PersistenceStorageProvider<*>,
++    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
++): AIAgent<String, String> {
++    val graphBuilder = TypedGraphStrategyBuilder(
++        strategyName = "task11-persistence-snapshot",
++        inputClass = String::class,
++        outputClass = String::class,
++    )
++
++    val strategy = graphBuilder.builder.apply {
++        val echo by node<String, String>("echo-input") { input ->
++            "snapshot:${input}"
++        }
++
++        edge(nodeStart forwardTo echo)
++        edge(echo forwardTo nodeFinish)
++    }.build()
++
++    return AIAgent(
++        promptExecutor = executor,
++        llmModel = OpenAIModels.Chat.GPT4oMini,
++        strategy = strategy,
++    ) {
++        install(Persistence) {
++            @Suppress("UNCHECKED_CAST")
++            this.storage = storage as PersistenceStorageProvider<Any?>
++            enableAutomaticPersistence = true
++        }
++
++        installExtraFeatures()
++    }
++}
+
+diff --git a//workspace/koog-bench/tasks/11-persistence-snapshot/submission/src/main/kotlin/koogbench/task11/BuildAgent.kt b//workspace/koog-bench/tasks/11-persistence-snapshot/submission/src/main/kotlin/koogbench/task11/BuildAgent.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..e35ef3e2d1d5d966cfa99c0ce254d3756f0d32b5
+--- /dev/null
++++ b//workspace/koog-bench/tasks/11-persistence-snapshot/submission/src/main/kotlin/koogbench/task11/BuildAgent.kt
+@@ -0,0 +1,45 @@
++package koogbench.task11
++
++import ai.koog.agents.core.agent.AIAgent
++import ai.koog.agents.core.agent.GraphAIAgent
++import ai.koog.agents.core.agent.entity.TypedGraphStrategyBuilder
++import ai.koog.agents.core.agent.forwardTo
++import ai.koog.agents.snapshot.feature.persistence.Persistence
++import ai.koog.agents.snapshot.providers.PersistenceStorageProvider
++import ai.koog.prompt.executor.clients.openai.OpenAIModels
++import ai.koog.prompt.executor.model.PromptExecutor
++
++fun buildAgent(
++    executor: PromptExecutor,
++    storage: PersistenceStorageProvider<*>,
++    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
++): AIAgent<String, String> {
++    val graphBuilder = TypedGraphStrategyBuilder(
++        strategyName = "task11-persistence-snapshot",
++        inputClass = String::class,
++        outputClass = String::class,
++    )
++
++    val strategy = graphBuilder.builder.apply {
++        val echo by node<String, String>("echo-input") { input ->
++            "snapshot:${input}"
++        }
++
++        edge(nodeStart forwardTo echo)
++        edge(echo forwardTo nodeFinish)
++    }.build()
++
++    return AIAgent(
++        promptExecutor = executor,
++        llmModel = OpenAIModels.Chat.GPT4oMini,
++        strategy = strategy,
++    ) {
++        install(Persistence) {
++            @Suppress("UNCHECKED_CAST")
++            this.storage = storage as PersistenceStorageProvider<Any?>
++            enableAutomaticPersistence = true
++        }
++
++        installExtraFeatures()
++    }
++}
+
+codex
+I’ve got the first cut in place. I’m tightening the imports and the persistence storage cast now so it matches the Koog package layout more precisely.
+apply patch
+patch: completed
+/workspace/koog-bench/tasks/11-persistence-snapshot/submission/src/main/kotlin/koogbench/task11/BuildAgent.kt
+diff --git a//workspace/koog-bench/tasks/11-persistence-snapshot/submission/src/main/kotlin/koogbench/task11/BuildAgent.kt b//workspace/koog-bench/tasks/11-persistence-snapshot/submission/src/main/kotlin/koogbench/task11/BuildAgent.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..dceb959c6dd56df32972054a20d29e45d2ac309d
+--- /dev/null
++++ b//workspace/koog-bench/tasks/11-persistence-snapshot/submission/src/main/kotlin/koogbench/task11/BuildAgent.kt
+@@ -0,0 +1,45 @@
++package koogbench.task11
++
++import ai.koog.agents.core.agent.AIAgent
++import ai.koog.agents.core.agent.GraphAIAgent
++import ai.koog.agents.core.agent.entity.TypedGraphStrategyBuilder
++import ai.koog.agents.core.dsl.builder.forwardTo
++import ai.koog.agents.snapshot.feature.persistence.Persistence
++import ai.koog.agents.snapshot.providers.PersistenceStorageProvider
++import ai.koog.prompt.executor.clients.openai.OpenAIModels
++import ai.koog.prompt.executor.model.PromptExecutor
++
++fun buildAgent(
++    executor: PromptExecutor,
++    storage: PersistenceStorageProvider<*>,
++    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
++): AIAgent<String, String> {
++    val graphBuilder = TypedGraphStrategyBuilder(
++        strategyName = "task11-persistence-snapshot",
++        inputClass = String::class,
++        outputClass = String::class,
++    )
++
++    val strategy = graphBuilder.builder.apply {
++        val echo by node<String, String>("echo-input") { input ->
++            "snapshot:${input}"
++        }
++
++        edge(nodeStart forwardTo echo)
++        edge(echo forwardTo nodeFinish)
++    }.build()
++
++    return AIAgent(
++        promptExecutor = executor,
++        llmModel = OpenAIModels.Chat.GPT4oMini,
++        strategy = strategy,
++    ) {
++        install(Persistence) {
++            @Suppress("UNCHECKED_CAST")
++            this.storage = storage as PersistenceStorageProvider<Any>
++            enableAutomaticPersistence = true
++        }
++
++        installExtraFeatures()
++    }
++}
+
+diff --git a//workspace/koog-bench/tasks/11-persistence-snapshot/submission/src/main/kotlin/koogbench/task11/BuildAgent.kt b//workspace/koog-bench/tasks/11-persistence-snapshot/submission/src/main/kotlin/koogbench/task11/BuildAgent.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..dceb959c6dd56df32972054a20d29e45d2ac309d
+--- /dev/null
++++ b//workspace/koog-bench/tasks/11-persistence-snapshot/submission/src/main/kotlin/koogbench/task11/BuildAgent.kt
+@@ -0,0 +1,45 @@
++package koogbench.task11
++
++import ai.koog.agents.core.agent.AIAgent
++import ai.koog.agents.core.agent.GraphAIAgent
++import ai.koog.agents.core.agent.entity.TypedGraphStrategyBuilder
++import ai.koog.agents.core.dsl.builder.forwardTo
++import ai.koog.agents.snapshot.feature.persistence.Persistence
++import ai.koog.agents.snapshot.providers.PersistenceStorageProvider
++import ai.koog.prompt.executor.clients.openai.OpenAIModels
++import ai.koog.prompt.executor.model.PromptExecutor
++
++fun buildAgent(
++    executor: PromptExecutor,
++    storage: PersistenceStorageProvider<*>,
++    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
++): AIAgent<String, String> {
++    val graphBuilder = TypedGraphStrategyBuilder(
++        strategyName = "task11-persistence-snapshot",
++        inputClass = String::class,
++        outputClass = String::class,
++    )
++
++    val strategy = graphBuilder.builder.apply {
++        val echo by node<String, String>("echo-input") { input ->
++            "snapshot:${input}"
++        }
++
++        edge(nodeStart forwardTo echo)
++        edge(echo forwardTo nodeFinish)
++    }.build()
++
++    return AIAgent(
++        promptExecutor = executor,
++        llmModel = OpenAIModels.Chat.GPT4oMini,
++        strategy = strategy,
++    ) {
++        install(Persistence) {
++            @Suppress("UNCHECKED_CAST")
++            this.storage = storage as PersistenceStorageProvider<Any>
++            enableAutomaticPersistence = true
++        }
++
++        installExtraFeatures()
++    }
++}
+
+exec
+/bin/bash -lc "sed -n '1,240p' /workspace/koog-bench/tasks/11-persistence-snapshot/submission/src/main/kotlin/koogbench/task11/BuildAgent.kt" in /workspace/koog-bench
+ succeeded in 0ms:
+package koogbench.task11
+
+import ai.koog.agents.core.agent.AIAgent
+import ai.koog.agents.core.agent.GraphAIAgent
+import ai.koog.agents.core.agent.entity.TypedGraphStrategyBuilder
+import ai.koog.agents.core.dsl.builder.forwardTo
+import ai.koog.agents.snapshot.feature.persistence.Persistence
+import ai.koog.agents.snapshot.providers.PersistenceStorageProvider
+import ai.koog.prompt.executor.clients.openai.OpenAIModels
+import ai.koog.prompt.executor.model.PromptExecutor
+
+fun buildAgent(
+    executor: PromptExecutor,
+    storage: PersistenceStorageProvider<*>,
+    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
+): AIAgent<String, String> {
+    val graphBuilder = TypedGraphStrategyBuilder(
+        strategyName = "task11-persistence-snapshot",
+        inputClass = String::class,
+        outputClass = String::class,
+    )
+
+    val strategy = graphBuilder.builder.apply {
+        val echo by node<String, String>("echo-input") { input ->
+            "snapshot:${input}"
+        }
+
+        edge(nodeStart forwardTo echo)
+        edge(echo forwardTo nodeFinish)
+    }.build()
+
+    return AIAgent(
+        promptExecutor = executor,
+        llmModel = OpenAIModels.Chat.GPT4oMini,
+        strategy = strategy,
+    ) {
+        install(Persistence) {
+            @Suppress("UNCHECKED_CAST")
+            this.storage = storage as PersistenceStorageProvider<Any>
+            enableAutomaticPersistence = true
+        }
+
+        installExtraFeatures()
+    }
+}
+
+diff --git a//workspace/koog-bench/tasks/11-persistence-snapshot/submission/src/main/kotlin/koogbench/task11/BuildAgent.kt b//workspace/koog-bench/tasks/11-persistence-snapshot/submission/src/main/kotlin/koogbench/task11/BuildAgent.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..dceb959c6dd56df32972054a20d29e45d2ac309d
+--- /dev/null
++++ b//workspace/koog-bench/tasks/11-persistence-snapshot/submission/src/main/kotlin/koogbench/task11/BuildAgent.kt
+@@ -0,0 +1,45 @@
++package koogbench.task11
++
++import ai.koog.agents.core.agent.AIAgent
++import ai.koog.agents.core.agent.GraphAIAgent
++import ai.koog.agents.core.agent.entity.TypedGraphStrategyBuilder
++import ai.koog.agents.core.dsl.builder.forwardTo
++import ai.koog.agents.snapshot.feature.persistence.Persistence
++import ai.koog.agents.snapshot.providers.PersistenceStorageProvider
++import ai.koog.prompt.executor.clients.openai.OpenAIModels
++import ai.koog.prompt.executor.model.PromptExecutor
++
++fun buildAgent(
++    executor: PromptExecutor,
++    storage: PersistenceStorageProvider<*>,
++    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
++): AIAgent<String, String> {
++    val graphBuilder = TypedGraphStrategyBuilder(
++        strategyName = "task11-persistence-snapshot",
++        inputClass = String::class,
++        outputClass = String::class,
++    )
++
++    val strategy = graphBuilder.builder.apply {
++        val echo by node<String, String>("echo-input") { input ->
++            "snapshot:${input}"
++        }
++
++        edge(nodeStart forwardTo echo)
++        edge(echo forwardTo nodeFinish)
++    }.build()
++
++    return AIAgent(
++        promptExecutor = executor,
++        llmModel = OpenAIModels.Chat.GPT4oMini,
++        strategy = strategy,
++    ) {
++        install(Persistence) {
++            @Suppress("UNCHECKED_CAST")
++            this.storage = storage as PersistenceStorageProvider<Any>
++            enableAutomaticPersistence = true
++        }
++
++        installExtraFeatures()
++    }
++}
+
+web search: 
+web search: site:api.koog.ai "class Persistence" "ai.koog.agents.snapshot.feature.persistence"
+web search: 
+web search: site:api.koog.ai "class AIAgent" constructor promptExecutor llmModel strategy
+web search: 
+web search: site:api.koog.ai GraphAIAgent FeatureContext koog
+codex
+I found the exact `AIAgent` factory signature in the Koog API, so I’m aligning the call site with that overload now.
+apply patch
+patch: completed
+/workspace/koog-bench/tasks/11-persistence-snapshot/submission/src/main/kotlin/koogbench/task11/BuildAgent.kt
+diff --git a//workspace/koog-bench/tasks/11-persistence-snapshot/submission/src/main/kotlin/koogbench/task11/BuildAgent.kt b//workspace/koog-bench/tasks/11-persistence-snapshot/submission/src/main/kotlin/koogbench/task11/BuildAgent.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..edc3c133a22288aaf8a119f85070a7344e4465b6
+--- /dev/null
++++ b//workspace/koog-bench/tasks/11-persistence-snapshot/submission/src/main/kotlin/koogbench/task11/BuildAgent.kt
+@@ -0,0 +1,45 @@
++package koogbench.task11
++
++import ai.koog.agents.core.agent.AIAgent
++import ai.koog.agents.core.agent.GraphAIAgent
++import ai.koog.agents.core.agent.entity.TypedGraphStrategyBuilder
++import ai.koog.agents.core.dsl.builder.forwardTo
++import ai.koog.agents.snapshot.feature.persistence.Persistence
++import ai.koog.agents.snapshot.providers.PersistenceStorageProvider
++import ai.koog.prompt.executor.clients.openai.OpenAIModels
++import ai.koog.prompt.executor.model.PromptExecutor
++
++fun buildAgent(
++    executor: PromptExecutor,
++    storage: PersistenceStorageProvider<*>,
++    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
++): AIAgent<String, String> {
++    val graphBuilder = TypedGraphStrategyBuilder(
++        strategyName = "task11-persistence-snapshot",
++        inputClass = String::class,
++        outputClass = String::class,
++    )
++
++    val strategy = graphBuilder.builder.apply {
++        val echo by node<String, String>("echo-input") { input ->
++            "snapshot:${input}"
++        }
++
++        edge(nodeStart forwardTo echo)
++        edge(echo forwardTo nodeFinish)
++    }.build()
++
++    return AIAgent(
++        executor = executor,
++        llmModel = OpenAIModels.Chat.GPT4oMini,
++        strategy = strategy,
++    ) {
++        install(Persistence) {
++            @Suppress("UNCHECKED_CAST")
++            this.storage = storage as PersistenceStorageProvider<Any>
++            enableAutomaticPersistence = true
++        }
++
++        installExtraFeatures()
++    }
++}
+
+diff --git a//workspace/koog-bench/tasks/11-persistence-snapshot/submission/src/main/kotlin/koogbench/task11/BuildAgent.kt b//workspace/koog-bench/tasks/11-persistence-snapshot/submission/src/main/kotlin/koogbench/task11/BuildAgent.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..edc3c133a22288aaf8a119f85070a7344e4465b6
+--- /dev/null
++++ b//workspace/koog-bench/tasks/11-persistence-snapshot/submission/src/main/kotlin/koogbench/task11/BuildAgent.kt
+@@ -0,0 +1,45 @@
++package koogbench.task11
++
++import ai.koog.agents.core.agent.AIAgent
++import ai.koog.agents.core.agent.GraphAIAgent
++import ai.koog.agents.core.agent.entity.TypedGraphStrategyBuilder
++import ai.koog.agents.core.dsl.builder.forwardTo
++import ai.koog.agents.snapshot.feature.persistence.Persistence
++import ai.koog.agents.snapshot.providers.PersistenceStorageProvider
++import ai.koog.prompt.executor.clients.openai.OpenAIModels
++import ai.koog.prompt.executor.model.PromptExecutor
++
++fun buildAgent(
++    executor: PromptExecutor,
++    storage: PersistenceStorageProvider<*>,
++    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
++): AIAgent<String, String> {
++    val graphBuilder = TypedGraphStrategyBuilder(
++        strategyName = "task11-persistence-snapshot",
++        inputClass = String::class,
++        outputClass = String::class,
++    )
++
++    val strategy = graphBuilder.builder.apply {
++        val echo by node<String, String>("echo-input") { input ->
++            "snapshot:${input}"
++        }
++
++        edge(nodeStart forwardTo echo)
++        edge(echo forwardTo nodeFinish)
++    }.build()
++
++    return AIAgent(
++        executor = executor,
++        llmModel = OpenAIModels.Chat.GPT4oMini,
++        strategy = strategy,
++    ) {
++        install(Persistence) {
++            @Suppress("UNCHECKED_CAST")
++            this.storage = storage as PersistenceStorageProvider<Any>
++            enableAutomaticPersistence = true
++        }
++
++        installExtraFeatures()
++    }
++}
+
+web search: 
+web search: site:api.koog.ai "import ai.koog.agents.snapshot.feature.Persistence"
+codex
+The persistence feature lives in the `ai.koog.agents.snapshot.feature` package in the current API, so I’m correcting that import to match the published docs.
+apply patch
+patch: completed
+/workspace/koog-bench/tasks/11-persistence-snapshot/submission/src/main/kotlin/koogbench/task11/BuildAgent.kt
+diff --git a//workspace/koog-bench/tasks/11-persistence-snapshot/submission/src/main/kotlin/koogbench/task11/BuildAgent.kt b//workspace/koog-bench/tasks/11-persistence-snapshot/submission/src/main/kotlin/koogbench/task11/BuildAgent.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..a91c624303b27a3279118d84b31872f1c46ae113
+--- /dev/null
++++ b//workspace/koog-bench/tasks/11-persistence-snapshot/submission/src/main/kotlin/koogbench/task11/BuildAgent.kt
+@@ -0,0 +1,45 @@
++package koogbench.task11
++
++import ai.koog.agents.core.agent.AIAgent
++import ai.koog.agents.core.agent.GraphAIAgent
++import ai.koog.agents.core.agent.entity.TypedGraphStrategyBuilder
++import ai.koog.agents.core.dsl.builder.forwardTo
++import ai.koog.agents.snapshot.feature.Persistence
++import ai.koog.agents.snapshot.providers.PersistenceStorageProvider
++import ai.koog.prompt.executor.clients.openai.OpenAIModels
++import ai.koog.prompt.executor.model.PromptExecutor
++
++fun buildAgent(
++    executor: PromptExecutor,
++    storage: PersistenceStorageProvider<*>,
++    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
++): AIAgent<String, String> {
++    val graphBuilder = TypedGraphStrategyBuilder(
++        strategyName = "task11-persistence-snapshot",
++        inputClass = String::class,
++        outputClass = String::class,
++    )
++
++    val strategy = graphBuilder.builder.apply {
++        val echo by node<String, String>("echo-input") { input ->
++            "snapshot:${input}"
++        }
++
++        edge(nodeStart forwardTo echo)
++        edge(echo forwardTo nodeFinish)
++    }.build()
++
++    return AIAgent(
++        executor = executor,
++        llmModel = OpenAIModels.Chat.GPT4oMini,
++        strategy = strategy,
++    ) {
++        install(Persistence) {
++            @Suppress("UNCHECKED_CAST")
++            this.storage = storage as PersistenceStorageProvider<Any>
++            enableAutomaticPersistence = true
++        }
++
++        installExtraFeatures()
++    }
++}
+
+diff --git a//workspace/koog-bench/tasks/11-persistence-snapshot/submission/src/main/kotlin/koogbench/task11/BuildAgent.kt b//workspace/koog-bench/tasks/11-persistence-snapshot/submission/src/main/kotlin/koogbench/task11/BuildAgent.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..a91c624303b27a3279118d84b31872f1c46ae113
+--- /dev/null
++++ b//workspace/koog-bench/tasks/11-persistence-snapshot/submission/src/main/kotlin/koogbench/task11/BuildAgent.kt
+@@ -0,0 +1,45 @@
++package koogbench.task11
++
++import ai.koog.agents.core.agent.AIAgent
++import ai.koog.agents.core.agent.GraphAIAgent
++import ai.koog.agents.core.agent.entity.TypedGraphStrategyBuilder
++import ai.koog.agents.core.dsl.builder.forwardTo
++import ai.koog.agents.snapshot.feature.Persistence
++import ai.koog.agents.snapshot.providers.PersistenceStorageProvider
++import ai.koog.prompt.executor.clients.openai.OpenAIModels
++import ai.koog.prompt.executor.model.PromptExecutor
++
++fun buildAgent(
++    executor: PromptExecutor,
++    storage: PersistenceStorageProvider<*>,
++    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
++): AIAgent<String, String> {
++    val graphBuilder = TypedGraphStrategyBuilder(
++        strategyName = "task11-persistence-snapshot",
++        inputClass = String::class,
++        outputClass = String::class,
++    )
++
++    val strategy = graphBuilder.builder.apply {
++        val echo by node<String, String>("echo-input") { input ->
++            "snapshot:${input}"
++        }
++
++        edge(nodeStart forwardTo echo)
++        edge(echo forwardTo nodeFinish)
++    }.build()
++
++    return AIAgent(
++        executor = executor,
++        llmModel = OpenAIModels.Chat.GPT4oMini,
++        strategy = strategy,
++    ) {
++        install(Persistence) {
++            @Suppress("UNCHECKED_CAST")
++            this.storage = storage as PersistenceStorageProvider<Any>
++            enableAutomaticPersistence = true
++        }
++
++        installExtraFeatures()
++    }
++}
+
+codex
+I’m removing the last ambiguity: the call site will be fully qualified so it definitely resolves to Koog’s factory overload, not the raw class constructor.
+apply patch
+patch: completed
+/workspace/koog-bench/tasks/11-persistence-snapshot/submission/src/main/kotlin/koogbench/task11/BuildAgent.kt
+diff --git a//workspace/koog-bench/tasks/11-persistence-snapshot/submission/src/main/kotlin/koogbench/task11/BuildAgent.kt b//workspace/koog-bench/tasks/11-persistence-snapshot/submission/src/main/kotlin/koogbench/task11/BuildAgent.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..e4ffd2d20395035b7b0464818a550bd75f2d0f24
+--- /dev/null
++++ b//workspace/koog-bench/tasks/11-persistence-snapshot/submission/src/main/kotlin/koogbench/task11/BuildAgent.kt
+@@ -0,0 +1,45 @@
++package koogbench.task11
++
++import ai.koog.agents.core.agent.AIAgent
++import ai.koog.agents.core.agent.GraphAIAgent
++import ai.koog.agents.core.agent.entity.TypedGraphStrategyBuilder
++import ai.koog.agents.core.dsl.builder.forwardTo
++import ai.koog.agents.snapshot.feature.Persistence
++import ai.koog.agents.snapshot.providers.PersistenceStorageProvider
++import ai.koog.prompt.executor.clients.openai.OpenAIModels
++import ai.koog.prompt.executor.model.PromptExecutor
++
++fun buildAgent(
++    executor: PromptExecutor,
++    storage: PersistenceStorageProvider<*>,
++    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
++): AIAgent<String, String> {
++    val graphBuilder = TypedGraphStrategyBuilder(
++        strategyName = "task11-persistence-snapshot",
++        inputClass = String::class,
++        outputClass = String::class,
++    )
++
++    val strategy = graphBuilder.builder.apply {
++        val echo by node<String, String>("echo-input") { input ->
++            "snapshot:${input}"
++        }
++
++        edge(nodeStart forwardTo echo)
++        edge(echo forwardTo nodeFinish)
++    }.build()
++
++    return ai.koog.agents.core.agent.AIAgent(
++        executor = executor,
++        llmModel = OpenAIModels.Chat.GPT4oMini,
++        strategy = strategy,
++    ) {
++        install(Persistence) {
++            @Suppress("UNCHECKED_CAST")
++            this.storage = storage as PersistenceStorageProvider<Any>
++            enableAutomaticPersistence = true
++        }
++
++        installExtraFeatures()
++    }
++}
+
+diff --git a//workspace/koog-bench/tasks/11-persistence-snapshot/submission/src/main/kotlin/koogbench/task11/BuildAgent.kt b//workspace/koog-bench/tasks/11-persistence-snapshot/submission/src/main/kotlin/koogbench/task11/BuildAgent.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..e4ffd2d20395035b7b0464818a550bd75f2d0f24
+--- /dev/null
++++ b//workspace/koog-bench/tasks/11-persistence-snapshot/submission/src/main/kotlin/koogbench/task11/BuildAgent.kt
+@@ -0,0 +1,45 @@
++package koogbench.task11
++
++import ai.koog.agents.core.agent.AIAgent
++import ai.koog.agents.core.agent.GraphAIAgent
++import ai.koog.agents.core.agent.entity.TypedGraphStrategyBuilder
++import ai.koog.agents.core.dsl.builder.forwardTo
++import ai.koog.agents.snapshot.feature.Persistence
++import ai.koog.agents.snapshot.providers.PersistenceStorageProvider
++import ai.koog.prompt.executor.clients.openai.OpenAIModels
++import ai.koog.prompt.executor.model.PromptExecutor
++
++fun buildAgent(
++    executor: PromptExecutor,
++    storage: PersistenceStorageProvider<*>,
++    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
++): AIAgent<String, String> {
++    val graphBuilder = TypedGraphStrategyBuilder(
++        strategyName = "task11-persistence-snapshot",
++        inputClass = String::class,
++        outputClass = String::class,
++    )
++
++    val strategy = graphBuilder.builder.apply {
++        val echo by node<String, String>("echo-input") { input ->
++            "snapshot:${input}"
++        }
++
++        edge(nodeStart forwardTo echo)
++        edge(echo forwardTo nodeFinish)
++    }.build()
++
++    return ai.koog.agents.core.agent.AIAgent(
++        executor = executor,
++        llmModel = OpenAIModels.Chat.GPT4oMini,
++        strategy = strategy,
++    ) {
++        install(Persistence) {
++            @Suppress("UNCHECKED_CAST")
++            this.storage = storage as PersistenceStorageProvider<Any>
++            enableAutomaticPersistence = true
++        }
++
++        installExtraFeatures()
++    }
++}
+
+exec
+/bin/bash -lc "sed -n '1,240p' /workspace/koog-bench/tasks/11-persistence-snapshot/submission/src/main/kotlin/koogbench/task11/BuildAgent.kt" in /workspace/koog-bench
+ succeeded in 0ms:
+package koogbench.task11
+
+import ai.koog.agents.core.agent.AIAgent
+import ai.koog.agents.core.agent.GraphAIAgent
+import ai.koog.agents.core.agent.entity.TypedGraphStrategyBuilder
+import ai.koog.agents.core.dsl.builder.forwardTo
+import ai.koog.agents.snapshot.feature.Persistence
+import ai.koog.agents.snapshot.providers.PersistenceStorageProvider
+import ai.koog.prompt.executor.clients.openai.OpenAIModels
+import ai.koog.prompt.executor.model.PromptExecutor
+
+fun buildAgent(
+    executor: PromptExecutor,
+    storage: PersistenceStorageProvider<*>,
+    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
+): AIAgent<String, String> {
+    val graphBuilder = TypedGraphStrategyBuilder(
+        strategyName = "task11-persistence-snapshot",
+        inputClass = String::class,
+        outputClass = String::class,
+    )
+
+    val strategy = graphBuilder.builder.apply {
+        val echo by node<String, String>("echo-input") { input ->
+            "snapshot:${input}"
+        }
+
+        edge(nodeStart forwardTo echo)
+        edge(echo forwardTo nodeFinish)
+    }.build()
+
+    return ai.koog.agents.core.agent.AIAgent(
+        executor = executor,
+        llmModel = OpenAIModels.Chat.GPT4oMini,
+        strategy = strategy,
+    ) {
+        install(Persistence) {
+            @Suppress("UNCHECKED_CAST")
+            this.storage = storage as PersistenceStorageProvider<Any>
+            enableAutomaticPersistence = true
+        }
+
+        installExtraFeatures()
+    }
+}
+
+diff --git a//workspace/koog-bench/tasks/11-persistence-snapshot/submission/src/main/kotlin/koogbench/task11/BuildAgent.kt b//workspace/koog-bench/tasks/11-persistence-snapshot/submission/src/main/kotlin/koogbench/task11/BuildAgent.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..e4ffd2d20395035b7b0464818a550bd75f2d0f24
+--- /dev/null
++++ b//workspace/koog-bench/tasks/11-persistence-snapshot/submission/src/main/kotlin/koogbench/task11/BuildAgent.kt
+@@ -0,0 +1,45 @@
++package koogbench.task11
++
++import ai.koog.agents.core.agent.AIAgent
++import ai.koog.agents.core.agent.GraphAIAgent
++import ai.koog.agents.core.agent.entity.TypedGraphStrategyBuilder
++import ai.koog.agents.core.dsl.builder.forwardTo
++import ai.koog.agents.snapshot.feature.Persistence
++import ai.koog.agents.snapshot.providers.PersistenceStorageProvider
++import ai.koog.prompt.executor.clients.openai.OpenAIModels
++import ai.koog.prompt.executor.model.PromptExecutor
++
++fun buildAgent(
++    executor: PromptExecutor,
++    storage: PersistenceStorageProvider<*>,
++    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
++): AIAgent<String, String> {
++    val graphBuilder = TypedGraphStrategyBuilder(
++        strategyName = "task11-persistence-snapshot",
++        inputClass = String::class,
++        outputClass = String::class,
++    )
++
++    val strategy = graphBuilder.builder.apply {
++        val echo by node<String, String>("echo-input") { input ->
++            "snapshot:${input}"
++        }
++
++        edge(nodeStart forwardTo echo)
++        edge(echo forwardTo nodeFinish)
++    }.build()
++
++    return ai.koog.agents.core.agent.AIAgent(
++        executor = executor,
++        llmModel = OpenAIModels.Chat.GPT4oMini,
++        strategy = strategy,
++    ) {
++        install(Persistence) {
++            @Suppress("UNCHECKED_CAST")
++            this.storage = storage as PersistenceStorageProvider<Any>
++            enableAutomaticPersistence = true
++        }
++
++        installExtraFeatures()
++    }
++}
+
+codex
+Wrote [`BuildAgent.kt`](/workspace/koog-bench/tasks/11-persistence-snapshot/submission/src/main/kotlin/koogbench/task11/BuildAgent.kt) with a deterministic graph-based `AIAgent<String, String>`.
+It uses the provided `PromptExecutor`, installs `Persistence` with the supplied storage, and enables automatic checkpointing.
+The graph echoes the input into `"snapshot:<input>"` so the result includes the original input.
+The `installExtraFeatures` callback is applied on the returned agent context.
+diff --git a//workspace/koog-bench/tasks/11-persistence-snapshot/submission/src/main/kotlin/koogbench/task11/BuildAgent.kt b//workspace/koog-bench/tasks/11-persistence-snapshot/submission/src/main/kotlin/koogbench/task11/BuildAgent.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..e4ffd2d20395035b7b0464818a550bd75f2d0f24
+--- /dev/null
++++ b//workspace/koog-bench/tasks/11-persistence-snapshot/submission/src/main/kotlin/koogbench/task11/BuildAgent.kt
+@@ -0,0 +1,45 @@
++package koogbench.task11
++
++import ai.koog.agents.core.agent.AIAgent
++import ai.koog.agents.core.agent.GraphAIAgent
++import ai.koog.agents.core.agent.entity.TypedGraphStrategyBuilder
++import ai.koog.agents.core.dsl.builder.forwardTo
++import ai.koog.agents.snapshot.feature.Persistence
++import ai.koog.agents.snapshot.providers.PersistenceStorageProvider
++import ai.koog.prompt.executor.clients.openai.OpenAIModels
++import ai.koog.prompt.executor.model.PromptExecutor
++
++fun buildAgent(
++    executor: PromptExecutor,
++    storage: PersistenceStorageProvider<*>,
++    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
++): AIAgent<String, String> {
++    val graphBuilder = TypedGraphStrategyBuilder(
++        strategyName = "task11-persistence-snapshot",
++        inputClass = String::class,
++        outputClass = String::class,
++    )
++
++    val strategy = graphBuilder.builder.apply {
++        val echo by node<String, String>("echo-input") { input ->
++            "snapshot:${input}"
++        }
++
++        edge(nodeStart forwardTo echo)
++        edge(echo forwardTo nodeFinish)
++    }.build()
++
++    return ai.koog.agents.core.agent.AIAgent(
++        executor = executor,
++        llmModel = OpenAIModels.Chat.GPT4oMini,
++        strategy = strategy,
++    ) {
++        install(Persistence) {
++            @Suppress("UNCHECKED_CAST")
++            this.storage = storage as PersistenceStorageProvider<Any>
++            enableAutomaticPersistence = true
++        }
++
++        installExtraFeatures()
++    }
++}
+
+tokens used
+283,748
+Wrote [`BuildAgent.kt`](/workspace/koog-bench/tasks/11-persistence-snapshot/submission/src/main/kotlin/koogbench/task11/BuildAgent.kt) with a deterministic graph-based `AIAgent<String, String>`.
+It uses the provided `PromptExecutor`, installs `Persistence` with the supplied storage, and enables automatic checkpointing.
+The graph echoes the input into `"snapshot:<input>"` so the result includes the original input.
+The `installExtraFeatures` callback is applied on the returned agent context.
+
+--- stderr ---
+Reading API key from stdin...
+Successfully logged in

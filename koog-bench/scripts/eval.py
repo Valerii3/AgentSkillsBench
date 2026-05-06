@@ -43,7 +43,6 @@ import subprocess
 import sys
 import threading
 import time
-from contextlib import contextmanager
 from dataclasses import dataclass, asdict, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -79,10 +78,22 @@ RULES:
 - Do NOT modify any file outside `tasks/<task-id>/submission/`.
 - Do NOT run gradle yourself; the harness will compile and grade after you stop.
 - When finished, output a short (<=5 line) summary of what you wrote.
-
+{network_hint}{skill_hint}
 Task is at /tmp/task.md. The task folder is /workspace/koog-bench/tasks/{task_id}/.
 Begin now.
 """
+
+SKILL_HINT_TEMPLATE = (
+    "- Reference documentation for the framework is bundled at "
+    "{skill_path}/SKILL.md (with deeper references under {skill_path}/references/). "
+    "Read it before coding.\n"
+)
+
+NO_WEB_HINT = (
+    "- You have no external internet access for this task. Do NOT attempt "
+    "`git clone`, `curl`, `wget`, or any external fetch — they will fail. "
+    "The model API is the only network egress available.\n"
+)
 
 
 # ---------------------------------------------------------------------------
@@ -115,6 +126,11 @@ class AgentSpec:
     # If set, mount the agent's host config dir (e.g. ~/.codex) into the container
     # so credentials from `<agent> login` are available. Tuple of (host_subdir, container_path).
     host_config_mount: tuple[str, str] | None = None
+    # Container path where the agent's CLI auto-discovers skills (Claude Code reads
+    # ~/.claude/skills/<name>/SKILL.md). Empty string means the agent has no
+    # auto-discovery mechanism (codex), and we fall back to mentioning the in-
+    # workspace skill path in the instruction prefix.
+    skill_install_path: str = ""
     # Caller passes the already-quoted instruction string.
     build_run_cmd: "Callable[[str], str]" = None  # type: ignore[assignment]
 
@@ -129,6 +145,7 @@ AGENTS: dict[str, AgentSpec] = {
         process_name="claude",
         sessions_dir="/home/dev/.claude/projects",
         thinking_dirname="claude_thinking",
+        skill_install_path="/home/dev/.claude/skills",
         build_run_cmd=lambda quoted: (
             f"cd {WORKSPACE_PATH} && CI=true claude {quoted} "
             f"--dangerously-skip-permissions --print --verbose 2>&1 | tee /tmp/claude.out"
@@ -143,6 +160,11 @@ AGENTS: dict[str, AgentSpec] = {
         process_name="codex",
         sessions_dir="/home/dev/.codex/sessions",
         thinking_dirname="codex_thinking",
+        # Per https://developers.openai.com/codex/skills, codex auto-discovers
+        # skills from $HOME/.agents/skills/<name>/SKILL.md (plus repo-level
+        # .agents/skills and /etc/codex/skills). Mounting at ~/.agents/skills/
+        # mirrors Claude Code's ~/.claude/skills/ pattern.
+        skill_install_path="/home/dev/.agents/skills",
         # Intentionally NOT mounting ~/.codex from host — that would (a) drag in
         # every historical session JSONL and (b) force ChatGPT-account auth via
         # the host's auth.json. With no host mount, the container's ~/.codex
@@ -241,11 +263,22 @@ def build_image() -> None:
 # Container lifecycle
 # ---------------------------------------------------------------------------
 
-def start_container(task_id: str, agent: AgentSpec, mount_gradle_cache: bool, with_api_key: bool) -> str:
-    """Start a long-running container with the repo mounted. Returns container id."""
-    name = f"koog-bench-{agent.name}-{task_id}-{int(time.time())}"
+def start_container(task_id: str, agent: AgentSpec, mount_gradle_cache: bool,
+                    with_api_key: bool, mount_source: Path, role: str = "agent",
+                    skill_src: Path | None = None) -> str:
+    """Start a long-running container with `mount_source` bind-mounted at WORKSPACE_PATH.
 
-    # Mount the koog-bench repo read-write.
+    `role` is "agent" (sandboxed workspace) or "grader" (full repo); it only affects the
+    container name and logs.
+
+    If `skill_src` is set and the agent has a non-empty `skill_install_path`, the
+    skill folder is bind-mounted read-only at `<skill_install_path>/<skill-name>/`
+    so the agent's CLI auto-discovers it (e.g. ~/.claude/skills/koog/ for Claude
+    Code). For agents without auto-discovery (codex), the caller is responsible
+    for surfacing the skill path in the prompt or workspace.
+    """
+    name = f"koog-bench-{agent.name}-{role}-{task_id}-{int(time.time())}"
+
     # Mount a host gradle cache dir so dependency downloads persist across runs.
     gradle_cache = Path.home() / ".koog-bench-gradle-cache"
     gradle_cache.mkdir(exist_ok=True)
@@ -253,7 +286,7 @@ def start_container(task_id: str, agent: AgentSpec, mount_gradle_cache: bool, wi
     cmd = [
         "docker", "run", "-d", "--rm",
         "--name", name,
-        "-v", f"{REPO_ROOT}:{WORKSPACE_PATH}",
+        "-v", f"{mount_source}:{WORKSPACE_PATH}",
         "-w", WORKSPACE_PATH,
         # cap resources to keep one rogue task from eating the host
         "--cpus", "2",
@@ -261,6 +294,10 @@ def start_container(task_id: str, agent: AgentSpec, mount_gradle_cache: bool, wi
     ]
     if mount_gradle_cache:
         cmd += ["-v", f"{gradle_cache}:/home/dev/.gradle"]
+    if skill_src and agent.skill_install_path:
+        skill_target = f"{agent.skill_install_path}/{skill_src.name}"
+        cmd += ["-v", f"{skill_src.resolve()}:{skill_target}:ro"]
+        log(f"installing skill: {skill_src} → {skill_target} (auto-discovered by {agent.name})")
     if agent.host_config_mount:
         host_subdir, container_path = agent.host_config_mount
         host_path = Path.home() / host_subdir
@@ -285,8 +322,60 @@ def start_container(task_id: str, agent: AgentSpec, mount_gradle_cache: bool, wi
 
     r = run(cmd, check=True, capture_output=True, text=True)
     cid = r.stdout.strip()
-    log(f"container started: {cid[:12]} (name={name})")
+    log(f"container started [{role}]: {cid[:12]} (name={name}, mount={mount_source})")
     return cid
+
+
+# ---------------------------------------------------------------------------
+# Optional egress block for the agent run
+# ---------------------------------------------------------------------------
+#
+# When --no-web is passed, the agent must not be able to `git clone` the
+# framework's source from GitHub or fetch JARs directly from Maven Central.
+# We blackhole the relevant hostnames in /etc/hosts (as root, so the dev user
+# can't undo it). The model API hostnames (api.openai.com, api.anthropic.com)
+# are NOT in this list, so the agent CLI itself keeps working.
+
+WEB_BLOCKLIST_HOSTS: tuple[str, ...] = (
+    # Code hosting (the git-clone leak we observed).
+    "github.com", "www.github.com", "gist.github.com",
+    "raw.githubusercontent.com", "codeload.github.com",
+    "objects.githubusercontent.com",
+    "gitlab.com", "www.gitlab.com",
+    "bitbucket.org",
+    "codeberg.org",
+    "gitee.com",
+    "sourceforge.net",
+    # JVM dependency mirrors (in case the agent tries to curl a Koog JAR
+    # directly and `javap`/extract it). The grader container is unaffected.
+    "repo1.maven.org",
+    "repo.maven.apache.org",
+    "jcenter.bintray.com",
+    "jitpack.io",
+    "packages.jetbrains.team",
+)
+
+
+def block_external_web(cid: str) -> None:
+    """Append blackhole entries to /etc/hosts in the agent container so the
+    agent can't reach popular code-hosting / dep-mirror domains. Performed
+    as root; the unprivileged dev user the agent runs under can't revert it.
+    Idempotent — a marker comment prevents double-appending."""
+    marker = "# koog-bench --no-web blocklist"
+    body = "\n".join(f"127.0.0.1 {h}" for h in WEB_BLOCKLIST_HOSTS)
+    payload = f"{marker}\n{body}\n"
+    cmd = (
+        f"grep -qF {shlex.quote(marker)} /etc/hosts || "
+        f"printf %s {shlex.quote(payload)} >> /etc/hosts"
+    )
+    r = subprocess.run(
+        ["docker", "exec", "-u", "root", cid, "bash", "-lc", cmd],
+        capture_output=True, text=True, timeout=DOCKER_OP_TIMEOUT,
+    )
+    if r.returncode != 0:
+        log(f"[warn] --no-web setup failed: {(r.stderr or r.stdout or '').strip()}")
+    else:
+        log(f"--no-web: blackholed {len(WEB_BLOCKLIST_HOSTS)} domains in /etc/hosts")
 
 
 def stop_container(cid: str) -> None:
@@ -314,55 +403,156 @@ def _write_run_log(path: Path, r: subprocess.CompletedProcess) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Hide grader files from the agent
+# Sanitized agent workspace
 # ---------------------------------------------------------------------------
 #
-# tests/ contains shadow-tool definitions and assertions; solution/ is the
-# golden answer. Either is enough to trivialize grading, so we move them
-# outside the workspace for the duration of the agent run.
+# To keep the agent run honest we don't mount the live repo; we build a
+# minimal workspace per task containing only what's needed to compile the
+# candidate's submission. Everything that could leak grading signal is
+# excluded:
+#   - sibling tasks/ folders (their instructions and prior submissions)
+#   - the current task's tests/ and solution/
+#   - any pre-existing build/, .gradle/, .kotlin/ artifacts (these can
+#     contain golden test reports, compiled solution classes, etc.)
+#   - eval scripts, results/, and project meta-docs
+#
+# settings.gradle.kts is regenerated to include only the current task and
+# :harness, so Gradle configures cleanly without referencing the excluded
+# task directories.
 
-HIDE_SUBDIRS = ("tests", "solution")
-# Must live on the bind-mounted host filesystem so a container crash between
-# hide and restore leaves the moved directories intact on the host (otherwise
-# they vanish with the container's writable layer). The next eval run's
-# restore step will sweep up any leftovers from a prior crashed run.
-HIDDEN_ROOT  = f"{WORKSPACE_PATH}/.koog-bench-hidden"
+WORKSPACES_ROOT = REPO_ROOT / ".eval-workspaces"
 
-
-def _move_grader(cid: str, action: str) -> None:
-    if action == "hide":
-        cmd = (
-            f"set -e; mkdir -p {HIDDEN_ROOT}; "
-            f"for t in tasks/*/; do task=$(basename $t); "
-            f"for d in {' '.join(HIDE_SUBDIRS)}; do "
-            f'  if [ -d "$t$d" ]; then mkdir -p {HIDDEN_ROOT}/$task; '
-            f'  mv "$t$d" {HIDDEN_ROOT}/$task/$d; fi; '
-            f"done; done"
-        )
-    else:
-        cmd = (
-            f"set -e; [ -d {HIDDEN_ROOT} ] || exit 0; "
-            f"for t in {HIDDEN_ROOT}/*/; do task=$(basename $t); "
-            f"for d in {' '.join(HIDE_SUBDIRS)}; do "
-            f'  if [ -d "$t$d" ]; then mv "$t$d" tasks/$task/$d; fi; '
-            f"done; done; rm -rf {HIDDEN_ROOT}"
-        )
-    r = docker_exec(cid, cmd)
-    if r.returncode != 0:
-        log(f"[warn] {action}_grader_files failed: {r.stderr}")
-    elif action == "hide":
-        log(f"hid {len(HIDE_SUBDIRS)} subdir(s) per task at {HIDDEN_ROOT}")
-    else:
-        log("restored grader files")
+# Directory names we never copy into the agent workspace.
+_DIRTY_DIRNAMES = frozenset({"build", ".gradle", ".kotlin", ".idea"})
 
 
-@contextmanager
-def hidden_grader_files(cid: str):
-    _move_grader(cid, "hide")
-    try:
-        yield
-    finally:
-        _move_grader(cid, "restore")
+def _ignore_dirty(_src: str, names: list[str]) -> list[str]:
+    return [n for n in names if n in _DIRTY_DIRNAMES or n.endswith(".iml")]
+
+
+def _write_sanitized_settings(workspace: Path, task_id: str) -> None:
+    """Generate a settings.gradle.kts that only includes :harness and the current task.
+
+    Mirrors the upstream pluginManagement / dependencyResolutionManagement
+    blocks so dependency resolution still works inside the sandbox.
+    """
+    content = f'''rootProject.name = "koog-bench"
+
+pluginManagement {{
+    repositories {{
+        gradlePluginPortal()
+        mavenCentral()
+    }}
+}}
+
+dependencyResolutionManagement {{
+    repositoriesMode.set(RepositoriesMode.PREFER_SETTINGS)
+    repositories {{
+        mavenCentral()
+        maven("https://packages.jetbrains.team/maven/p/grazi/grazie-platform-public")
+    }}
+}}
+
+include(":harness")
+include(":tasks:{task_id}")
+project(":tasks:{task_id}").projectDir = file("tasks/{task_id}")
+'''
+    (workspace / "settings.gradle.kts").write_text(content)
+
+
+def build_agent_workspace(task_id: str, instruction_filename: str = "instruction.md",
+                          skill_src: Path | None = None) -> Path:
+    """Materialise a sandboxed copy of the repo containing only the bits the
+    agent legitimately needs to solve `task_id`.
+
+    `instruction_filename` selects which instruction variant to copy in (e.g.
+    "instruction.md" or "instruction_new.md"). It is always renamed to
+    "instruction.md" inside the sandbox so the in-container path stays stable.
+
+    If `skill_src` is provided, the skill folder is also copied into the
+    sandbox at `.skill/<skill-name>/` so any agent can find it on the
+    filesystem. Claude Code additionally gets it bind-mounted at
+    `~/.claude/skills/<name>/` for auto-discovery (handled in start_container).
+
+    Returns the workspace root path on the host (suitable for bind-mounting).
+    """
+    WORKSPACES_ROOT.mkdir(exist_ok=True)
+    workspace = WORKSPACES_ROOT / f"{task_id}-{int(time.time())}"
+    if workspace.exists():
+        shutil.rmtree(workspace)
+    workspace.mkdir(parents=True)
+
+    # Root build files (regenerate settings.gradle.kts; copy the rest verbatim).
+    _write_sanitized_settings(workspace, task_id)
+    shutil.copy2(REPO_ROOT / "build.gradle.kts", workspace / "build.gradle.kts")
+    if (REPO_ROOT / "gradle.properties").exists():
+        shutil.copy2(REPO_ROOT / "gradle.properties", workspace / "gradle.properties")
+
+    # buildSrc + harness, excluding any dirty build artifacts.
+    shutil.copytree(REPO_ROOT / "buildSrc", workspace / "buildSrc", ignore=_ignore_dirty)
+    shutil.copytree(REPO_ROOT / "harness", workspace / "harness", ignore=_ignore_dirty)
+
+    # Only the current task. instruction (chosen variant) + build.gradle.kts
+    # only — no tests/, no solution/, no sibling submissions.
+    task_src = REPO_ROOT / "tasks" / task_id
+    task_dst = workspace / "tasks" / task_id
+    task_dst.mkdir(parents=True)
+    instr_src = task_src / instruction_filename
+    if not instr_src.exists():
+        raise SystemExit(f"missing instruction variant: {instr_src}")
+    shutil.copy2(instr_src, task_dst / "instruction.md")
+    if instruction_filename != "instruction.md":
+        log(f"using instruction variant: {instruction_filename} → sandbox/instruction.md")
+    if (task_src / "build.gradle.kts").exists():
+        shutil.copy2(task_src / "build.gradle.kts", task_dst / "build.gradle.kts")
+    (task_dst / "submission" / "src" / "main" / "kotlin").mkdir(parents=True)
+    (task_dst / "submission" / ".gitkeep").touch()
+
+    if skill_src is not None:
+        skill_dst = workspace / ".skill" / skill_src.name
+        shutil.copytree(skill_src, skill_dst, ignore=_ignore_dirty)
+        log(f"copied skill into workspace: {skill_dst.relative_to(workspace)}")
+
+    log(f"built agent workspace: {workspace}")
+    return workspace
+
+
+def copy_submission_back(workspace: Path, task_id: str) -> int:
+    """Replace the real repo's submission/ for `task_id` with whatever the
+    agent wrote in the sandbox. Returns the number of files copied.
+
+    The destination is wiped first so a crashed/empty agent run does not
+    leave stale files lying around for the grader to pick up.
+    """
+    src = workspace / "tasks" / task_id / "submission"
+    dst = REPO_ROOT / "tasks" / task_id / "submission"
+    if dst.exists():
+        shutil.rmtree(dst)
+    dst.mkdir(parents=True)
+    (dst / ".gitkeep").touch()
+
+    if not src.exists():
+        return 0
+    n = 0
+    for p in src.rglob("*"):
+        if not p.is_file() or p.name == ".gitkeep":
+            continue
+        rel = p.relative_to(src)
+        target = dst / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(p, target)
+        n += 1
+    log(f"copied {n} submission file(s) from sandbox → real repo ({dst.relative_to(REPO_ROOT)})")
+    return n
+
+
+def clean_task_build_dir(task_id: str) -> None:
+    """Wipe `tasks/<id>/build/` in the real repo before grading so stale
+    classes from a prior run can't influence the rubric."""
+    build_dir = REPO_ROOT / "tasks" / task_id / "build"
+    if build_dir.exists():
+        shutil.rmtree(build_dir)
+        log(f"cleaned stale build dir: {build_dir.relative_to(REPO_ROOT)}")
 
 
 # ---------------------------------------------------------------------------
@@ -461,9 +651,9 @@ class StatusPoller(threading.Thread):
 # Stages
 # ---------------------------------------------------------------------------
 
-def validate_task(task_id: str) -> Path:
+def validate_task(task_id: str, instruction_filename: str = "instruction.md") -> Path:
     task_dir = TASKS_DIR / task_id
-    instr = task_dir / "instruction.md"
+    instr = task_dir / instruction_filename
     rubric = task_dir / "rubric.yaml"
     if not instr.exists():
         raise SystemExit(f"missing instruction: {instr}")
@@ -472,13 +662,32 @@ def validate_task(task_id: str) -> Path:
     return task_dir
 
 
-def run_agent(cid: str, agent: AgentSpec, task_id: str, log_dir: Path, timeout_sec: int) -> bool:
+def run_agent(cid: str, agent: AgentSpec, task_id: str, log_dir: Path, timeout_sec: int,
+              skill_src: Path | None = None, no_web: bool = False) -> bool:
     """Invoke the configured coding-agent CLI inside the container with the task instruction.
 
     Writes the full CLI transcript to log_dir/<agent>.log and copies any
     structured JSONL session stream to log_dir/<agent>_thinking/.
+
+    `skill_src` (if provided) appends a hint to the prompt pointing the agent
+    at the in-workspace `.skill/<name>/SKILL.md` copy. Both Claude Code (via
+    ~/.claude/skills/) and codex (via ~/.agents/skills/) also have the skill
+    bind-mounted at their CLI's native auto-discovery path, so the prompt
+    hint is harmless duplication — kept as a deterministic third channel in
+    case auto-discovery is silently bypassed.
     """
-    instruction_text = INSTRUCTION_PREFIX.format(task_id=task_id)
+    # Prompt-hint for the skill is disabled to test pure native auto-discovery
+    # (Claude reads ~/.claude/skills/, codex reads ~/.agents/skills/). Re-enable
+    # by uncommenting the block below if auto-discovery isn't firing.
+    skill_hint = ""
+    # if skill_src is not None:
+    #     skill_hint = SKILL_HINT_TEMPLATE.format(
+    #         skill_path=f"{WORKSPACE_PATH}/.skill/{skill_src.name}"
+    #     )
+    network_hint = NO_WEB_HINT if no_web else ""
+    instruction_text = INSTRUCTION_PREFIX.format(
+        task_id=task_id, skill_hint=skill_hint, network_hint=network_hint,
+    )
 
     # Copy instruction.md → /tmp/task.md inside container
     docker_exec(cid, f"cp tasks/{task_id}/instruction.md /tmp/task.md", capture=True)
@@ -670,45 +879,100 @@ def agent_results_dir(agent_name: str, run_label: str | None) -> Path:
 
 
 def run_one_task(task_id: str, agent: AgentSpec, args: argparse.Namespace) -> TaskResult:
-    """Run the full eval pipeline for a single task. Returns its TaskResult."""
-    task_dir = validate_task(task_id)
+    """Run the full eval pipeline for a single task in two phases:
+
+      1. Agent phase: spin up a container mounted on a *sanitized* workspace
+         (only the current task + harness + buildSrc, with tests/ and
+         solution/ absent). The agent writes into submission/.
+      2. Grader phase: copy the agent's submission back into the real repo,
+         then spin up a fresh container mounted on the real repo to run the
+         build sanity check and rubric.
+
+    The two-phase split means the agent never sees grading code, sibling
+    tasks, or stale build artifacts, while the grader still has full access
+    to tests/ and solution/.
+    """
+    instruction_filename = "instruction_new.md" if args.new_instruction else "instruction.md"
+    skill_src: Path | None = None
+    if args.with_skill:
+        skill_src = Path(args.with_skill).resolve()
+        if not (skill_src / "SKILL.md").exists():
+            raise SystemExit(f"--with-skill: {skill_src}/SKILL.md not found")
+    task_dir = validate_task(task_id, instruction_filename)
     started = time.time()
     results_root = agent_results_dir(agent.name, args.run_label)
     log_dir = results_root / task_id
     log_dir.mkdir(parents=True, exist_ok=True)
 
-    cid = start_container(
-        task_id,
-        agent,
-        mount_gradle_cache=not args.no_cache_mount,
-        with_api_key=not args.skip_agent,
-    )
-
     agent_ok = True
     build_check_ok = False
     checks: list[CheckResult] = []
+    workspace: Path | None = None
+    agent_cid: str | None = None
+    grader_cid: str | None = None
+
     try:
+        # -- Agent phase ---------------------------------------------------
         if not args.skip_agent:
-            docker_exec(cid, f"rm -rf tasks/{task_id}/submission/src && "
-                             f"mkdir -p tasks/{task_id}/submission/src/main/kotlin")
             # Wipe stale thinking JSONLs from prior runs so analyze_tokens.py
             # always reflects only the latest run for this (agent, task). Full
             # per-run history still lives in _reports/grades.csv.
             stale = log_dir / (agent.thinking_dirname or f"{agent.name}_thinking")
             if stale.exists():
                 shutil.rmtree(stale)
-            with hidden_grader_files(cid):
-                agent_ok = run_agent(cid, agent, task_id, log_dir, args.agent_timeout)
 
-        build_check_ok = build_sanity_check(cid, task_id, log_dir)
+            workspace = build_agent_workspace(task_id, instruction_filename, skill_src)
+            # Deliberately do NOT mount the gradle JAR cache into the agent
+            # container. Otherwise the agent can `javap` / `jar tf` Koog's
+            # compiled bytecode in ~/.gradle/caches/.../ai.koog/...jar and
+            # reverse-engineer the framework API, which leaks "free skills"
+            # into the no-skills baseline. The agent isn't meant to compile
+            # anyway — the grader phase does that with the cache.
+            agent_cid = start_container(
+                task_id, agent,
+                mount_gradle_cache=False,
+                with_api_key=True,
+                mount_source=workspace,
+                role="agent",
+                skill_src=skill_src,
+            )
+            if args.no_web:
+                block_external_web(agent_cid)
+            try:
+                agent_ok = run_agent(agent_cid, agent, task_id, log_dir,
+                                     args.agent_timeout, skill_src=skill_src,
+                                     no_web=args.no_web)
+            finally:
+                if not args.keep_container:
+                    stop_container(agent_cid)
+                else:
+                    log(f"agent container kept running: {agent_cid}")
+                    log(f"agent workspace kept at: {workspace}")
+
+            copy_submission_back(workspace, task_id)
+
+        # -- Grader phase --------------------------------------------------
+        clean_task_build_dir(task_id)
+        grader_cid = start_container(
+            task_id, agent,
+            mount_gradle_cache=not args.no_cache_mount,
+            with_api_key=False,
+            mount_source=REPO_ROOT,
+            role="grader",
+        )
+        build_check_ok = build_sanity_check(grader_cid, task_id, log_dir)
         log("running rubric checks...")
-        checks = run_rubric(cid, task_id, task_dir, log_dir)
+        checks = run_rubric(grader_cid, task_id, task_dir, log_dir)
 
     finally:
-        if not args.keep_container:
-            stop_container(cid)
-        else:
-            log(f"container kept running: {cid}")
+        if grader_cid is not None:
+            if not args.keep_container:
+                stop_container(grader_cid)
+            else:
+                log(f"grader container kept running: {grader_cid}")
+        # Clean up the sandbox workspace unless the user wants to inspect it.
+        if workspace is not None and not args.keep_container:
+            shutil.rmtree(workspace, ignore_errors=True)
 
     earned = sum(c.points for c in checks if c.passed)
     total  = sum(c.points for c in checks)
@@ -761,6 +1025,24 @@ def main() -> int:
                     help="don't mount host gradle cache (slower but fully isolated)")
     ap.add_argument("--agent-timeout", type=int, default=900,
                     help="seconds to allow the agent to work on each task (default 900)")
+    ap.add_argument("--no-web", action="store_true",
+                    help="block the agent container from reaching common code-hosting "
+                         "domains (github, gitlab, bitbucket, ...) and JVM dep mirrors "
+                         "(maven central, jitpack, ...) by blackholing them in "
+                         "/etc/hosts. The model API hostnames (api.openai.com, "
+                         "api.anthropic.com) are NOT blocked, so the agent CLI keeps "
+                         "working. Use this to prevent the agent from `git clone`ing "
+                         "the framework's source as a no-skills bypass.")
+    ap.add_argument("--with-skill", default=None, metavar="PATH",
+                    help="path to a skill folder (must contain SKILL.md) to install for "
+                         "the agent run. The folder is copied into the sandbox at "
+                         ".skill/<name>/ and bind-mounted at the agent's native skill "
+                         "auto-discovery path (Claude: ~/.claude/skills/<name>/; codex: "
+                         "~/.agents/skills/<name>/). Omit for the no-skill baseline.")
+    ap.add_argument("--new-instruction", action="store_true",
+                    help="use instruction_new.md (richer/refactored variant) instead of "
+                         "the default instruction.md. The chosen file is still copied into "
+                         "the sandbox as instruction.md, so the agent's view is unchanged.")
     ap.add_argument("--run-label", default=None,
                     help="optional label to segregate results when running the same agent "
                          "with different configurations (e.g. different models). When set, "

@@ -72,7 +72,7 @@ event handler).
   both tool calls being made in order, and the final answer reflects what the
   notebook contains.
 - A request that searches for a keyword over a pre-populated notebook calls
-  `search_notes` and returns content that mentions the matched note(s).
+  `searchNotes` and returns content that mentions the matched note(s).
 - The mutations performed by the tools are observable on the supplied
   `notebook` instance after the run finishes.
 

@@ -1,0 +1,106 @@
+diff -ruN --label solution/01-payment-status --label submission/01-payment-status /Users/Valerii.Ovchinnikov/Documents/repo/Thesis/AgentSkillsBench/koog-bench/tasks/01-payment-status/solution/src/main/kotlin/koogbench/task01/Agent.kt /Users/Valerii.Ovchinnikov/Documents/repo/Thesis/AgentSkillsBench/koog-bench/tasks/01-payment-status/submission/src/main/kotlin/koogbench/task01/Agent.kt
+--- solution/01-payment-status
++++ submission/01-payment-status
+@@ -2,46 +2,37 @@
+ 
+ import ai.koog.agents.core.agent.AIAgent
+ import ai.koog.agents.core.agent.GraphAIAgent
++import ai.koog.agents.core.agent.config.AIAgentConfig
+ import ai.koog.agents.core.tools.SimpleTool
+ import ai.koog.agents.core.tools.ToolRegistry
+-import ai.koog.agents.core.tools.annotations.LLMDescription
++import ai.koog.agents.ext.agent.AIAgentStrategies.reActStrategy
++import ai.koog.prompt.dsl.prompt
+ import ai.koog.prompt.executor.clients.openai.OpenAIModels
+ import ai.koog.prompt.executor.model.PromptExecutor
+ import kotlinx.serialization.Serializable
+ 
+-private data class Payment(
+-    val transactionId: String,
+-    val customerId: String,
+-    val paymentAmount: Double,
+-    val paymentDate: String,
+-    val paymentStatus: String,
+-)
++@Serializable
++data class Args(val transactionId: String)
+ 
+-private val payments = listOf(
+-    Payment("T1001", "C001", 125.50, "2021-10-05", "Paid"),
+-    Payment("T1002", "C002", 89.99, "2021-10-06", "Unpaid"),
+-    Payment("T1003", "C003", 120.00, "2021-10-07", "Paid"),
+-    Payment("T1004", "C002", 54.30, "2021-10-05", "Paid"),
+-    Payment("T1005", "C001", 210.20, "2021-10-08", "Pending"),
++private val paymentStatuses = mapOf(
++    "T1001" to "Paid",
++    "T1002" to "Unpaid",
++    "T1003" to "Paid",
++    "T1004" to "Paid",
++    "T1005" to "Pending",
+ )
+ 
+-object PaymentStatusTool : SimpleTool<PaymentStatusTool.Args>(
+-    argsSerializer = Args.serializer(),
+-    name = "payment_status",
+-    description = "Get payment status of a transaction",
++private object PaymentStatusTool : SimpleTool<Args>(
++    Args.serializer(),
++    "payment_status",
++    "Looks up the current payment status for a transaction ID.",
+ ) {
+-    @Serializable
+-    data class Args(
+-        @property:LLMDescription("The transaction id.")
+-        val transactionId: String,
+-    )
+-
+     override suspend fun execute(args: Args): String {
+-        val tx = payments.firstOrNull { it.transactionId == args.transactionId }
+-        return if (tx != null) {
+-            "Current state of the payment is: ${tx.paymentStatus}"
++        val status = paymentStatuses[args.transactionId]
++        return if (status != null) {
++            "Current state of the payment is: $status"
+         } else {
+-            "Cannot find a payment status for this transaction with id ${args.transactionId}"
++            "Cannot find payment status for transactionId=${args.transactionId}"
+         }
+     }
+ }
+@@ -50,14 +41,26 @@
+     executor: PromptExecutor,
+     installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
+ ): AIAgent<String, String> {
+-    val toolRegistry = ToolRegistry { tool(PaymentStatusTool) }
+-    return AIAgent(
+-        promptExecutor = executor,
+-        llmModel = OpenAIModels.Chat.GPT4oMini,
+-        systemPrompt = "You are a payment status assistant. Use the payment_status tool to look up transactions.",
+-        temperature = 0.0,
+-        toolRegistry = toolRegistry,
+-    ) {
+-        installExtraFeatures()
+-    }
++    val toolRegistry = ToolRegistry(listOf(PaymentStatusTool))
++
++    val config = AIAgentConfig(
++        prompt = prompt("payment-status-agent") {
++            system(
++                "You help users check payment status. " +
++                    "Always call the payment_status tool with the transaction ID, then answer using the tool result."
++            )
++        },
++        model = OpenAIModels.Chat.GPT4oMini,
++        maxAgentIterations = 8,
++    )
++
++    return AIAgent.builder()
++        .promptExecutor(executor)
++        .agentConfig(config)
++        .toolRegistry(toolRegistry)
++        .graphStrategy(reActStrategy())
++        .install { featureContext ->
++            featureContext.installExtraFeatures()
++        }
++        .build()
+ }

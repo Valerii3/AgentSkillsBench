@@ -247,9 +247,18 @@ def thinking_dirname(agent: str) -> str:
     return THINKING_DIRS.get(agent, f"{agent}_thinking")
 
 
-def discover_tasks(results_root: Path, agent: str, task_filter: str | None) -> list[Path]:
-    """Return list of <task_id> dirs under results/<agent>/ that contain the agent's thinking dir."""
-    agent_dir = results_root / agent
+def agent_results_dir(results_root: Path, agent: str, run_label: str | None) -> Path:
+    """Mirror eval.py: results/<agent>/[<run-label>/]. With no label, use the
+    default agent folder; with a label, scope to that labeled run."""
+    base = results_root / agent
+    return base / run_label if run_label else base
+
+
+def discover_tasks(results_root: Path, agent: str, run_label: str | None,
+                   task_filter: str | None) -> list[Path]:
+    """Return list of <task_id> dirs under results/<agent>[/<run-label>]/ that
+    contain the agent's thinking dir."""
+    agent_dir = agent_results_dir(results_root, agent, run_label)
     if not agent_dir.exists():
         sys.exit(f"results dir not found: {agent_dir}")
 
@@ -462,14 +471,18 @@ def main() -> int:
     ap.add_argument("--agent", default="claude-code", help="agent folder under results/ (default: claude-code)")
     ap.add_argument("--task", default=None, help="restrict to a single task id (e.g. 00-demo)")
     ap.add_argument("--results", type=Path, default=RESULTS_ROOT_DEFAULT, help="results root dir")
+    ap.add_argument("--run-label", default=None,
+                    help="optional run label to scope the report to results/<agent>/<run-label>/ "
+                         "(matches eval.py's --run-label). Without it, uses results/<agent>/.")
     ap.add_argument("--by-model", action="store_true", help="show per-model token breakdown")
     ap.add_argument("--tools", action="store_true", help="show tool-call counts")
     args = ap.parse_args()
 
-    task_dirs = discover_tasks(args.results, args.agent, args.task)
+    task_dirs = discover_tasks(args.results, args.agent, args.run_label, args.task)
     if not task_dirs:
         sub = thinking_dirname(args.agent)
-        sys.exit(f"no task directories with {sub}/ found under {args.results}/{args.agent}/")
+        scope = agent_results_dir(args.results, args.agent, args.run_label)
+        sys.exit(f"no task directories with {sub}/ found under {scope}/")
 
     rows = [collect(td, args.agent) for td in task_dirs]
 
@@ -479,7 +492,7 @@ def main() -> int:
     if args.tools:
         print(render_tool_counts(rows))
 
-    reports_dir = args.results / args.agent / "_reports"
+    reports_dir = agent_results_dir(args.results, args.agent, args.run_label) / "_reports"
     csv_path  = reports_dir / "token_report.csv"
     json_path = reports_dir / "token_report.json"
     write_csv(csv_path, rows)
