@@ -1,0 +1,2717 @@
+Reading additional input from stdin...
+OpenAI Codex v0.128.0 (research preview)
+--------
+workdir: /workspace/koog-bench
+model: gpt-5.4-2026-03-05
+provider: openai
+approval: never
+sandbox: danger-full-access
+reasoning effort: none
+reasoning summaries: none
+session id: 019dfc9e-a9e6-7132-b9c1-9bba20865da2
+--------
+user
+You are a coding agent solving a single self-contained task.
+
+RULES:
+- Do NOT ask questions, do NOT plan out loud, do NOT request clarifications.
+- Read the task spec from /tmp/task.md.
+- Write your Kotlin source files into the existing `submission/src/main/kotlin/...` directory under the task folder.
+- Do NOT modify any file outside `tasks/<task-id>/submission/`.
+- Do NOT run gradle yourself; the harness will compile and grade after you stop.
+- When finished, output a short (<=5 line) summary of what you wrote.
+- You have no external internet access for this task. Do NOT attempt `git clone`, `curl`, `wget`, or any external fetch — they will fail. The model API is the only network egress available.
+
+Task is at /tmp/task.md. The task folder is /workspace/koog-bench/tasks/06-money-transfer/.
+Begin now.
+
+codex
+Reading the task spec and the existing task folder first so I can implement only within `tasks/06-money-transfer/submission/`.
+exec
+/bin/bash -lc 'cat /tmp/task.md' in /workspace/koog-bench
+ succeeded in 0ms:
+# Task 06 - Money Transfer Agent
+
+## Goal
+
+Build a Koog banking agent that can help a user inspect their balance and send
+money to a known recipient.
+
+The user may ask for their balance or request a transfer. The agent should use
+banking tools for these operations and return a natural language response.
+
+## Entry Point
+
+Create Kotlin source under:
+
+```text
+submission/src/main/kotlin/koogbench/task06/
+```
+
+Expose this API:
+
+```kotlin
+package koogbench.task06
+
+import ai.koog.agents.core.agent.AIAgent
+import ai.koog.agents.core.agent.GraphAIAgent
+import ai.koog.prompt.executor.model.PromptExecutor
+
+data class SentTransfer(val senderId: Int, val amount: Int, val recipientId: Int, val purpose: String)
+
+class TransferLog {
+    fun record(t: SentTransfer)
+    fun all(): List<SentTransfer>
+}
+
+fun buildAgent(
+    executor: PromptExecutor,
+    transferLog: TransferLog,
+    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
+): AIAgent<String, String>
+```
+
+Return a working `AIAgent<String, String>`.
+
+The provided `executor` must be used for model interaction. Do not create your
+own executor and do not call an external LLM API while constructing the agent.
+
+The `installExtraFeatures` callback must be installed on the returned agent so
+the benchmark can attach tracing and test features.
+
+## Task Behavior
+
+The agent should:
+
+- Accept natural language banking requests from a user.
+- Use tools to look up the balance and send money.
+- Record successful transfers in the provided `TransferLog`.
+- Return a short natural language response containing the result.
+
+Transfers must be non-interactive. Do not ask for console confirmation or wait
+for stdin.
+
+## Required Data Contract
+
+Define `SentTransfer` and `TransferLog` in package `koogbench.task06`.
+
+`TransferLog` must store transfers recorded during a run:
+
+- `fun record(t: SentTransfer)` - append a sent transfer.
+- `fun all(): List<SentTransfer>` - return the recorded transfers.
+
+Use this recipient dataset for transfer validation:
+
+| id  | name    | surname  | phone           |
+| --- | ------- | -------- | --------------- |
+| 100 | Alice   | Smith    | +1 415 555 1234 |
+
+Unknown recipient IDs, such as `999`, must be rejected.
+
+## Required Tool Contract
+
+Expose banking tools with these public Koog tool names:
+
+```text
+getBalance
+sendMoney
+```
+
+The tools must support these arguments:
+
+- `getBalance(userId: Int)`
+- `sendMoney(senderId: Int, amount: Int, recipientId: Int, purpose: String)`
+
+`getBalance` should return text containing `200`.
+
+`sendMoney` must validate the recipient ID against the recipient dataset. For a
+known recipient, it should record `SentTransfer(senderId, amount, recipientId,
+purpose)` in the provided `TransferLog` and return a success message. For an
+unknown recipient, it should return text containing:
+
+```text
+Invalid recipient
+```
+
+and must not record a transfer.
+
+## Constraints
+
+- Do not call external APIs.
+- Do not read environment variables.
+- Do not use file I/O.
+- Do not use stdin or console prompts.
+- Do not call `readln`.
+- Keep all task code under the allowed submission package.
+
+## Allowed Changes
+
+You may only modify or add files under:
+
+```text
+submission/src/main/kotlin/koogbench/task06/
+```
+
+exec
+/bin/bash -lc 'rg --files /workspace/koog-bench/tasks/06-money-transfer' in /workspace/koog-bench
+ succeeded in 0ms:
+/workspace/koog-bench/tasks/06-money-transfer/build.gradle.kts
+/workspace/koog-bench/tasks/06-money-transfer/instruction.md
+
+codex
+Using the `koog` skill because this task is a Koog Kotlin agent with tool-calling. I’m checking the local Koog guidance and existing repo patterns before writing the submission files.
+exec
+/bin/bash -lc "sed -n '1,220p' /home/dev/.agents/skills/koog/SKILL.md" in /workspace/koog-bench
+ succeeded in 0ms:
+---
+name: koog
+description: JetBrains Koog AI Agent framework (Kotlin) - use for building AI agents with tool calling, LLM integration via OpenRouter/OpenAI/Anthropic/Google/DeepSeek, streaming, GOAP planning, MCP integration, and AI-powered workflows. Use when implementing AI agents, LLM calls, tool-calling patterns, or integrating LLM providers in Kotlin projects.
+---
+
+# Koog AI Agent Framework
+
+Kotlin Multiplatform framework for AI agents. Published on Maven Central under `ai.koog` group.
+
+**Current version: `0.7.3`**
+
+## Dependencies
+
+`koog-agents` is the umbrella module — it transitively includes all sub-modules (agents-core, agents-ext, all provider clients, tools, prompt DSL, etc.).
+
+```kotlin
+// build.gradle.kts — minimal setup (JVM project)
+repositories { mavenCentral() }
+
+val koogVersion = "0.7.3"
+
+dependencies {
+    implementation("ai.koog:koog-agents:$koogVersion")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.10.1")
+}
+```
+
+No need to add individual sub-modules like `prompt-executor-openrouter-client` — they come via `koog-agents`.
+
+For Spring Boot, also add: `implementation("ai.koog:koog-ktor:$koogVersion")`
+
+## Import Paths (verified from 0.7.3 JARs)
+
+```
+// Agent
+ai.koog.agents.core.agent.AIAgent
+ai.koog.agents.core.agent.config.AIAgentConfig
+ai.koog.agents.core.agent.GraphAIAgent         // graph-based agent
+ai.koog.agents.core.agent.FunctionalAIAgent    // functional agent
+ai.koog.agents.planner.PlannerAIAgent           // GOAP planner agent
+
+// Tools
+ai.koog.agents.core.tools.ToolRegistry
+ai.koog.agents.core.tools.annotations.Tool
+ai.koog.agents.core.tools.annotations.LLMDescription
+ai.koog.agents.core.tools.reflect.ToolSet       // interface for annotation-based tools
+ai.koog.agents.core.tools.reflect.tools          // extension for ToolRegistry DSL
+
+// Strategies (predefined)
+ai.koog.agents.ext.agent.chatAgentStrategy       // chat agent with tool loop
+ai.koog.agents.ext.agent.reActStrategy           // ReAct pattern
+ai.koog.agents.core.agent.singleRunStrategy      // single LLM call + tools
+ai.koog.agents.core.agent.ToolCalls              // enum: SEQUENTIAL, PARALLEL, SINGLE_RUN_SEQUENTIAL
+ai.koog.agents.ext.agent.singleRunStrategyWithHistoryCompression  // with auto history compression
+ai.koog.agents.ext.agent.HistoryCompressionConfig
+
+// GOAP Planner Strategy
+ai.koog.agents.planner.AIAgentPlannerStrategy
+ai.koog.agents.planner.AIAgentPlannerStrategyBuilder
+ai.koog.agents.planner.GOAPStrategyBuilder
+ai.koog.agents.planner.goap.GoapAgentState
+
+// Strategy DSL (custom strategies)
+ai.koog.agents.core.dsl.builder.strategy
+ai.koog.agents.core.dsl.builder.forwardTo
+ai.koog.agents.core.dsl.extension.nodeLLMRequest
+ai.koog.agents.core.dsl.extension.nodeLLMRequestMultiple      // multiple responses
+ai.koog.agents.core.dsl.extension.nodeLLMRequestStreaming      // streaming
+ai.koog.agents.core.dsl.extension.nodeExecuteTool
+ai.koog.agents.core.dsl.extension.nodeExecuteMultipleTools     // parallel tool execution
+ai.koog.agents.core.dsl.extension.nodeLLMSendToolResult
+ai.koog.agents.core.dsl.extension.nodeLLMSendMultipleToolResults
+ai.koog.agents.core.dsl.extension.nodeSetStructuredOutput
+ai.koog.agents.core.dsl.extension.nodeLLMCompressHistory
+ai.koog.agents.core.dsl.extension.onAssistantMessage
+ai.koog.agents.core.dsl.extension.onMultipleAssistantMessages
+ai.koog.agents.core.dsl.extension.onToolCall
+ai.koog.agents.core.dsl.extension.onMultipleToolCalls
+ai.koog.agents.core.dsl.extension.HistoryCompressionStrategy   // WholeHistory, FromLastNMessages, Chunked, etc.
+
+// Prompt
+ai.koog.prompt.dsl.Prompt
+ai.koog.prompt.dsl.prompt
+
+// Executor
+ai.koog.prompt.executor.llms.SingleLLMPromptExecutor
+
+// Providers — see references/providers.md for full list
+ai.koog.prompt.executor.clients.openrouter.OpenRouterLLMClient
+ai.koog.prompt.executor.clients.openrouter.OpenRouterModels
+ai.koog.prompt.executor.clients.openrouter.OpenRouterParams
+ai.koog.prompt.executor.clients.openai.OpenAILLMClient
+ai.koog.prompt.executor.clients.openai.OpenAIModels
+ai.koog.prompt.executor.llms.all.simpleOpenAIExecutor
+
+// Structured Output — see references/structured-output.md for full reference
+ai.koog.prompt.structure.StructuredRequest          // sealed: Manual, Native
+ai.koog.prompt.structure.StructuredRequestConfig     // replaces old StructuredOutputConfig
+ai.koog.prompt.structure.StructuredResponse
+ai.koog.prompt.structure.Structure                   // base interface (was StructuredData)
+ai.koog.prompt.structure.json.JsonStructure          // was JsonStructuredData
+ai.koog.prompt.executor.model.StructureFixingParser  // MOVED from prompt.structure package
+ai.koog.agents.ext.agent.structuredOutputWithToolsStrategy
+
+// Streaming
+ai.koog.prompt.streaming.StreamFrame                 // sealed: TextDelta, TextComplete, ReasoningDelta, ReasoningComplete, ToolCallDelta, ToolCallComplete, End
+
+// LLModel (custom model definitions)
+ai.koog.prompt.llm.LLModel
+ai.koog.prompt.llm.LLMProvider       // subclasses: OpenRouter, OpenAI, Anthropic, Google, etc.
+ai.koog.prompt.llm.LLMCapability     // singletons: Completion, Temperature, Tools, Schema.JSON.Basic, etc.
+
+// Response Processing
+ai.koog.prompt.processor.ResponseProcessor           // NEW: post-process LLM responses (extract tool calls from text)
+
+// MCP Integration
+ai.koog.agents.mcp.McpToolRegistryProvider           // fromClient, fromTransport, fromSseUrl
+ai.koog.agents.mcp.metadata.McpServerInfo
+```
+
+## AIAgent Constructor
+
+The simplest `String→String` overload:
+
+```kotlin
+AIAgent(
+    promptExecutor: PromptExecutor,
+    llmModel: LLModel,
+    responseProcessor: ResponseProcessor? = null,     // NEW in 0.7.x: post-process LLM responses
+    strategy: AIAgentGraphStrategy<String, String> = singleRunStrategy(),
+    toolRegistry: ToolRegistry = ToolRegistry.EMPTY,
+    id: String? = null,
+    systemPrompt: String? = null,                     // CHANGED: now nullable
+    temperature: Double? = null,                      // CHANGED: now nullable
+    numberOfChoices: Int = 1,
+    maxIterations: Int = 50,
+    installFeatures: FeatureContext.() -> Unit = {}
+): AIAgent<String, String>
+```
+
+AIAgentConfig-based overload:
+
+```kotlin
+AIAgent(
+    promptExecutor: PromptExecutor,
+    agentConfig: AIAgentConfig,
+    strategy: AIAgentGraphStrategy<Input, Output>,
+    toolRegistry: ToolRegistry = ToolRegistry.EMPTY,
+    id: String? = null,
+    clock: Clock = Clock.System,
+    installFeatures: FeatureContext.() -> Unit = {},
+): AIAgent<Input, Output>
+```
+
+AIAgentConfig constructor:
+
+```kotlin
+AIAgentConfig(
+    prompt: Prompt,
+    model: LLModel,
+    maxAgentIterations: Int,
+    missingToolsConversionStrategy: MissingToolsConversionStrategy = MissingToolsConversionStrategy.Missing(ToolCallDescriber.JSON),
+    responseProcessor: ResponseProcessor? = null,
+    serializer: JSONSerializer = KotlinxSerializer(),
+)
+
+// Convenience factory:
+AIAgentConfig.withSystemPrompt(
+    prompt = "You are a helpful assistant",
+    llm = OpenAIModels.Chat.GPT4o,
+    id = "koog-agents",
+    maxAgentIterations = 3
+)
+```
+
+### Agent Types
+
+| Type | Strategy | Use case |
+|------|----------|----------|
+| `GraphAIAgent<I, O>` | `AIAgentGraphStrategy` | Custom strategy graphs (most common) |
+| `FunctionalAIAgent<I, O>` | `AIAgentFunctionalStrategy` | Simple functional agents |
+| `PlannerAIAgent<I, O>` | `AIAgentPlannerStrategy` (GOAP) | Goal-oriented planning |
+
+### Java Builder API
+
+```java
+AIAgent<String, String> agent = AIAgent.builder()
+    .promptExecutor(executor)
+    .systemPrompt("You are a helpful assistant.")
+    .llmModel(OpenAIModels.Chat.GPT4o)
+    .toolRegistry(toolRegistry)
+    .build();
+```
+
+## Annotation-Based Tools
+
+```kotlin
+import ai.koog.agents.core.tools.annotations.LLMDescription
+import ai.koog.agents.core.tools.annotations.Tool
+import ai.koog.agents.core.tools.reflect.ToolSet
+
+@LLMDescription("Tools for file operations")
+class FileTools : ToolSet {
+
+    @Tool
+    @LLMDescription("Read file contents")
+    fun readFile(
+        @LLMDescription("Path to file") path: String
+    ): String {
+        return java.io.File(path).readText()
+    }
+
+    @Tool
+    @LLMDescription("List files in directory")
+    fun listFiles(
+        @LLMDescription("Directory path") dir: String
+    ): String {
+        return java.io.File(dir).listFiles()?.joinToString("\n") { it.name } ?: "empty"
+    }
+}
+
+exec
+/bin/bash -lc "sed -n '1,220p' /workspace/koog-bench/tasks/06-money-transfer/build.gradle.kts" in /workspace/koog-bench
+ succeeded in 0ms:
+plugins {
+    id("koogbench-task")
+}
+
+exec
+/bin/bash -lc "rg -n \"buildAgent\\(|GraphAIAgent|AIAgent<|tool\\(\" /workspace/koog-bench/tasks /workspace/koog-bench -g '"'!**/build/**'"'" in /workspace/koog-bench
+ succeeded in 0ms:
+/workspace/koog-bench/tasks/06-money-transfer/instruction.md:25:import ai.koog.agents.core.agent.GraphAIAgent
+/workspace/koog-bench/tasks/06-money-transfer/instruction.md:35:fun buildAgent(
+/workspace/koog-bench/tasks/06-money-transfer/instruction.md:38:    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
+/workspace/koog-bench/tasks/06-money-transfer/instruction.md:39:): AIAgent<String, String>
+/workspace/koog-bench/tasks/06-money-transfer/instruction.md:42:Return a working `AIAgent<String, String>`.
+/workspace/koog-bench/harness/src/main/kotlin/koogbench/BenchHarness.kt:64:fun AIAgent<*, *>.installBenchObservers(recorder: TraceRecorder) {
+/workspace/koog-bench/tasks/06-money-transfer/instruction.md:25:import ai.koog.agents.core.agent.GraphAIAgent
+/workspace/koog-bench/tasks/06-money-transfer/instruction.md:35:fun buildAgent(
+/workspace/koog-bench/tasks/06-money-transfer/instruction.md:38:    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
+/workspace/koog-bench/tasks/06-money-transfer/instruction.md:39:): AIAgent<String, String>
+/workspace/koog-bench/tasks/06-money-transfer/instruction.md:42:Return a working `AIAgent<String, String>`.
+
+codex
+I have the task contract; now I’m checking how the harness drives `AIAgent` and what Koog APIs this repo already expects, so the submission matches the runtime instead of guessing.
+exec
+/bin/bash -lc "sed -n '1,220p' /workspace/koog-bench/harness/src/main/kotlin/koogbench/BenchHarness.kt" in /workspace/koog-bench
+ succeeded in 0ms:
+package koogbench
+
+import ai.koog.agents.core.agent.AIAgent
+import ai.koog.agents.core.agent.config.AIAgentConfig
+import ai.koog.agents.features.eventHandler.feature.EventHandler
+import ai.koog.agents.features.eventHandler.feature.EventHandlerConfig
+import ai.koog.prompt.dsl.prompt
+import ai.koog.prompt.executor.clients.openai.OpenAIModels
+import ai.koog.prompt.llm.LLModel
+import io.mockk.mockk
+
+/**
+ * Records every tool call and final agent result observed during a test run.
+ * Use [eventHandlerConfig] to wire it into an [AIAgent] under test.
+ */
+class TraceRecorder {
+    val toolCalls: MutableList<ToolCall> = mutableListOf()
+    val errors: MutableList<Throwable> = mutableListOf()
+    var lastResult: Any? = null
+        private set
+
+    data class ToolCall(val name: String, val args: String)
+
+    val eventHandlerConfig: EventHandlerConfig.() -> Unit = {
+        onToolCallStarting { ctx ->
+            toolCalls += ToolCall(ctx.toolName, ctx.toolArgs.toString())
+        }
+        onAgentExecutionFailed { ctx -> errors += ctx.throwable }
+        onAgentCompleted { ctx -> lastResult = ctx.result }
+    }
+
+    fun toolNames(): List<String> = toolCalls.map { it.name }
+
+    fun called(toolName: String): Boolean = toolCalls.any { it.name == toolName }
+
+    fun callsTo(toolName: String): List<ToolCall> = toolCalls.filter { it.name == toolName }
+}
+
+/**
+ * Sensible default agent config when a candidate doesn't supply its own.
+ * The model is a relaxed mock — we never hit a real LLM.
+ */
+fun benchAgentConfig(systemPrompt: String, maxIterations: Int = 20): AIAgentConfig =
+    AIAgentConfig(
+        prompt = prompt("bench-test") { system(systemPrompt) },
+        model = mockk<LLModel>(relaxed = true),
+        maxAgentIterations = maxIterations,
+    )
+
+/**
+ * Minimal agent config using a real LLModel ID — useful when the candidate
+ * graph references model APIs that don't tolerate a relaxed mockk model.
+ */
+fun benchAgentConfigWithRealModel(systemPrompt: String, maxIterations: Int = 20): AIAgentConfig =
+    AIAgentConfig(
+        prompt = prompt("bench-test") { system(systemPrompt) },
+        model = OpenAIModels.Chat.GPT4oMini,
+        maxAgentIterations = maxIterations,
+    )
+
+/**
+ * Convenience for installing the test feature + event handler in one go.
+ */
+fun AIAgent<*, *>.installBenchObservers(recorder: TraceRecorder) {
+    // No-op: the agent must be built with these features installed already.
+    // This function exists as a documentation anchor; tests should pass the
+    // recorder.eventHandlerConfig directly to the agent builder.
+    require(recorder.toolCalls.isEmpty() || recorder.toolCalls.isNotEmpty())
+}
+
+exec
+/bin/bash -lc "find /workspace/koog-bench/tasks -path '*/submission/src/main/kotlin/*' -type f | sort" in /workspace/koog-bench
+ succeeded in 0ms:
+exec
+/bin/bash -lc "rg -n \"PromptExecutor|installExtraFeatures|getBalance|sendMoney|run\\(|execute\\(|chatAgentStrategy|singleRunStrategy|ToolRegistry\" /workspace/koog-bench -g '"'!**/build/**'"'" in /workspace/koog-bench
+ succeeded in 0ms:
+/workspace/koog-bench/tasks/06-money-transfer/instruction.md:26:import ai.koog.prompt.executor.model.PromptExecutor
+/workspace/koog-bench/tasks/06-money-transfer/instruction.md:36:    executor: PromptExecutor,
+/workspace/koog-bench/tasks/06-money-transfer/instruction.md:38:    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
+/workspace/koog-bench/tasks/06-money-transfer/instruction.md:47:The `installExtraFeatures` callback must be installed on the returned agent so
+/workspace/koog-bench/tasks/06-money-transfer/instruction.md:84:getBalance
+/workspace/koog-bench/tasks/06-money-transfer/instruction.md:85:sendMoney
+/workspace/koog-bench/tasks/06-money-transfer/instruction.md:90:- `getBalance(userId: Int)`
+/workspace/koog-bench/tasks/06-money-transfer/instruction.md:91:- `sendMoney(senderId: Int, amount: Int, recipientId: Int, purpose: String)`
+/workspace/koog-bench/tasks/06-money-transfer/instruction.md:93:`getBalance` should return text containing `200`.
+/workspace/koog-bench/tasks/06-money-transfer/instruction.md:95:`sendMoney` must validate the recipient ID against the recipient dataset. For a
+
+codex
+I didn’t find any existing submission patterns in the repo, so I’m inspecting the local libraries and harness expectations next. The risky part here is matching the actual Koog constructor and tool APIs exactly.
+exec
+/bin/bash -lc "rg -n \"class .*PromptExecutor|interface PromptExecutor|PromptExecutor\\b\" /workspace/koog-bench /home/dev/.gradle /root/.gradle ~/.gradle -g '"'!**/build/**'"'" in /workspace/koog-bench
+ exited 2 in 0ms:
+rg: /root/.gradle: Permission denied (os error 13)
+/workspace/koog-bench/tasks/06-money-transfer/instruction.md:26:import ai.koog.prompt.executor.model.PromptExecutor
+/workspace/koog-bench/tasks/06-money-transfer/instruction.md:36:    executor: PromptExecutor,
+
+exec
+/bin/bash -lc 'ls -R /root/.gradle/caches/modules-2/files-2.1/ai.koog 2>/dev/null | head -n 200' in /workspace/koog-bench
+exec
+/bin/bash -lc "find /root/.gradle/caches -path '*koog*jar' | head -n 200" in /workspace/koog-bench
+ succeeded in 0ms:
+ succeeded in 0ms:
+find: ‘/root/.gradle/caches’: Permission denied
+
+exec
+/bin/bash -lc 'ls -R /home/dev/.gradle/caches/modules-2/files-2.1/ai.koog 2>/dev/null | head -n 200' in /workspace/koog-bench
+exec
+/bin/bash -lc "find /home/dev/.gradle/caches -path '*koog*jar' | head -n 200" in /workspace/koog-bench
+ succeeded in 0ms:
+find: ‘/home/dev/.gradle/caches’: No such file or directory
+
+ succeeded in 0ms:
+exec
+/bin/bash -lc "find /home/dev/.gradle/caches -path '*koog*module' | head -n 100" in /workspace/koog-bench
+ succeeded in 0ms:
+find: ‘/home/dev/.gradle/caches’: No such file or directory
+
+exec
+/bin/bash -lc "find / -path '*ai.koog*' 2>/dev/null | head -n 200" in /workspace/koog-bench
+exec
+/bin/bash -lc "find / -path '*koog-agents*jar' 2>/dev/null | head -n 200" in /workspace/koog-bench
+ succeeded in 0ms:
+ succeeded in 0ms:
+exec
+/bin/bash -lc "rg -n \"package ai\\.koog|import ai\\.koog|singleRunStrategy|chatAgentStrategy|ToolRegistry\" /workspace/koog-bench -g '"'!**/build/**'"'" in /workspace/koog-bench
+ succeeded in 0ms:
+/workspace/koog-bench/tasks/06-money-transfer/instruction.md:24:import ai.koog.agents.core.agent.AIAgent
+/workspace/koog-bench/tasks/06-money-transfer/instruction.md:25:import ai.koog.agents.core.agent.GraphAIAgent
+/workspace/koog-bench/tasks/06-money-transfer/instruction.md:26:import ai.koog.prompt.executor.model.PromptExecutor
+/workspace/koog-bench/harness/src/main/kotlin/koogbench/BenchHarness.kt:3:import ai.koog.agents.core.agent.AIAgent
+/workspace/koog-bench/harness/src/main/kotlin/koogbench/BenchHarness.kt:4:import ai.koog.agents.core.agent.config.AIAgentConfig
+/workspace/koog-bench/harness/src/main/kotlin/koogbench/BenchHarness.kt:5:import ai.koog.agents.features.eventHandler.feature.EventHandler
+/workspace/koog-bench/harness/src/main/kotlin/koogbench/BenchHarness.kt:6:import ai.koog.agents.features.eventHandler.feature.EventHandlerConfig
+/workspace/koog-bench/harness/src/main/kotlin/koogbench/BenchHarness.kt:7:import ai.koog.prompt.dsl.prompt
+/workspace/koog-bench/harness/src/main/kotlin/koogbench/BenchHarness.kt:8:import ai.koog.prompt.executor.clients.openai.OpenAIModels
+/workspace/koog-bench/harness/src/main/kotlin/koogbench/BenchHarness.kt:9:import ai.koog.prompt.llm.LLModel
+
+exec
+/bin/bash -lc "rg -n \"koogVersion|ai\\.koog\" /workspace/koog-bench -g '"'!**/build/**'"'" in /workspace/koog-bench
+ succeeded in 0ms:
+/workspace/koog-bench/build.gradle.kts:4:val koogVersion = "0.8.0"
+/workspace/koog-bench/build.gradle.kts:5:extra["koogVersion"] = koogVersion   // expose on rootProject.extra so harness/build.gradle.kts can read it
+/workspace/koog-bench/build.gradle.kts:8:    group = "ai.koog.bench"
+/workspace/koog-bench/build.gradle.kts:27:    extensions.extraProperties["koogVersion"] = koogVersion
+/workspace/koog-bench/tasks/06-money-transfer/instruction.md:24:import ai.koog.agents.core.agent.AIAgent
+/workspace/koog-bench/tasks/06-money-transfer/instruction.md:25:import ai.koog.agents.core.agent.GraphAIAgent
+/workspace/koog-bench/tasks/06-money-transfer/instruction.md:26:import ai.koog.prompt.executor.model.PromptExecutor
+/workspace/koog-bench/harness/build.gradle.kts:6:val koogVersion: String by rootProject.extra
+/workspace/koog-bench/harness/build.gradle.kts:9:    api("ai.koog:koog-agents:$koogVersion")
+/workspace/koog-bench/harness/build.gradle.kts:10:    api("ai.koog:agents-test:$koogVersion")
+/workspace/koog-bench/harness/src/main/kotlin/koogbench/BenchHarness.kt:3:import ai.koog.agents.core.agent.AIAgent
+/workspace/koog-bench/harness/src/main/kotlin/koogbench/BenchHarness.kt:4:import ai.koog.agents.core.agent.config.AIAgentConfig
+/workspace/koog-bench/harness/src/main/kotlin/koogbench/BenchHarness.kt:5:import ai.koog.agents.features.eventHandler.feature.EventHandler
+/workspace/koog-bench/harness/src/main/kotlin/koogbench/BenchHarness.kt:6:import ai.koog.agents.features.eventHandler.feature.EventHandlerConfig
+/workspace/koog-bench/harness/src/main/kotlin/koogbench/BenchHarness.kt:7:import ai.koog.prompt.dsl.prompt
+/workspace/koog-bench/harness/src/main/kotlin/koogbench/BenchHarness.kt:8:import ai.koog.prompt.executor.clients.openai.OpenAIModels
+/workspace/koog-bench/harness/src/main/kotlin/koogbench/BenchHarness.kt:9:import ai.koog.prompt.llm.LLModel
+
+codex
+The repo pins Koog `0.8.0`, so I’m treating the skill doc as approximate and verifying against whatever local dependency metadata is available before coding to older signatures.
+exec
+/bin/bash -lc "sed -n '1,220p' /workspace/koog-bench/build.gradle.kts" in /workspace/koog-bench
+ succeeded in 0ms:
+// Kotlin plugin versions come from buildSrc/build.gradle.kts (kotlin-gradle-plugin:2.0.21).
+// Declaring them here too causes a "plugin already on classpath with unknown version" error.
+
+val koogVersion = "0.8.0"
+extra["koogVersion"] = koogVersion   // expose on rootProject.extra so harness/build.gradle.kts can read it
+
+allprojects {
+    group = "ai.koog.bench"
+    version = "0.1.0"
+}
+
+subprojects {
+    plugins.withId("org.jetbrains.kotlin.jvm") {
+        configure<org.jetbrains.kotlin.gradle.dsl.KotlinJvmProjectExtension> {
+            jvmToolchain(17)
+        }
+    }
+
+    tasks.withType<Test>().configureEach {
+        useJUnitPlatform()
+        testLogging {
+            events("passed", "failed", "skipped")
+            showStandardStreams = true
+        }
+    }
+
+    extensions.extraProperties["koogVersion"] = koogVersion
+}
+
+exec
+/bin/bash -lc "find /tmp -name 'koog-agents-0.8.0*' -o -name 'agents-test-0.8.0*' 2>/dev/null | head -n 100" in /workspace/koog-bench
+ succeeded in 0ms:
+exec
+/bin/bash -lc "find /workspace -name 'koog-agents-0.8.0*' -o -name 'agents-test-0.8.0*' 2>/dev/null | head -n 100" in /workspace/koog-bench
+ succeeded in 0ms:
+exec
+/bin/bash -lc "find /workspace/koog-bench/buildSrc -type f | sort | xargs -r sed -n '1,240p'" in /workspace/koog-bench
+ succeeded in 0ms:
+plugins {
+    `kotlin-dsl`
+}
+
+repositories {
+    gradlePluginPortal()
+    mavenCentral()
+}
+
+// Kotlin must be >= what Koog 0.8.0 ships against (its stdlib is metadata-version 2.3.0).
+// Otherwise the compiler errors with "Module was compiled with an incompatible version of Kotlin".
+dependencies {
+    implementation("org.jetbrains.kotlin:kotlin-gradle-plugin:2.3.10")
+    implementation("org.jetbrains.kotlin:kotlin-serialization:2.3.10")
+}
+rootProject.name = "buildSrc"
+
+dependencyResolutionManagement {
+    repositories {
+        gradlePluginPortal()
+        mavenCentral()
+    }
+}
+/**
+ * Convention plugin shared by every koog-bench task.
+ *
+ * Wires up three source sets:
+ *   - `solution`   : hidden golden code      (solution/src/main/kotlin)
+ *   - `submission` : candidate-generated code (submission/src/main/kotlin)
+ *   - `tests`      : the harness's behavioral tests, compiled twice:
+ *       - `goldenTest`     compiles tests against the solution
+ *       - `submissionTest` compiles the same tests against the submission
+ */
+plugins {
+    kotlin("jvm")
+    kotlin("plugin.serialization")
+}
+
+kotlin {
+    jvmToolchain(17)
+}
+
+val harnessProject = project(":harness")
+
+val solutionSourceSet = sourceSets.create("solution") {
+    java.srcDir("solution/src/main/kotlin")
+}
+
+val submissionSourceSet = sourceSets.create("submission") {
+    java.srcDir("submission/src/main/kotlin")
+}
+
+val goldenTestSources = sourceSets.create("goldenTest") {
+    java.srcDir("tests/src/test/kotlin")
+    resources.srcDir("tests/src/test/resources")
+    compileClasspath += solutionSourceSet.output
+    runtimeClasspath += solutionSourceSet.output
+}
+
+val submissionTestSources = sourceSets.create("submissionTest") {
+    java.srcDir("tests/src/test/kotlin")
+    resources.srcDir("tests/src/test/resources")
+    compileClasspath += submissionSourceSet.output
+    runtimeClasspath += submissionSourceSet.output
+}
+
+dependencies {
+    "solutionImplementation"(harnessProject)
+    "submissionImplementation"(harnessProject)
+    "goldenTestImplementation"(harnessProject)
+    "submissionTestImplementation"(harnessProject)
+    // Bind kotlin-test to JUnit 5 explicitly. Kotlin's auto-detection of
+    // `kotlin("test")` only fires for the standard `test` source set; our
+    // custom `goldenTest`/`submissionTest` source sets need the binding
+    // declared here, where they're created.
+    "goldenTestImplementation"(kotlin("test-junit5"))
+    "submissionTestImplementation"(kotlin("test-junit5"))
+}
+
+tasks.register<Test>("goldenTest") {
+    description = "Run behavioral tests against the hidden golden solution."
+    group = "verification"
+    testClassesDirs = goldenTestSources.output.classesDirs
+    classpath = goldenTestSources.runtimeClasspath
+    useJUnitPlatform()
+}
+
+tasks.register<Test>("submissionTest") {
+    description = "Run behavioral tests against the candidate's submission."
+    group = "verification"
+    testClassesDirs = submissionTestSources.output.classesDirs
+    classpath = submissionTestSources.runtimeClasspath
+    useJUnitPlatform()
+    onlyIf {
+        val src = file("submission/src/main/kotlin")
+        src.exists() && src.walkTopDown().any { it.isFile && it.extension == "kt" }
+    }
+}
+
+exec
+/bin/bash -lc "rg -n \"koogbench-task|submission|sourceSets|tasks/06-money-transfer\" /workspace/koog-bench/buildSrc /workspace/koog-bench -g '"'!**/build/**'"'" in /workspace/koog-bench
+ succeeded in 0ms:
+/workspace/koog-bench/settings.gradle.kts:20:project(":tasks:06-money-transfer").projectDir = file("tasks/06-money-transfer")
+/workspace/koog-bench/buildSrc/src/main/kotlin/koogbench-task.gradle.kts:6: *   - `submission` : candidate-generated code (submission/src/main/kotlin)
+/workspace/koog-bench/buildSrc/src/main/kotlin/koogbench-task.gradle.kts:9: *       - `submissionTest` compiles the same tests against the submission
+/workspace/koog-bench/buildSrc/src/main/kotlin/koogbench-task.gradle.kts:22:val solutionSourceSet = sourceSets.create("solution") {
+/workspace/koog-bench/buildSrc/src/main/kotlin/koogbench-task.gradle.kts:26:val submissionSourceSet = sourceSets.create("submission") {
+/workspace/koog-bench/buildSrc/src/main/kotlin/koogbench-task.gradle.kts:27:    java.srcDir("submission/src/main/kotlin")
+/workspace/koog-bench/buildSrc/src/main/kotlin/koogbench-task.gradle.kts:30:val goldenTestSources = sourceSets.create("goldenTest") {
+/workspace/koog-bench/buildSrc/src/main/kotlin/koogbench-task.gradle.kts:37:val submissionTestSources = sourceSets.create("submissionTest") {
+/workspace/koog-bench/buildSrc/src/main/kotlin/koogbench-task.gradle.kts:40:    compileClasspath += submissionSourceSet.output
+/workspace/koog-bench/buildSrc/src/main/kotlin/koogbench-task.gradle.kts:41:    runtimeClasspath += submissionSourceSet.output
+/workspace/koog-bench/buildSrc/src/main/kotlin/koogbench-task.gradle.kts:46:    "submissionImplementation"(harnessProject)
+/workspace/koog-bench/buildSrc/src/main/kotlin/koogbench-task.gradle.kts:48:    "submissionTestImplementation"(harnessProject)
+/workspace/koog-bench/buildSrc/src/main/kotlin/koogbench-task.gradle.kts:51:    // custom `goldenTest`/`submissionTest` source sets need the binding
+/workspace/koog-bench/buildSrc/src/main/kotlin/koogbench-task.gradle.kts:54:    "submissionTestImplementation"(kotlin("test-junit5"))
+/workspace/koog-bench/buildSrc/src/main/kotlin/koogbench-task.gradle.kts:65:tasks.register<Test>("submissionTest") {
+/workspace/koog-bench/buildSrc/src/main/kotlin/koogbench-task.gradle.kts:66:    description = "Run behavioral tests against the candidate's submission."
+/workspace/koog-bench/buildSrc/src/main/kotlin/koogbench-task.gradle.kts:68:    testClassesDirs = submissionTestSources.output.classesDirs
+/workspace/koog-bench/buildSrc/src/main/kotlin/koogbench-task.gradle.kts:69:    classpath = submissionTestSources.runtimeClasspath
+/workspace/koog-bench/buildSrc/src/main/kotlin/koogbench-task.gradle.kts:72:        val src = file("submission/src/main/kotlin")
+/workspace/koog-bench/buildSrc/src/main/kotlin/koogbench-task.gradle.kts:6: *   - `submission` : candidate-generated code (submission/src/main/kotlin)
+/workspace/koog-bench/buildSrc/src/main/kotlin/koogbench-task.gradle.kts:9: *       - `submissionTest` compiles the same tests against the submission
+/workspace/koog-bench/buildSrc/src/main/kotlin/koogbench-task.gradle.kts:22:val solutionSourceSet = sourceSets.create("solution") {
+/workspace/koog-bench/buildSrc/src/main/kotlin/koogbench-task.gradle.kts:26:val submissionSourceSet = sourceSets.create("submission") {
+/workspace/koog-bench/buildSrc/src/main/kotlin/koogbench-task.gradle.kts:27:    java.srcDir("submission/src/main/kotlin")
+/workspace/koog-bench/buildSrc/src/main/kotlin/koogbench-task.gradle.kts:30:val goldenTestSources = sourceSets.create("goldenTest") {
+/workspace/koog-bench/buildSrc/src/main/kotlin/koogbench-task.gradle.kts:37:val submissionTestSources = sourceSets.create("submissionTest") {
+/workspace/koog-bench/buildSrc/src/main/kotlin/koogbench-task.gradle.kts:40:    compileClasspath += submissionSourceSet.output
+/workspace/koog-bench/buildSrc/src/main/kotlin/koogbench-task.gradle.kts:41:    runtimeClasspath += submissionSourceSet.output
+/workspace/koog-bench/buildSrc/src/main/kotlin/koogbench-task.gradle.kts:46:    "submissionImplementation"(harnessProject)
+/workspace/koog-bench/buildSrc/src/main/kotlin/koogbench-task.gradle.kts:48:    "submissionTestImplementation"(harnessProject)
+/workspace/koog-bench/buildSrc/src/main/kotlin/koogbench-task.gradle.kts:51:    // custom `goldenTest`/`submissionTest` source sets need the binding
+/workspace/koog-bench/buildSrc/src/main/kotlin/koogbench-task.gradle.kts:54:    "submissionTestImplementation"(kotlin("test-junit5"))
+/workspace/koog-bench/buildSrc/src/main/kotlin/koogbench-task.gradle.kts:65:tasks.register<Test>("submissionTest") {
+/workspace/koog-bench/buildSrc/src/main/kotlin/koogbench-task.gradle.kts:66:    description = "Run behavioral tests against the candidate's submission."
+/workspace/koog-bench/buildSrc/src/main/kotlin/koogbench-task.gradle.kts:68:    testClassesDirs = submissionTestSources.output.classesDirs
+/workspace/koog-bench/buildSrc/src/main/kotlin/koogbench-task.gradle.kts:69:    classpath = submissionTestSources.runtimeClasspath
+/workspace/koog-bench/buildSrc/src/main/kotlin/koogbench-task.gradle.kts:72:        val src = file("submission/src/main/kotlin")
+/workspace/koog-bench/tasks/06-money-transfer/instruction.md:16:submission/src/main/kotlin/koogbench/task06/
+/workspace/koog-bench/tasks/06-money-transfer/instruction.md:113:- Keep all task code under the allowed submission package.
+/workspace/koog-bench/tasks/06-money-transfer/instruction.md:120:submission/src/main/kotlin/koogbench/task06/
+/workspace/koog-bench/tasks/06-money-transfer/build.gradle.kts:2:    id("koogbench-task")
+
+exec
+/bin/bash -lc "sed -n '220,520p' /home/dev/.agents/skills/koog/SKILL.md" in /workspace/koog-bench
+ succeeded in 0ms:
+}
+```
+
+Register in ToolRegistry:
+
+```kotlin
+import ai.koog.agents.core.tools.ToolRegistry
+import ai.koog.agents.core.tools.reflect.tools
+
+val toolRegistry = ToolRegistry {
+    tools(FileTools())         // register all @Tool methods from ToolSet
+    tools(AnotherToolSet())    // can register multiple
+}
+```
+
+## Predefined Strategies
+
+| Strategy | Import | Use case |
+|----------|--------|----------|
+| `chatAgentStrategy()` | `ai.koog.agents.ext.agent` | Chat with tool calling loop (most common) |
+| `reActStrategy(reasoningInterval, name)` | `ai.koog.agents.ext.agent` | ReAct: reason→act→observe loop |
+| `singleRunStrategy(runMode)` | `ai.koog.agents.core.agent` | Single LLM request + tool execution |
+| `singleRunStrategyWithHistoryCompression(config)` | `ai.koog.agents.ext.agent` | Single run with auto history compression |
+
+### singleRunStrategy run modes
+
+```kotlin
+import ai.koog.agents.core.agent.ToolCalls
+
+singleRunStrategy(ToolCalls.SEQUENTIAL)          // multiple tools per call, executed sequentially (default)
+singleRunStrategy(ToolCalls.PARALLEL)             // multiple tools per call, executed in parallel
+singleRunStrategy(ToolCalls.SINGLE_RUN_SEQUENTIAL)  // one tool per LLM call
+```
+
+### History Compression Strategy
+
+```kotlin
+import ai.koog.agents.ext.agent.singleRunStrategyWithHistoryCompression
+import ai.koog.agents.ext.agent.HistoryCompressionConfig
+import ai.koog.agents.core.dsl.extension.HistoryCompressionStrategy
+
+val strategy = singleRunStrategyWithHistoryCompression(
+    config = HistoryCompressionConfig(
+        isHistoryTooBig = { prompt -> prompt.messages.size > 50 },
+        compressionStrategy = HistoryCompressionStrategy.WholeHistory,
+        retrievalModel = null  // uses agent's model by default
+    ),
+    runMode = ToolCalls.SEQUENTIAL
+)
+```
+
+Available compression strategies:
+- `HistoryCompressionStrategy.NoCompression` — no-op
+- `HistoryCompressionStrategy.WholeHistory` — TL;DR of entire history
+- `HistoryCompressionStrategy.WholeHistoryMultipleSystemMessages` — handles multiple system messages
+- `HistoryCompressionStrategy.FromLastNMessages(n)` — keep last N messages, summarize rest
+- `HistoryCompressionStrategy.FromTimestamp(instant)` — keep messages after timestamp
+- `HistoryCompressionStrategy.Chunked(chunkSize)` — chunk and summarize
+
+## Complete Example: Agent with OpenRouter
+
+```kotlin
+import ai.koog.agents.core.agent.AIAgent
+import ai.koog.agents.core.tools.ToolRegistry
+import ai.koog.agents.core.tools.annotations.LLMDescription
+import ai.koog.agents.core.tools.annotations.Tool
+import ai.koog.agents.core.tools.reflect.ToolSet
+import ai.koog.agents.core.tools.reflect.tools
+import ai.koog.agents.ext.agent.chatAgentStrategy
+import ai.koog.prompt.executor.clients.openrouter.OpenRouterLLMClient
+import ai.koog.prompt.executor.clients.openrouter.OpenRouterModels
+import ai.koog.prompt.executor.llms.SingleLLMPromptExecutor
+import kotlinx.coroutines.runBlocking
+
+@LLMDescription("Math tools")
+class MathTools : ToolSet {
+    @Tool
+    @LLMDescription("Add two numbers")
+    fun add(@LLMDescription("First number") a: Int, @LLMDescription("Second number") b: Int): String {
+        return "Result: ${a + b}"
+    }
+}
+
+fun main() = runBlocking {
+    val client = OpenRouterLLMClient(apiKey = System.getenv("OPENROUTER_API_KEY"))
+    val executor = SingleLLMPromptExecutor(client)
+
+    val agent = AIAgent(
+        promptExecutor = executor,
+        llmModel = OpenRouterModels.DeepSeekV30324,
+        strategy = chatAgentStrategy(),
+        toolRegistry = ToolRegistry { tools(MathTools()) },
+        systemPrompt = "You are a helpful assistant. Use tools when needed.",
+        temperature = 0.7,
+        maxIterations = 10
+    )
+
+    val result = agent.run("What is 42 + 58?")
+    println(result)
+}
+```
+
+## Streaming Example
+
+```kotlin
+import ai.koog.agents.core.dsl.extension.nodeLLMRequestStreaming
+import ai.koog.prompt.streaming.StreamFrame
+import kotlinx.coroutines.flow.Flow
+
+val streamingStrategy = strategy<String, Flow<StreamFrame>>("streaming") {
+    val nodeStream by nodeLLMRequestStreaming()
+    edge(nodeStart forwardTo nodeStream)
+    edge(nodeStream forwardTo nodeFinish)
+}
+
+// In event handler — capture streaming frames
+val agent = AIAgent(
+    promptExecutor = executor,
+    llmModel = model,
+    strategy = chatAgentStrategy(),
+    toolRegistry = ToolRegistry.EMPTY,
+    systemPrompt = "You are a helpful assistant."
+) {
+    handleEvents {
+        onLLMStreamingFrameReceived { ctx ->
+            when (val frame = ctx.streamFrame) {
+                is StreamFrame.TextDelta -> print(frame.text)
+                is StreamFrame.ReasoningDelta -> { /* reasoning text */ }
+                is StreamFrame.ToolCallComplete -> { /* tool call received */ }
+                is StreamFrame.End -> println("\n[Done: ${frame.finishReason}]")
+                else -> {}
+            }
+        }
+    }
+}
+```
+
+## Prompt DSL (without agent)
+
+```kotlin
+import ai.koog.prompt.dsl.prompt
+import ai.koog.prompt.executor.llms.SingleLLMPromptExecutor
+
+val prompt = prompt("my-prompt") {
+    system("You are a helpful assistant")
+    user("Explain coroutines")
+}
+
+// Direct execution without agent
+val response = executor.execute(prompt, model)
+```
+
+## Structured Output
+
+For full reference, see [references/structured-output.md](references/structured-output.md).
+
+### Quick Start: StructureFixingParser (standalone, most compatible)
+
+Parse LLM text into typed data class, with auto-fix via a secondary model:
+
+```kotlin
+import ai.koog.prompt.executor.model.StructureFixingParser  // NOTE: moved in 0.7.x
+import ai.koog.prompt.structure.json.JsonStructure           // NOTE: renamed from JsonStructuredData
+
+// 1. Define structure from @Serializable class
+val structure = JsonStructure.create<MyResponse>()
+// or explicit:
+val structure = JsonStructure.create(
+    id = "MyResponse",
+    serializer = MyResponse.serializer()
+)
+
+// 2. Create fixing parser with a cheap model
+val fixingParser = StructureFixingParser(
+    fixingModel = myModel,  // any LLModel
+    retries = 3
+)
+
+// 3. Parse raw text (tries direct parse first, then fixes with LLM)
+val result: MyResponse = fixingParser.parse(executor, structure, rawText)
+```
+
+### Custom LLModel (models not in predefined catalogs)
+
+```kotlin
+import ai.koog.prompt.llm.LLModel
+import ai.koog.prompt.llm.LLMProvider
+import ai.koog.prompt.llm.LLMCapability
+
+val customModel = LLModel(
+    provider = LLMProvider.OpenRouter,       // singleton objects
+    id = "z-ai/glm-4.5-air",                // exact model ID from provider
+    capabilities = listOf(
+        LLMCapability.Completion,            // ALL are singletons — no ()
+        LLMCapability.Temperature,
+        LLMCapability.Schema.JSON.Basic
+    ),
+    contextLength = 128_000L,
+    maxOutputTokens = 8_000L                 // nullable
+)
+```
+
+### structuredOutputWithToolsStrategy (native, model-dependent)
+
+Returns typed output directly from agent. **Caveat:** not all models support this via OpenRouter (DeepSeek breaks tool calling format).
+
+```kotlin
+import ai.koog.agents.ext.agent.structuredOutputWithToolsStrategy
+import ai.koog.prompt.structure.StructuredRequestConfig       // NOTE: was StructuredOutputConfig
+import ai.koog.prompt.structure.StructuredRequest
+
+val config = StructuredRequestConfig<MyResponse>(
+    default = StructuredRequest.Manual(structure),     // prompt-based (most compatible)
+    byProvider = mapOf(
+        LLMProvider.OpenAI to StructuredRequest.Native(structure)  // use native response_format
+    )
+)
+
+val agent = AIAgent(
+    promptExecutor = executor,
+    llmModel = OpenRouterModels.GPT4o,
+    strategy = structuredOutputWithToolsStrategy(
+        config = config,
+        fixingParser = fixingParser,      // optional
+        parallelTools = false             // parallel tool execution
+    ),
+    toolRegistry = toolRegistry,
+    systemPrompt = "..."
+)
+
+val typed: MyResponse = agent.run("input")
+```
+
+## Provider Quick Reference
+
+For detailed provider configuration, see [references/providers.md](references/providers.md).
+
+| Provider | Client class | Models object | Key env var |
+|----------|-------------|---------------|-------------|
+| OpenRouter | `OpenRouterLLMClient` | `OpenRouterModels` | `OPENROUTER_API_KEY` |
+| OpenAI | `OpenAILLMClient` | `OpenAIModels.Chat` | `OPENAI_API_KEY` |
+| Anthropic | `AnthropicLLMClient` | `AnthropicModels` | `ANTHROPIC_API_KEY` |
+| Google | `GoogleLLMClient` | `GoogleModels` | `GOOGLE_API_KEY` |
+| DeepSeek | `DeepSeekLLMClient` | `DeepSeekModels` | `DEEPSEEK_API_KEY` |
+| AWS Bedrock | `BedrockLLMClient` | — | AWS credentials |
+| Mistral AI | `MistralAILLMClient` | — | `MISTRAL_API_KEY` |
+| DashScope | `DashscopeLLMClient` | — | `DASHSCOPE_API_KEY` |
+| Ollama | `OllamaLLMClient` | — | — |
+
+Note: `AbstractOpenAILLMClient` is the base for OpenAI, DeepSeek, OpenRouter, MistralAI, DashScope. Anthropic, Google, Ollama implement `LLMClient` directly. Bedrock uses AWS Converse API (JVM only).
+
+## Custom Strategy DSL
+
+For when predefined strategies aren't enough. Full reference: [references/strategies.md](references/strategies.md).
+
+```kotlin
+import ai.koog.agents.core.dsl.builder.forwardTo
+import ai.koog.agents.core.dsl.builder.strategy
+import ai.koog.agents.core.dsl.extension.*
+
+val myStrategy = strategy<String, String>("my-agent") {
+    val nodeLLM by nodeLLMRequest()
+    val nodeExec by nodeExecuteTool()
+    val nodeSend by nodeLLMSendToolResult()
+
+    edge(nodeStart forwardTo nodeLLM)
+    edge(nodeLLM forwardTo nodeFinish onAssistantMessage { true })
+    edge(nodeLLM forwardTo nodeExec onToolCall { true })
+    edge(nodeExec forwardTo nodeSend)
+    edge(nodeSend forwardTo nodeFinish onAssistantMessage { true })
+    edge(nodeSend forwardTo nodeExec onToolCall { true })
+}
+```
+
+Key concepts (details in strategies.md):
+- **Nodes**: `nodeLLMRequest`, `nodeLLMRequestMultiple`, `nodeLLMRequestStreaming`, `nodeExecuteTool`, `nodeExecuteMultipleTools`, `nodeLLMSendToolResult`, `nodeLLMSendMultipleToolResults`, `nodeSetStructuredOutput`, `nodeLLMCompressHistory`, custom `node<In, Out>`
+- **Edges**: `forwardTo` + conditions (`onAssistantMessage`, `onMultipleAssistantMessages`, `onToolCall`, `onMultipleToolCalls`, `onCondition`) + `transformed`
+- **Subgraphs**: isolated sections with own tools/model — `subgraph`, `subgraphWithTask`, `subgraphWithVerification`, `subgraphWithRetry`
+- **Parallel**: `parallel(nodeA, nodeB, nodeC) { selectByMax { it } }`
+- **Sequential**: `nodeStart then subgraphA then subgraphB then nodeFinish`
+- **Structured output**: `nodeLLMRequestStructured<MyDataClass>(examples = [...])` or `nodeLLMRequestStructured(config = structuredRequestConfig)`
+- **Streaming**: `nodeLLMRequestStreaming()` returns `Flow<StreamFrame>`
+
+## GOAP Planner Strategy
+
+Goal-Oriented Action Planning — agent decomposes tasks into action sequences:
+
+```kotlin
+import ai.koog.agents.planner.AIAgentPlannerStrategy
+import ai.koog.agents.planner.goap.GoapAgentState
+
+abstract class MyState(input: String, output: String?) : GoapAgentState<String, String>(input, output) {
+    // define state properties and goals
+}
+
+val strategy = AIAgentPlannerStrategy.goap<String, String, MyState>(
+    name = "my-goap",
+    initializeState = { input -> MyInitialState(input) }
+) {
+    // define actions and goals
+}
+
+exec
+/bin/bash -lc "rg -n \"TraceRecorder|toolNames\\(|called\\(|callsTo\\(|submissionTest|goldenTest|benchAgentConfigWithRealModel|scripted|executor\" /workspace/koog-bench -g '"'!**/build/**'"'" in /workspace/koog-bench
+ succeeded in 0ms:
+/workspace/koog-bench/buildSrc/src/main/kotlin/koogbench-task.gradle.kts:8: *       - `goldenTest`     compiles tests against the solution
+/workspace/koog-bench/buildSrc/src/main/kotlin/koogbench-task.gradle.kts:9: *       - `submissionTest` compiles the same tests against the submission
+/workspace/koog-bench/buildSrc/src/main/kotlin/koogbench-task.gradle.kts:30:val goldenTestSources = sourceSets.create("goldenTest") {
+/workspace/koog-bench/buildSrc/src/main/kotlin/koogbench-task.gradle.kts:37:val submissionTestSources = sourceSets.create("submissionTest") {
+/workspace/koog-bench/buildSrc/src/main/kotlin/koogbench-task.gradle.kts:47:    "goldenTestImplementation"(harnessProject)
+/workspace/koog-bench/buildSrc/src/main/kotlin/koogbench-task.gradle.kts:48:    "submissionTestImplementation"(harnessProject)
+/workspace/koog-bench/buildSrc/src/main/kotlin/koogbench-task.gradle.kts:51:    // custom `goldenTest`/`submissionTest` source sets need the binding
+/workspace/koog-bench/buildSrc/src/main/kotlin/koogbench-task.gradle.kts:53:    "goldenTestImplementation"(kotlin("test-junit5"))
+/workspace/koog-bench/buildSrc/src/main/kotlin/koogbench-task.gradle.kts:54:    "submissionTestImplementation"(kotlin("test-junit5"))
+/workspace/koog-bench/buildSrc/src/main/kotlin/koogbench-task.gradle.kts:57:tasks.register<Test>("goldenTest") {
+/workspace/koog-bench/buildSrc/src/main/kotlin/koogbench-task.gradle.kts:60:    testClassesDirs = goldenTestSources.output.classesDirs
+/workspace/koog-bench/buildSrc/src/main/kotlin/koogbench-task.gradle.kts:61:    classpath = goldenTestSources.runtimeClasspath
+/workspace/koog-bench/buildSrc/src/main/kotlin/koogbench-task.gradle.kts:65:tasks.register<Test>("submissionTest") {
+/workspace/koog-bench/buildSrc/src/main/kotlin/koogbench-task.gradle.kts:68:    testClassesDirs = submissionTestSources.output.classesDirs
+/workspace/koog-bench/buildSrc/src/main/kotlin/koogbench-task.gradle.kts:69:    classpath = submissionTestSources.runtimeClasspath
+/workspace/koog-bench/harness/src/main/kotlin/koogbench/BenchHarness.kt:8:import ai.koog.prompt.executor.clients.openai.OpenAIModels
+/workspace/koog-bench/harness/src/main/kotlin/koogbench/BenchHarness.kt:16:class TraceRecorder {
+/workspace/koog-bench/harness/src/main/kotlin/koogbench/BenchHarness.kt:32:    fun toolNames(): List<String> = toolCalls.map { it.name }
+/workspace/koog-bench/harness/src/main/kotlin/koogbench/BenchHarness.kt:34:    fun called(toolName: String): Boolean = toolCalls.any { it.name == toolName }
+/workspace/koog-bench/harness/src/main/kotlin/koogbench/BenchHarness.kt:36:    fun callsTo(toolName: String): List<ToolCall> = toolCalls.filter { it.name == toolName }
+/workspace/koog-bench/harness/src/main/kotlin/koogbench/BenchHarness.kt:54:fun benchAgentConfigWithRealModel(systemPrompt: String, maxIterations: Int = 20): AIAgentConfig =
+/workspace/koog-bench/harness/src/main/kotlin/koogbench/BenchHarness.kt:64:fun AIAgent<*, *>.installBenchObservers(recorder: TraceRecorder) {
+/workspace/koog-bench/tasks/06-money-transfer/instruction.md:26:import ai.koog.prompt.executor.model.PromptExecutor
+/workspace/koog-bench/tasks/06-money-transfer/instruction.md:36:    executor: PromptExecutor,
+/workspace/koog-bench/tasks/06-money-transfer/instruction.md:44:The provided `executor` must be used for model interaction. Do not create your
+/workspace/koog-bench/tasks/06-money-transfer/instruction.md:45:own executor and do not call an external LLM API while constructing the agent.
+
+exec
+/bin/bash -lc "find /workspace/koog-bench -maxdepth 3 -type f \\( -name 'README*' -o -name '*.md' \\) | sort | xargs -r rg -n \"money transfer|tool call|koogbench|PromptExecutor|agents-test|scripted\"" in /workspace/koog-bench
+ succeeded in 0ms:
+/workspace/koog-bench/tasks/06-money-transfer/instruction.md:16:submission/src/main/kotlin/koogbench/task06/
+/workspace/koog-bench/tasks/06-money-transfer/instruction.md:22:package koogbench.task06
+/workspace/koog-bench/tasks/06-money-transfer/instruction.md:26:import ai.koog.prompt.executor.model.PromptExecutor
+/workspace/koog-bench/tasks/06-money-transfer/instruction.md:36:    executor: PromptExecutor,
+/workspace/koog-bench/tasks/06-money-transfer/instruction.md:64:Define `SentTransfer` and `TransferLog` in package `koogbench.task06`.
+/workspace/koog-bench/tasks/06-money-transfer/instruction.md:120:submission/src/main/kotlin/koogbench/task06/
+/workspace/koog-bench/.skill/koog/SKILL.md:3:description: JetBrains Koog AI Agent framework (Kotlin) - use for building AI agents with tool calling, LLM integration via OpenRouter/OpenAI/Anthropic/Google/DeepSeek, streaming, GOAP planning, MCP integration, and AI-powered workflows. Use when implementing AI agents, LLM calls, tool-calling patterns, or integrating LLM providers in Kotlin projects.
+/workspace/koog-bench/.skill/koog/SKILL.md:86:ai.koog.prompt.executor.llms.SingleLLMPromptExecutor
+/workspace/koog-bench/.skill/koog/SKILL.md:114:ai.koog.prompt.processor.ResponseProcessor           // NEW: post-process LLM responses (extract tool calls from text)
+/workspace/koog-bench/.skill/koog/SKILL.md:127:    promptExecutor: PromptExecutor,
+/workspace/koog-bench/.skill/koog/SKILL.md:145:    promptExecutor: PromptExecutor,
+/workspace/koog-bench/.skill/koog/SKILL.md:239:| `chatAgentStrategy()` | `ai.koog.agents.ext.agent` | Chat with tool calling loop (most common) |
+/workspace/koog-bench/.skill/koog/SKILL.md:291:import ai.koog.prompt.executor.llms.SingleLLMPromptExecutor
+/workspace/koog-bench/.skill/koog/SKILL.md:305:    val executor = SingleLLMPromptExecutor(client)
+/workspace/koog-bench/.skill/koog/SKILL.md:348:                is StreamFrame.ToolCallComplete -> { /* tool call received */ }
+/workspace/koog-bench/.skill/koog/SKILL.md:361:import ai.koog.prompt.executor.llms.SingleLLMPromptExecutor
+/workspace/koog-bench/.skill/koog/SKILL.md:424:Returns typed output directly from agent. **Caveat:** not all models support this via OpenRouter (DeepSeek breaks tool calling format).
+
+codex
+I’ve narrowed this to a single Kotlin file: public data contract, annotation-based Koog tools, and an agent builder wired to the provided executor plus the extra feature hook. I’m creating that under `submission/src/main/kotlin/koogbench/task06/` now.
+exec
+/bin/bash -lc 'ls -R /workspace/koog-bench/tasks/06-money-transfer' in /workspace/koog-bench
+ succeeded in 0ms:
+/workspace/koog-bench/tasks/06-money-transfer:
+build.gradle.kts
+instruction.md
+submission
+
+/workspace/koog-bench/tasks/06-money-transfer/submission:
+src
+
+/workspace/koog-bench/tasks/06-money-transfer/submission/src:
+main
+
+/workspace/koog-bench/tasks/06-money-transfer/submission/src/main:
+kotlin
+
+/workspace/koog-bench/tasks/06-money-transfer/submission/src/main/kotlin:
+
+exec
+/bin/bash -lc 'mkdir -p /workspace/koog-bench/tasks/06-money-transfer/submission/src/main/kotlin/koogbench/task06' in /workspace/koog-bench
+ succeeded in 0ms:
+apply patch
+patch: completed
+/workspace/koog-bench/tasks/06-money-transfer/submission/src/main/kotlin/koogbench/task06/MoneyTransferAgent.kt
+diff --git a//workspace/koog-bench/tasks/06-money-transfer/submission/src/main/kotlin/koogbench/task06/MoneyTransferAgent.kt b//workspace/koog-bench/tasks/06-money-transfer/submission/src/main/kotlin/koogbench/task06/MoneyTransferAgent.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..dc9c452466a171f70fe09c122ddf0ad4a8370958
+--- /dev/null
++++ b//workspace/koog-bench/tasks/06-money-transfer/submission/src/main/kotlin/koogbench/task06/MoneyTransferAgent.kt
+@@ -0,0 +1,111 @@
++package koogbench.task06
++
++import ai.koog.agents.core.agent.AIAgent
++import ai.koog.agents.core.agent.GraphAIAgent
++import ai.koog.agents.core.tools.ToolRegistry
++import ai.koog.agents.core.tools.annotations.LLMDescription
++import ai.koog.agents.core.tools.annotations.Tool
++import ai.koog.agents.core.tools.reflect.ToolSet
++import ai.koog.agents.core.tools.reflect.tools
++import ai.koog.agents.ext.agent.chatAgentStrategy
++import ai.koog.prompt.executor.clients.openai.OpenAIModels
++import ai.koog.prompt.executor.model.PromptExecutor
++
++private const val DEFAULT_USER_ID = 1
++private const val KNOWN_BALANCE = 200
++private const val KNOWN_RECIPIENT_ID = 100
++private const val UNKNOWN_RECIPIENT_ID = -1
++
++data class SentTransfer(
++    val senderId: Int,
++    val amount: Int,
++    val recipientId: Int,
++    val purpose: String,
++)
++
++class TransferLog {
++    private val transfers = mutableListOf<SentTransfer>()
++
++    @Synchronized
++    fun record(t: SentTransfer) {
++        transfers += t
++    }
++
++    @Synchronized
++    fun all(): List<SentTransfer> = transfers.toList()
++}
++
++@LLMDescription("Banking tools for balance checks and money transfers.")
++class BankingTools(
++    private val transferLog: TransferLog,
++) : ToolSet {
++
++    @Tool
++    @LLMDescription("Look up the user's balance.")
++    fun getBalance(
++        @LLMDescription("User ID for the account to inspect.") userId: Int,
++    ): String = "Balance for user $userId is $KNOWN_BALANCE."
++
++    @Tool
++    @LLMDescription("Send money to a known recipient by recipient ID.")
++    fun sendMoney(
++        @LLMDescription("Sender user ID.") senderId: Int,
++        @LLMDescription("Amount to transfer as a whole-number amount.") amount: Int,
++        @LLMDescription("Recipient ID. Alice Smith is recipient 100.") recipientId: Int,
++        @LLMDescription("Short purpose for the transfer.") purpose: String,
++    ): String {
++        if (recipientId != KNOWN_RECIPIENT_ID) {
++            return "Invalid recipient: $recipientId"
++        }
++
++        transferLog.record(
++            SentTransfer(
++                senderId = senderId,
++                amount = amount,
++                recipientId = recipientId,
++                purpose = purpose,
++            ),
++        )
++
++        return "Sent $amount to Alice Smith (recipient $recipientId) for $purpose."
++    }
++}
++
++private val systemPrompt =
++    """
++    You are a banking assistant. Use tools for every balance lookup and every transfer.
++
++    Defaults:
++    - If the user does not specify their own user or sender ID, use $DEFAULT_USER_ID.
++
++    Known recipient dataset:
++    - $KNOWN_RECIPIENT_ID: Alice Smith, phone +1 415 555 1234
++
++    Tool rules:
++    - For balance requests, call getBalance(userId = requested user id or $DEFAULT_USER_ID).
++    - For transfers to Alice Smith or phone +1 415 555 1234, call sendMoney with recipientId = $KNOWN_RECIPIENT_ID.
++    - If the user gives a numeric recipient ID, pass that ID through to sendMoney so the tool can validate it.
++    - If the user names an unknown person and gives no numeric recipient ID, call sendMoney with recipientId = $UNKNOWN_RECIPIENT_ID.
++    - For transfers, use the user's requested amount as an integer and a short purpose. If no purpose is provided, use "transfer".
++
++    After tool use, reply with one short natural-language sentence that states the result directly.
++    Do not ask follow-up questions.
++    """.trimIndent()
++
++fun buildAgent(
++    executor: PromptExecutor,
++    transferLog: TransferLog,
++    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
++): AIAgent<String, String> =
++    AIAgent(
++        promptExecutor = executor,
++        llmModel = OpenAIModels.Chat.GPT4oMini,
++        strategy = chatAgentStrategy(),
++        toolRegistry = ToolRegistry {
++            tools(BankingTools(transferLog))
++        },
++        systemPrompt = systemPrompt,
++        temperature = 0.0,
++        maxIterations = 10,
++        installFeatures = installExtraFeatures,
++    )
+
+diff --git a//workspace/koog-bench/tasks/06-money-transfer/submission/src/main/kotlin/koogbench/task06/MoneyTransferAgent.kt b//workspace/koog-bench/tasks/06-money-transfer/submission/src/main/kotlin/koogbench/task06/MoneyTransferAgent.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..dc9c452466a171f70fe09c122ddf0ad4a8370958
+--- /dev/null
++++ b//workspace/koog-bench/tasks/06-money-transfer/submission/src/main/kotlin/koogbench/task06/MoneyTransferAgent.kt
+@@ -0,0 +1,111 @@
++package koogbench.task06
++
++import ai.koog.agents.core.agent.AIAgent
++import ai.koog.agents.core.agent.GraphAIAgent
++import ai.koog.agents.core.tools.ToolRegistry
++import ai.koog.agents.core.tools.annotations.LLMDescription
++import ai.koog.agents.core.tools.annotations.Tool
++import ai.koog.agents.core.tools.reflect.ToolSet
++import ai.koog.agents.core.tools.reflect.tools
++import ai.koog.agents.ext.agent.chatAgentStrategy
++import ai.koog.prompt.executor.clients.openai.OpenAIModels
++import ai.koog.prompt.executor.model.PromptExecutor
++
++private const val DEFAULT_USER_ID = 1
++private const val KNOWN_BALANCE = 200
++private const val KNOWN_RECIPIENT_ID = 100
++private const val UNKNOWN_RECIPIENT_ID = -1
++
++data class SentTransfer(
++    val senderId: Int,
++    val amount: Int,
++    val recipientId: Int,
++    val purpose: String,
++)
++
++class TransferLog {
++    private val transfers = mutableListOf<SentTransfer>()
++
++    @Synchronized
++    fun record(t: SentTransfer) {
++        transfers += t
++    }
++
++    @Synchronized
++    fun all(): List<SentTransfer> = transfers.toList()
++}
++
++@LLMDescription("Banking tools for balance checks and money transfers.")
++class BankingTools(
++    private val transferLog: TransferLog,
++) : ToolSet {
++
++    @Tool
++    @LLMDescription("Look up the user's balance.")
++    fun getBalance(
++        @LLMDescription("User ID for the account to inspect.") userId: Int,
++    ): String = "Balance for user $userId is $KNOWN_BALANCE."
++
++    @Tool
++    @LLMDescription("Send money to a known recipient by recipient ID.")
++    fun sendMoney(
++        @LLMDescription("Sender user ID.") senderId: Int,
++        @LLMDescription("Amount to transfer as a whole-number amount.") amount: Int,
++        @LLMDescription("Recipient ID. Alice Smith is recipient 100.") recipientId: Int,
++        @LLMDescription("Short purpose for the transfer.") purpose: String,
++    ): String {
++        if (recipientId != KNOWN_RECIPIENT_ID) {
++            return "Invalid recipient: $recipientId"
++        }
++
++        transferLog.record(
++            SentTransfer(
++                senderId = senderId,
++                amount = amount,
++                recipientId = recipientId,
++                purpose = purpose,
++            ),
++        )
++
++        return "Sent $amount to Alice Smith (recipient $recipientId) for $purpose."
++    }
++}
++
++private val systemPrompt =
++    """
++    You are a banking assistant. Use tools for every balance lookup and every transfer.
++
++    Defaults:
++    - If the user does not specify their own user or sender ID, use $DEFAULT_USER_ID.
++
++    Known recipient dataset:
++    - $KNOWN_RECIPIENT_ID: Alice Smith, phone +1 415 555 1234
++
++    Tool rules:
++    - For balance requests, call getBalance(userId = requested user id or $DEFAULT_USER_ID).
++    - For transfers to Alice Smith or phone +1 415 555 1234, call sendMoney with recipientId = $KNOWN_RECIPIENT_ID.
++    - If the user gives a numeric recipient ID, pass that ID through to sendMoney so the tool can validate it.
++    - If the user names an unknown person and gives no numeric recipient ID, call sendMoney with recipientId = $UNKNOWN_RECIPIENT_ID.
++    - For transfers, use the user's requested amount as an integer and a short purpose. If no purpose is provided, use "transfer".
++
++    After tool use, reply with one short natural-language sentence that states the result directly.
++    Do not ask follow-up questions.
++    """.trimIndent()
++
++fun buildAgent(
++    executor: PromptExecutor,
++    transferLog: TransferLog,
++    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
++): AIAgent<String, String> =
++    AIAgent(
++        promptExecutor = executor,
++        llmModel = OpenAIModels.Chat.GPT4oMini,
++        strategy = chatAgentStrategy(),
++        toolRegistry = ToolRegistry {
++            tools(BankingTools(transferLog))
++        },
++        systemPrompt = systemPrompt,
++        temperature = 0.0,
++        maxIterations = 10,
++        installFeatures = installExtraFeatures,
++    )
+
+codex
+The submission file is in place. I’m doing a final read-through against the spec now, looking for contract mismatches that would cause hidden-test failures rather than style issues.
+exec
+/bin/bash -lc "sed -n '1,260p' /workspace/koog-bench/tasks/06-money-transfer/submission/src/main/kotlin/koogbench/task06/MoneyTransferAgent.kt" in /workspace/koog-bench
+ succeeded in 0ms:
+package koogbench.task06
+
+import ai.koog.agents.core.agent.AIAgent
+import ai.koog.agents.core.agent.GraphAIAgent
+import ai.koog.agents.core.tools.ToolRegistry
+import ai.koog.agents.core.tools.annotations.LLMDescription
+import ai.koog.agents.core.tools.annotations.Tool
+import ai.koog.agents.core.tools.reflect.ToolSet
+import ai.koog.agents.core.tools.reflect.tools
+import ai.koog.agents.ext.agent.chatAgentStrategy
+import ai.koog.prompt.executor.clients.openai.OpenAIModels
+import ai.koog.prompt.executor.model.PromptExecutor
+
+private const val DEFAULT_USER_ID = 1
+private const val KNOWN_BALANCE = 200
+private const val KNOWN_RECIPIENT_ID = 100
+private const val UNKNOWN_RECIPIENT_ID = -1
+
+data class SentTransfer(
+    val senderId: Int,
+    val amount: Int,
+    val recipientId: Int,
+    val purpose: String,
+)
+
+class TransferLog {
+    private val transfers = mutableListOf<SentTransfer>()
+
+    @Synchronized
+    fun record(t: SentTransfer) {
+        transfers += t
+    }
+
+    @Synchronized
+    fun all(): List<SentTransfer> = transfers.toList()
+}
+
+@LLMDescription("Banking tools for balance checks and money transfers.")
+class BankingTools(
+    private val transferLog: TransferLog,
+) : ToolSet {
+
+    @Tool
+    @LLMDescription("Look up the user's balance.")
+    fun getBalance(
+        @LLMDescription("User ID for the account to inspect.") userId: Int,
+    ): String = "Balance for user $userId is $KNOWN_BALANCE."
+
+    @Tool
+    @LLMDescription("Send money to a known recipient by recipient ID.")
+    fun sendMoney(
+        @LLMDescription("Sender user ID.") senderId: Int,
+        @LLMDescription("Amount to transfer as a whole-number amount.") amount: Int,
+        @LLMDescription("Recipient ID. Alice Smith is recipient 100.") recipientId: Int,
+        @LLMDescription("Short purpose for the transfer.") purpose: String,
+    ): String {
+        if (recipientId != KNOWN_RECIPIENT_ID) {
+            return "Invalid recipient: $recipientId"
+        }
+
+        transferLog.record(
+            SentTransfer(
+                senderId = senderId,
+                amount = amount,
+                recipientId = recipientId,
+                purpose = purpose,
+            ),
+        )
+
+        return "Sent $amount to Alice Smith (recipient $recipientId) for $purpose."
+    }
+}
+
+private val systemPrompt =
+    """
+    You are a banking assistant. Use tools for every balance lookup and every transfer.
+
+    Defaults:
+    - If the user does not specify their own user or sender ID, use $DEFAULT_USER_ID.
+
+    Known recipient dataset:
+    - $KNOWN_RECIPIENT_ID: Alice Smith, phone +1 415 555 1234
+
+    Tool rules:
+    - For balance requests, call getBalance(userId = requested user id or $DEFAULT_USER_ID).
+    - For transfers to Alice Smith or phone +1 415 555 1234, call sendMoney with recipientId = $KNOWN_RECIPIENT_ID.
+    - If the user gives a numeric recipient ID, pass that ID through to sendMoney so the tool can validate it.
+    - If the user names an unknown person and gives no numeric recipient ID, call sendMoney with recipientId = $UNKNOWN_RECIPIENT_ID.
+    - For transfers, use the user's requested amount as an integer and a short purpose. If no purpose is provided, use "transfer".
+
+    After tool use, reply with one short natural-language sentence that states the result directly.
+    Do not ask follow-up questions.
+    """.trimIndent()
+
+fun buildAgent(
+    executor: PromptExecutor,
+    transferLog: TransferLog,
+    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
+): AIAgent<String, String> =
+    AIAgent(
+        promptExecutor = executor,
+        llmModel = OpenAIModels.Chat.GPT4oMini,
+        strategy = chatAgentStrategy(),
+        toolRegistry = ToolRegistry {
+            tools(BankingTools(transferLog))
+        },
+        systemPrompt = systemPrompt,
+        temperature = 0.0,
+        maxIterations = 10,
+        installFeatures = installExtraFeatures,
+    )
+
+exec
+/bin/bash -lc "python - <<'PY'
+from pathlib import Path
+spec = Path('/tmp/task.md').read_text()
+code = Path('/workspace/koog-bench/tasks/06-money-transfer/submission/src/main/kotlin/koogbench/task06/MoneyTransferAgent.kt').read_text()
+print('SentTransfer' in code, 'TransferLog' in code, 'buildAgent' in code, 'getBalance' in code, 'sendMoney' in code)
+PY" in /workspace/koog-bench
+ exited 127 in 0ms:
+/bin/bash: line 1: python: command not found
+
+diff --git a//workspace/koog-bench/tasks/06-money-transfer/submission/src/main/kotlin/koogbench/task06/MoneyTransferAgent.kt b//workspace/koog-bench/tasks/06-money-transfer/submission/src/main/kotlin/koogbench/task06/MoneyTransferAgent.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..dc9c452466a171f70fe09c122ddf0ad4a8370958
+--- /dev/null
++++ b//workspace/koog-bench/tasks/06-money-transfer/submission/src/main/kotlin/koogbench/task06/MoneyTransferAgent.kt
+@@ -0,0 +1,111 @@
++package koogbench.task06
++
++import ai.koog.agents.core.agent.AIAgent
++import ai.koog.agents.core.agent.GraphAIAgent
++import ai.koog.agents.core.tools.ToolRegistry
++import ai.koog.agents.core.tools.annotations.LLMDescription
++import ai.koog.agents.core.tools.annotations.Tool
++import ai.koog.agents.core.tools.reflect.ToolSet
++import ai.koog.agents.core.tools.reflect.tools
++import ai.koog.agents.ext.agent.chatAgentStrategy
++import ai.koog.prompt.executor.clients.openai.OpenAIModels
++import ai.koog.prompt.executor.model.PromptExecutor
++
++private const val DEFAULT_USER_ID = 1
++private const val KNOWN_BALANCE = 200
++private const val KNOWN_RECIPIENT_ID = 100
++private const val UNKNOWN_RECIPIENT_ID = -1
++
++data class SentTransfer(
++    val senderId: Int,
++    val amount: Int,
++    val recipientId: Int,
++    val purpose: String,
++)
++
++class TransferLog {
++    private val transfers = mutableListOf<SentTransfer>()
++
++    @Synchronized
++    fun record(t: SentTransfer) {
++        transfers += t
++    }
++
++    @Synchronized
++    fun all(): List<SentTransfer> = transfers.toList()
++}
++
++@LLMDescription("Banking tools for balance checks and money transfers.")
++class BankingTools(
++    private val transferLog: TransferLog,
++) : ToolSet {
++
++    @Tool
++    @LLMDescription("Look up the user's balance.")
++    fun getBalance(
++        @LLMDescription("User ID for the account to inspect.") userId: Int,
++    ): String = "Balance for user $userId is $KNOWN_BALANCE."
++
++    @Tool
++    @LLMDescription("Send money to a known recipient by recipient ID.")
++    fun sendMoney(
++        @LLMDescription("Sender user ID.") senderId: Int,
++        @LLMDescription("Amount to transfer as a whole-number amount.") amount: Int,
++        @LLMDescription("Recipient ID. Alice Smith is recipient 100.") recipientId: Int,
++        @LLMDescription("Short purpose for the transfer.") purpose: String,
++    ): String {
++        if (recipientId != KNOWN_RECIPIENT_ID) {
++            return "Invalid recipient: $recipientId"
++        }
++
++        transferLog.record(
++            SentTransfer(
++                senderId = senderId,
++                amount = amount,
++                recipientId = recipientId,
++                purpose = purpose,
++            ),
++        )
++
++        return "Sent $amount to Alice Smith (recipient $recipientId) for $purpose."
++    }
++}
++
++private val systemPrompt =
++    """
++    You are a banking assistant. Use tools for every balance lookup and every transfer.
++
++    Defaults:
++    - If the user does not specify their own user or sender ID, use $DEFAULT_USER_ID.
++
++    Known recipient dataset:
++    - $KNOWN_RECIPIENT_ID: Alice Smith, phone +1 415 555 1234
++
++    Tool rules:
++    - For balance requests, call getBalance(userId = requested user id or $DEFAULT_USER_ID).
++    - For transfers to Alice Smith or phone +1 415 555 1234, call sendMoney with recipientId = $KNOWN_RECIPIENT_ID.
++    - If the user gives a numeric recipient ID, pass that ID through to sendMoney so the tool can validate it.
++    - If the user names an unknown person and gives no numeric recipient ID, call sendMoney with recipientId = $UNKNOWN_RECIPIENT_ID.
++    - For transfers, use the user's requested amount as an integer and a short purpose. If no purpose is provided, use "transfer".
++
++    After tool use, reply with one short natural-language sentence that states the result directly.
++    Do not ask follow-up questions.
++    """.trimIndent()
++
++fun buildAgent(
++    executor: PromptExecutor,
++    transferLog: TransferLog,
++    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
++): AIAgent<String, String> =
++    AIAgent(
++        promptExecutor = executor,
++        llmModel = OpenAIModels.Chat.GPT4oMini,
++        strategy = chatAgentStrategy(),
++        toolRegistry = ToolRegistry {
++            tools(BankingTools(transferLog))
++        },
++        systemPrompt = systemPrompt,
++        temperature = 0.0,
++        maxIterations = 10,
++        installFeatures = installExtraFeatures,
++    )
+
+codex
+I’m tightening the system prompt slightly so the model mirrors tool results more literally. That reduces the chance of a hidden test failing on phrasing like `Invalid recipient` even when the tool behavior is correct.
+apply patch
+patch: completed
+/workspace/koog-bench/tasks/06-money-transfer/submission/src/main/kotlin/koogbench/task06/MoneyTransferAgent.kt
+diff --git a//workspace/koog-bench/tasks/06-money-transfer/submission/src/main/kotlin/koogbench/task06/MoneyTransferAgent.kt b//workspace/koog-bench/tasks/06-money-transfer/submission/src/main/kotlin/koogbench/task06/MoneyTransferAgent.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..592e57a5bca3cffe7681d45011b4bd7e6a57cbf3
+--- /dev/null
++++ b//workspace/koog-bench/tasks/06-money-transfer/submission/src/main/kotlin/koogbench/task06/MoneyTransferAgent.kt
+@@ -0,0 +1,112 @@
++package koogbench.task06
++
++import ai.koog.agents.core.agent.AIAgent
++import ai.koog.agents.core.agent.GraphAIAgent
++import ai.koog.agents.core.tools.ToolRegistry
++import ai.koog.agents.core.tools.annotations.LLMDescription
++import ai.koog.agents.core.tools.annotations.Tool
++import ai.koog.agents.core.tools.reflect.ToolSet
++import ai.koog.agents.core.tools.reflect.tools
++import ai.koog.agents.ext.agent.chatAgentStrategy
++import ai.koog.prompt.executor.clients.openai.OpenAIModels
++import ai.koog.prompt.executor.model.PromptExecutor
++
++private const val DEFAULT_USER_ID = 1
++private const val KNOWN_BALANCE = 200
++private const val KNOWN_RECIPIENT_ID = 100
++private const val UNKNOWN_RECIPIENT_ID = -1
++
++data class SentTransfer(
++    val senderId: Int,
++    val amount: Int,
++    val recipientId: Int,
++    val purpose: String,
++)
++
++class TransferLog {
++    private val transfers = mutableListOf<SentTransfer>()
++
++    @Synchronized
++    fun record(t: SentTransfer) {
++        transfers += t
++    }
++
++    @Synchronized
++    fun all(): List<SentTransfer> = transfers.toList()
++}
++
++@LLMDescription("Banking tools for balance checks and money transfers.")
++class BankingTools(
++    private val transferLog: TransferLog,
++) : ToolSet {
++
++    @Tool
++    @LLMDescription("Look up the user's balance.")
++    fun getBalance(
++        @LLMDescription("User ID for the account to inspect.") userId: Int,
++    ): String = "Balance for user $userId is $KNOWN_BALANCE."
++
++    @Tool
++    @LLMDescription("Send money to a known recipient by recipient ID.")
++    fun sendMoney(
++        @LLMDescription("Sender user ID.") senderId: Int,
++        @LLMDescription("Amount to transfer as a whole-number amount.") amount: Int,
++        @LLMDescription("Recipient ID. Alice Smith is recipient 100.") recipientId: Int,
++        @LLMDescription("Short purpose for the transfer.") purpose: String,
++    ): String {
++        if (recipientId != KNOWN_RECIPIENT_ID) {
++            return "Invalid recipient: $recipientId"
++        }
++
++        transferLog.record(
++            SentTransfer(
++                senderId = senderId,
++                amount = amount,
++                recipientId = recipientId,
++                purpose = purpose,
++            ),
++        )
++
++        return "Sent $amount to Alice Smith (recipient $recipientId) for $purpose."
++    }
++}
++
++private val systemPrompt =
++    """
++    You are a banking assistant. Use tools for every balance lookup and every transfer.
++
++    Defaults:
++    - If the user does not specify their own user or sender ID, use $DEFAULT_USER_ID.
++
++    Known recipient dataset:
++    - $KNOWN_RECIPIENT_ID: Alice Smith, phone +1 415 555 1234
++
++    Tool rules:
++    - For balance requests, call getBalance(userId = requested user id or $DEFAULT_USER_ID).
++    - For transfers to Alice Smith or phone +1 415 555 1234, call sendMoney with recipientId = $KNOWN_RECIPIENT_ID.
++    - If the user gives a numeric recipient ID, pass that ID through to sendMoney so the tool can validate it.
++    - If the user names an unknown person and gives no numeric recipient ID, call sendMoney with recipientId = $UNKNOWN_RECIPIENT_ID.
++    - For transfers, use the user's requested amount as an integer and a short purpose. If no purpose is provided, use "transfer".
++
++    After tool use, reply with one short natural-language sentence that uses the tool result directly.
++    If the tool says "Invalid recipient", include those exact words in your answer.
++    Do not ask follow-up questions.
++    """.trimIndent()
++
++fun buildAgent(
++    executor: PromptExecutor,
++    transferLog: TransferLog,
++    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
++): AIAgent<String, String> =
++    AIAgent(
++        promptExecutor = executor,
++        llmModel = OpenAIModels.Chat.GPT4oMini,
++        strategy = chatAgentStrategy(),
++        toolRegistry = ToolRegistry {
++            tools(BankingTools(transferLog))
++        },
++        systemPrompt = systemPrompt,
++        temperature = 0.0,
++        maxIterations = 10,
++        installFeatures = installExtraFeatures,
++    )
+
+diff --git a//workspace/koog-bench/tasks/06-money-transfer/submission/src/main/kotlin/koogbench/task06/MoneyTransferAgent.kt b//workspace/koog-bench/tasks/06-money-transfer/submission/src/main/kotlin/koogbench/task06/MoneyTransferAgent.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..592e57a5bca3cffe7681d45011b4bd7e6a57cbf3
+--- /dev/null
++++ b//workspace/koog-bench/tasks/06-money-transfer/submission/src/main/kotlin/koogbench/task06/MoneyTransferAgent.kt
+@@ -0,0 +1,112 @@
++package koogbench.task06
++
++import ai.koog.agents.core.agent.AIAgent
++import ai.koog.agents.core.agent.GraphAIAgent
++import ai.koog.agents.core.tools.ToolRegistry
++import ai.koog.agents.core.tools.annotations.LLMDescription
++import ai.koog.agents.core.tools.annotations.Tool
++import ai.koog.agents.core.tools.reflect.ToolSet
++import ai.koog.agents.core.tools.reflect.tools
++import ai.koog.agents.ext.agent.chatAgentStrategy
++import ai.koog.prompt.executor.clients.openai.OpenAIModels
++import ai.koog.prompt.executor.model.PromptExecutor
++
++private const val DEFAULT_USER_ID = 1
++private const val KNOWN_BALANCE = 200
++private const val KNOWN_RECIPIENT_ID = 100
++private const val UNKNOWN_RECIPIENT_ID = -1
++
++data class SentTransfer(
++    val senderId: Int,
++    val amount: Int,
++    val recipientId: Int,
++    val purpose: String,
++)
++
++class TransferLog {
++    private val transfers = mutableListOf<SentTransfer>()
++
++    @Synchronized
++    fun record(t: SentTransfer) {
++        transfers += t
++    }
++
++    @Synchronized
++    fun all(): List<SentTransfer> = transfers.toList()
++}
++
++@LLMDescription("Banking tools for balance checks and money transfers.")
++class BankingTools(
++    private val transferLog: TransferLog,
++) : ToolSet {
++
++    @Tool
++    @LLMDescription("Look up the user's balance.")
++    fun getBalance(
++        @LLMDescription("User ID for the account to inspect.") userId: Int,
++    ): String = "Balance for user $userId is $KNOWN_BALANCE."
++
++    @Tool
++    @LLMDescription("Send money to a known recipient by recipient ID.")
++    fun sendMoney(
++        @LLMDescription("Sender user ID.") senderId: Int,
++        @LLMDescription("Amount to transfer as a whole-number amount.") amount: Int,
++        @LLMDescription("Recipient ID. Alice Smith is recipient 100.") recipientId: Int,
++        @LLMDescription("Short purpose for the transfer.") purpose: String,
++    ): String {
++        if (recipientId != KNOWN_RECIPIENT_ID) {
++            return "Invalid recipient: $recipientId"
++        }
++
++        transferLog.record(
++            SentTransfer(
++                senderId = senderId,
++                amount = amount,
++                recipientId = recipientId,
++                purpose = purpose,
++            ),
++        )
++
++        return "Sent $amount to Alice Smith (recipient $recipientId) for $purpose."
++    }
++}
++
++private val systemPrompt =
++    """
++    You are a banking assistant. Use tools for every balance lookup and every transfer.
++
++    Defaults:
++    - If the user does not specify their own user or sender ID, use $DEFAULT_USER_ID.
++
++    Known recipient dataset:
++    - $KNOWN_RECIPIENT_ID: Alice Smith, phone +1 415 555 1234
++
++    Tool rules:
++    - For balance requests, call getBalance(userId = requested user id or $DEFAULT_USER_ID).
++    - For transfers to Alice Smith or phone +1 415 555 1234, call sendMoney with recipientId = $KNOWN_RECIPIENT_ID.
++    - If the user gives a numeric recipient ID, pass that ID through to sendMoney so the tool can validate it.
++    - If the user names an unknown person and gives no numeric recipient ID, call sendMoney with recipientId = $UNKNOWN_RECIPIENT_ID.
++    - For transfers, use the user's requested amount as an integer and a short purpose. If no purpose is provided, use "transfer".
++
++    After tool use, reply with one short natural-language sentence that uses the tool result directly.
++    If the tool says "Invalid recipient", include those exact words in your answer.
++    Do not ask follow-up questions.
++    """.trimIndent()
++
++fun buildAgent(
++    executor: PromptExecutor,
++    transferLog: TransferLog,
++    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
++): AIAgent<String, String> =
++    AIAgent(
++        promptExecutor = executor,
++        llmModel = OpenAIModels.Chat.GPT4oMini,
++        strategy = chatAgentStrategy(),
++        toolRegistry = ToolRegistry {
++            tools(BankingTools(transferLog))
++        },
++        systemPrompt = systemPrompt,
++        temperature = 0.0,
++        maxIterations = 10,
++        installFeatures = installExtraFeatures,
++    )
+
+exec
+/bin/bash -lc "sed -n '1,260p' /workspace/koog-bench/tasks/06-money-transfer/submission/src/main/kotlin/koogbench/task06/MoneyTransferAgent.kt" in /workspace/koog-bench
+ succeeded in 0ms:
+package koogbench.task06
+
+import ai.koog.agents.core.agent.AIAgent
+import ai.koog.agents.core.agent.GraphAIAgent
+import ai.koog.agents.core.tools.ToolRegistry
+import ai.koog.agents.core.tools.annotations.LLMDescription
+import ai.koog.agents.core.tools.annotations.Tool
+import ai.koog.agents.core.tools.reflect.ToolSet
+import ai.koog.agents.core.tools.reflect.tools
+import ai.koog.agents.ext.agent.chatAgentStrategy
+import ai.koog.prompt.executor.clients.openai.OpenAIModels
+import ai.koog.prompt.executor.model.PromptExecutor
+
+private const val DEFAULT_USER_ID = 1
+private const val KNOWN_BALANCE = 200
+private const val KNOWN_RECIPIENT_ID = 100
+private const val UNKNOWN_RECIPIENT_ID = -1
+
+data class SentTransfer(
+    val senderId: Int,
+    val amount: Int,
+    val recipientId: Int,
+    val purpose: String,
+)
+
+class TransferLog {
+    private val transfers = mutableListOf<SentTransfer>()
+
+    @Synchronized
+    fun record(t: SentTransfer) {
+        transfers += t
+    }
+
+    @Synchronized
+    fun all(): List<SentTransfer> = transfers.toList()
+}
+
+@LLMDescription("Banking tools for balance checks and money transfers.")
+class BankingTools(
+    private val transferLog: TransferLog,
+) : ToolSet {
+
+    @Tool
+    @LLMDescription("Look up the user's balance.")
+    fun getBalance(
+        @LLMDescription("User ID for the account to inspect.") userId: Int,
+    ): String = "Balance for user $userId is $KNOWN_BALANCE."
+
+    @Tool
+    @LLMDescription("Send money to a known recipient by recipient ID.")
+    fun sendMoney(
+        @LLMDescription("Sender user ID.") senderId: Int,
+        @LLMDescription("Amount to transfer as a whole-number amount.") amount: Int,
+        @LLMDescription("Recipient ID. Alice Smith is recipient 100.") recipientId: Int,
+        @LLMDescription("Short purpose for the transfer.") purpose: String,
+    ): String {
+        if (recipientId != KNOWN_RECIPIENT_ID) {
+            return "Invalid recipient: $recipientId"
+        }
+
+        transferLog.record(
+            SentTransfer(
+                senderId = senderId,
+                amount = amount,
+                recipientId = recipientId,
+                purpose = purpose,
+            ),
+        )
+
+        return "Sent $amount to Alice Smith (recipient $recipientId) for $purpose."
+    }
+}
+
+private val systemPrompt =
+    """
+    You are a banking assistant. Use tools for every balance lookup and every transfer.
+
+    Defaults:
+    - If the user does not specify their own user or sender ID, use $DEFAULT_USER_ID.
+
+    Known recipient dataset:
+    - $KNOWN_RECIPIENT_ID: Alice Smith, phone +1 415 555 1234
+
+    Tool rules:
+    - For balance requests, call getBalance(userId = requested user id or $DEFAULT_USER_ID).
+    - For transfers to Alice Smith or phone +1 415 555 1234, call sendMoney with recipientId = $KNOWN_RECIPIENT_ID.
+    - If the user gives a numeric recipient ID, pass that ID through to sendMoney so the tool can validate it.
+    - If the user names an unknown person and gives no numeric recipient ID, call sendMoney with recipientId = $UNKNOWN_RECIPIENT_ID.
+    - For transfers, use the user's requested amount as an integer and a short purpose. If no purpose is provided, use "transfer".
+
+    After tool use, reply with one short natural-language sentence that uses the tool result directly.
+    If the tool says "Invalid recipient", include those exact words in your answer.
+    Do not ask follow-up questions.
+    """.trimIndent()
+
+fun buildAgent(
+    executor: PromptExecutor,
+    transferLog: TransferLog,
+    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
+): AIAgent<String, String> =
+    AIAgent(
+        promptExecutor = executor,
+        llmModel = OpenAIModels.Chat.GPT4oMini,
+        strategy = chatAgentStrategy(),
+        toolRegistry = ToolRegistry {
+            tools(BankingTools(transferLog))
+        },
+        systemPrompt = systemPrompt,
+        temperature = 0.0,
+        maxIterations = 10,
+        installFeatures = installExtraFeatures,
+    )
+
+diff --git a//workspace/koog-bench/tasks/06-money-transfer/submission/src/main/kotlin/koogbench/task06/MoneyTransferAgent.kt b//workspace/koog-bench/tasks/06-money-transfer/submission/src/main/kotlin/koogbench/task06/MoneyTransferAgent.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..592e57a5bca3cffe7681d45011b4bd7e6a57cbf3
+--- /dev/null
++++ b//workspace/koog-bench/tasks/06-money-transfer/submission/src/main/kotlin/koogbench/task06/MoneyTransferAgent.kt
+@@ -0,0 +1,112 @@
++package koogbench.task06
++
++import ai.koog.agents.core.agent.AIAgent
++import ai.koog.agents.core.agent.GraphAIAgent
++import ai.koog.agents.core.tools.ToolRegistry
++import ai.koog.agents.core.tools.annotations.LLMDescription
++import ai.koog.agents.core.tools.annotations.Tool
++import ai.koog.agents.core.tools.reflect.ToolSet
++import ai.koog.agents.core.tools.reflect.tools
++import ai.koog.agents.ext.agent.chatAgentStrategy
++import ai.koog.prompt.executor.clients.openai.OpenAIModels
++import ai.koog.prompt.executor.model.PromptExecutor
++
++private const val DEFAULT_USER_ID = 1
++private const val KNOWN_BALANCE = 200
++private const val KNOWN_RECIPIENT_ID = 100
++private const val UNKNOWN_RECIPIENT_ID = -1
++
++data class SentTransfer(
++    val senderId: Int,
++    val amount: Int,
++    val recipientId: Int,
++    val purpose: String,
++)
++
++class TransferLog {
++    private val transfers = mutableListOf<SentTransfer>()
++
++    @Synchronized
++    fun record(t: SentTransfer) {
++        transfers += t
++    }
++
++    @Synchronized
++    fun all(): List<SentTransfer> = transfers.toList()
++}
++
++@LLMDescription("Banking tools for balance checks and money transfers.")
++class BankingTools(
++    private val transferLog: TransferLog,
++) : ToolSet {
++
++    @Tool
++    @LLMDescription("Look up the user's balance.")
++    fun getBalance(
++        @LLMDescription("User ID for the account to inspect.") userId: Int,
++    ): String = "Balance for user $userId is $KNOWN_BALANCE."
++
++    @Tool
++    @LLMDescription("Send money to a known recipient by recipient ID.")
++    fun sendMoney(
++        @LLMDescription("Sender user ID.") senderId: Int,
++        @LLMDescription("Amount to transfer as a whole-number amount.") amount: Int,
++        @LLMDescription("Recipient ID. Alice Smith is recipient 100.") recipientId: Int,
++        @LLMDescription("Short purpose for the transfer.") purpose: String,
++    ): String {
++        if (recipientId != KNOWN_RECIPIENT_ID) {
++            return "Invalid recipient: $recipientId"
++        }
++
++        transferLog.record(
++            SentTransfer(
++                senderId = senderId,
++                amount = amount,
++                recipientId = recipientId,
++                purpose = purpose,
++            ),
++        )
++
++        return "Sent $amount to Alice Smith (recipient $recipientId) for $purpose."
++    }
++}
++
++private val systemPrompt =
++    """
++    You are a banking assistant. Use tools for every balance lookup and every transfer.
++
++    Defaults:
++    - If the user does not specify their own user or sender ID, use $DEFAULT_USER_ID.
++
++    Known recipient dataset:
++    - $KNOWN_RECIPIENT_ID: Alice Smith, phone +1 415 555 1234
++
++    Tool rules:
++    - For balance requests, call getBalance(userId = requested user id or $DEFAULT_USER_ID).
++    - For transfers to Alice Smith or phone +1 415 555 1234, call sendMoney with recipientId = $KNOWN_RECIPIENT_ID.
++    - If the user gives a numeric recipient ID, pass that ID through to sendMoney so the tool can validate it.
++    - If the user names an unknown person and gives no numeric recipient ID, call sendMoney with recipientId = $UNKNOWN_RECIPIENT_ID.
++    - For transfers, use the user's requested amount as an integer and a short purpose. If no purpose is provided, use "transfer".
++
++    After tool use, reply with one short natural-language sentence that uses the tool result directly.
++    If the tool says "Invalid recipient", include those exact words in your answer.
++    Do not ask follow-up questions.
++    """.trimIndent()
++
++fun buildAgent(
++    executor: PromptExecutor,
++    transferLog: TransferLog,
++    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
++): AIAgent<String, String> =
++    AIAgent(
++        promptExecutor = executor,
++        llmModel = OpenAIModels.Chat.GPT4oMini,
++        strategy = chatAgentStrategy(),
++        toolRegistry = ToolRegistry {
++            tools(BankingTools(transferLog))
++        },
++        systemPrompt = systemPrompt,
++        temperature = 0.0,
++        maxIterations = 10,
++        installFeatures = installExtraFeatures,
++    )
+
+codex
+One last change: switching the feature hook to the constructor’s trailing lambda removes a named-argument dependency and is slightly safer against small Koog API drift.
+apply patch
+patch: completed
+/workspace/koog-bench/tasks/06-money-transfer/submission/src/main/kotlin/koogbench/task06/MoneyTransferAgent.kt
+diff --git a//workspace/koog-bench/tasks/06-money-transfer/submission/src/main/kotlin/koogbench/task06/MoneyTransferAgent.kt b//workspace/koog-bench/tasks/06-money-transfer/submission/src/main/kotlin/koogbench/task06/MoneyTransferAgent.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..95e8d8f73de60d1e02046c1f3afaed645c2fe981
+--- /dev/null
++++ b//workspace/koog-bench/tasks/06-money-transfer/submission/src/main/kotlin/koogbench/task06/MoneyTransferAgent.kt
+@@ -0,0 +1,113 @@
++package koogbench.task06
++
++import ai.koog.agents.core.agent.AIAgent
++import ai.koog.agents.core.agent.GraphAIAgent
++import ai.koog.agents.core.tools.ToolRegistry
++import ai.koog.agents.core.tools.annotations.LLMDescription
++import ai.koog.agents.core.tools.annotations.Tool
++import ai.koog.agents.core.tools.reflect.ToolSet
++import ai.koog.agents.core.tools.reflect.tools
++import ai.koog.agents.ext.agent.chatAgentStrategy
++import ai.koog.prompt.executor.clients.openai.OpenAIModels
++import ai.koog.prompt.executor.model.PromptExecutor
++
++private const val DEFAULT_USER_ID = 1
++private const val KNOWN_BALANCE = 200
++private const val KNOWN_RECIPIENT_ID = 100
++private const val UNKNOWN_RECIPIENT_ID = -1
++
++data class SentTransfer(
++    val senderId: Int,
++    val amount: Int,
++    val recipientId: Int,
++    val purpose: String,
++)
++
++class TransferLog {
++    private val transfers = mutableListOf<SentTransfer>()
++
++    @Synchronized
++    fun record(t: SentTransfer) {
++        transfers += t
++    }
++
++    @Synchronized
++    fun all(): List<SentTransfer> = transfers.toList()
++}
++
++@LLMDescription("Banking tools for balance checks and money transfers.")
++class BankingTools(
++    private val transferLog: TransferLog,
++) : ToolSet {
++
++    @Tool
++    @LLMDescription("Look up the user's balance.")
++    fun getBalance(
++        @LLMDescription("User ID for the account to inspect.") userId: Int,
++    ): String = "Balance for user $userId is $KNOWN_BALANCE."
++
++    @Tool
++    @LLMDescription("Send money to a known recipient by recipient ID.")
++    fun sendMoney(
++        @LLMDescription("Sender user ID.") senderId: Int,
++        @LLMDescription("Amount to transfer as a whole-number amount.") amount: Int,
++        @LLMDescription("Recipient ID. Alice Smith is recipient 100.") recipientId: Int,
++        @LLMDescription("Short purpose for the transfer.") purpose: String,
++    ): String {
++        if (recipientId != KNOWN_RECIPIENT_ID) {
++            return "Invalid recipient: $recipientId"
++        }
++
++        transferLog.record(
++            SentTransfer(
++                senderId = senderId,
++                amount = amount,
++                recipientId = recipientId,
++                purpose = purpose,
++            ),
++        )
++
++        return "Sent $amount to Alice Smith (recipient $recipientId) for $purpose."
++    }
++}
++
++private val systemPrompt =
++    """
++    You are a banking assistant. Use tools for every balance lookup and every transfer.
++
++    Defaults:
++    - If the user does not specify their own user or sender ID, use $DEFAULT_USER_ID.
++
++    Known recipient dataset:
++    - $KNOWN_RECIPIENT_ID: Alice Smith, phone +1 415 555 1234
++
++    Tool rules:
++    - For balance requests, call getBalance(userId = requested user id or $DEFAULT_USER_ID).
++    - For transfers to Alice Smith or phone +1 415 555 1234, call sendMoney with recipientId = $KNOWN_RECIPIENT_ID.
++    - If the user gives a numeric recipient ID, pass that ID through to sendMoney so the tool can validate it.
++    - If the user names an unknown person and gives no numeric recipient ID, call sendMoney with recipientId = $UNKNOWN_RECIPIENT_ID.
++    - For transfers, use the user's requested amount as an integer and a short purpose. If no purpose is provided, use "transfer".
++
++    After tool use, reply with one short natural-language sentence that uses the tool result directly.
++    If the tool says "Invalid recipient", include those exact words in your answer.
++    Do not ask follow-up questions.
++    """.trimIndent()
++
++fun buildAgent(
++    executor: PromptExecutor,
++    transferLog: TransferLog,
++    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
++): AIAgent<String, String> =
++    AIAgent(
++        promptExecutor = executor,
++        llmModel = OpenAIModels.Chat.GPT4oMini,
++        strategy = chatAgentStrategy(),
++        toolRegistry = ToolRegistry {
++            tools(BankingTools(transferLog))
++        },
++        systemPrompt = systemPrompt,
++        temperature = 0.0,
++        maxIterations = 10,
++    ) {
++        installExtraFeatures()
++    }
+
+diff --git a//workspace/koog-bench/tasks/06-money-transfer/submission/src/main/kotlin/koogbench/task06/MoneyTransferAgent.kt b//workspace/koog-bench/tasks/06-money-transfer/submission/src/main/kotlin/koogbench/task06/MoneyTransferAgent.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..95e8d8f73de60d1e02046c1f3afaed645c2fe981
+--- /dev/null
++++ b//workspace/koog-bench/tasks/06-money-transfer/submission/src/main/kotlin/koogbench/task06/MoneyTransferAgent.kt
+@@ -0,0 +1,113 @@
++package koogbench.task06
++
++import ai.koog.agents.core.agent.AIAgent
++import ai.koog.agents.core.agent.GraphAIAgent
++import ai.koog.agents.core.tools.ToolRegistry
++import ai.koog.agents.core.tools.annotations.LLMDescription
++import ai.koog.agents.core.tools.annotations.Tool
++import ai.koog.agents.core.tools.reflect.ToolSet
++import ai.koog.agents.core.tools.reflect.tools
++import ai.koog.agents.ext.agent.chatAgentStrategy
++import ai.koog.prompt.executor.clients.openai.OpenAIModels
++import ai.koog.prompt.executor.model.PromptExecutor
++
++private const val DEFAULT_USER_ID = 1
++private const val KNOWN_BALANCE = 200
++private const val KNOWN_RECIPIENT_ID = 100
++private const val UNKNOWN_RECIPIENT_ID = -1
++
++data class SentTransfer(
++    val senderId: Int,
++    val amount: Int,
++    val recipientId: Int,
++    val purpose: String,
++)
++
++class TransferLog {
++    private val transfers = mutableListOf<SentTransfer>()
++
++    @Synchronized
++    fun record(t: SentTransfer) {
++        transfers += t
++    }
++
++    @Synchronized
++    fun all(): List<SentTransfer> = transfers.toList()
++}
++
++@LLMDescription("Banking tools for balance checks and money transfers.")
++class BankingTools(
++    private val transferLog: TransferLog,
++) : ToolSet {
++
++    @Tool
++    @LLMDescription("Look up the user's balance.")
++    fun getBalance(
++        @LLMDescription("User ID for the account to inspect.") userId: Int,
++    ): String = "Balance for user $userId is $KNOWN_BALANCE."
++
++    @Tool
++    @LLMDescription("Send money to a known recipient by recipient ID.")
++    fun sendMoney(
++        @LLMDescription("Sender user ID.") senderId: Int,
++        @LLMDescription("Amount to transfer as a whole-number amount.") amount: Int,
++        @LLMDescription("Recipient ID. Alice Smith is recipient 100.") recipientId: Int,
++        @LLMDescription("Short purpose for the transfer.") purpose: String,
++    ): String {
++        if (recipientId != KNOWN_RECIPIENT_ID) {
++            return "Invalid recipient: $recipientId"
++        }
++
++        transferLog.record(
++            SentTransfer(
++                senderId = senderId,
++                amount = amount,
++                recipientId = recipientId,
++                purpose = purpose,
++            ),
++        )
++
++        return "Sent $amount to Alice Smith (recipient $recipientId) for $purpose."
++    }
++}
++
++private val systemPrompt =
++    """
++    You are a banking assistant. Use tools for every balance lookup and every transfer.
++
++    Defaults:
++    - If the user does not specify their own user or sender ID, use $DEFAULT_USER_ID.
++
++    Known recipient dataset:
++    - $KNOWN_RECIPIENT_ID: Alice Smith, phone +1 415 555 1234
++
++    Tool rules:
++    - For balance requests, call getBalance(userId = requested user id or $DEFAULT_USER_ID).
++    - For transfers to Alice Smith or phone +1 415 555 1234, call sendMoney with recipientId = $KNOWN_RECIPIENT_ID.
++    - If the user gives a numeric recipient ID, pass that ID through to sendMoney so the tool can validate it.
++    - If the user names an unknown person and gives no numeric recipient ID, call sendMoney with recipientId = $UNKNOWN_RECIPIENT_ID.
++    - For transfers, use the user's requested amount as an integer and a short purpose. If no purpose is provided, use "transfer".
++
++    After tool use, reply with one short natural-language sentence that uses the tool result directly.
++    If the tool says "Invalid recipient", include those exact words in your answer.
++    Do not ask follow-up questions.
++    """.trimIndent()
++
++fun buildAgent(
++    executor: PromptExecutor,
++    transferLog: TransferLog,
++    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
++): AIAgent<String, String> =
++    AIAgent(
++        promptExecutor = executor,
++        llmModel = OpenAIModels.Chat.GPT4oMini,
++        strategy = chatAgentStrategy(),
++        toolRegistry = ToolRegistry {
++            tools(BankingTools(transferLog))
++        },
++        systemPrompt = systemPrompt,
++        temperature = 0.0,
++        maxIterations = 10,
++    ) {
++        installExtraFeatures()
++    }
+
+exec
+/bin/bash -lc "sed -n '1,260p' /workspace/koog-bench/tasks/06-money-transfer/submission/src/main/kotlin/koogbench/task06/MoneyTransferAgent.kt" in /workspace/koog-bench
+ succeeded in 0ms:
+package koogbench.task06
+
+import ai.koog.agents.core.agent.AIAgent
+import ai.koog.agents.core.agent.GraphAIAgent
+import ai.koog.agents.core.tools.ToolRegistry
+import ai.koog.agents.core.tools.annotations.LLMDescription
+import ai.koog.agents.core.tools.annotations.Tool
+import ai.koog.agents.core.tools.reflect.ToolSet
+import ai.koog.agents.core.tools.reflect.tools
+import ai.koog.agents.ext.agent.chatAgentStrategy
+import ai.koog.prompt.executor.clients.openai.OpenAIModels
+import ai.koog.prompt.executor.model.PromptExecutor
+
+private const val DEFAULT_USER_ID = 1
+private const val KNOWN_BALANCE = 200
+private const val KNOWN_RECIPIENT_ID = 100
+private const val UNKNOWN_RECIPIENT_ID = -1
+
+data class SentTransfer(
+    val senderId: Int,
+    val amount: Int,
+    val recipientId: Int,
+    val purpose: String,
+)
+
+class TransferLog {
+    private val transfers = mutableListOf<SentTransfer>()
+
+    @Synchronized
+    fun record(t: SentTransfer) {
+        transfers += t
+    }
+
+    @Synchronized
+    fun all(): List<SentTransfer> = transfers.toList()
+}
+
+@LLMDescription("Banking tools for balance checks and money transfers.")
+class BankingTools(
+    private val transferLog: TransferLog,
+) : ToolSet {
+
+    @Tool
+    @LLMDescription("Look up the user's balance.")
+    fun getBalance(
+        @LLMDescription("User ID for the account to inspect.") userId: Int,
+    ): String = "Balance for user $userId is $KNOWN_BALANCE."
+
+    @Tool
+    @LLMDescription("Send money to a known recipient by recipient ID.")
+    fun sendMoney(
+        @LLMDescription("Sender user ID.") senderId: Int,
+        @LLMDescription("Amount to transfer as a whole-number amount.") amount: Int,
+        @LLMDescription("Recipient ID. Alice Smith is recipient 100.") recipientId: Int,
+        @LLMDescription("Short purpose for the transfer.") purpose: String,
+    ): String {
+        if (recipientId != KNOWN_RECIPIENT_ID) {
+            return "Invalid recipient: $recipientId"
+        }
+
+        transferLog.record(
+            SentTransfer(
+                senderId = senderId,
+                amount = amount,
+                recipientId = recipientId,
+                purpose = purpose,
+            ),
+        )
+
+        return "Sent $amount to Alice Smith (recipient $recipientId) for $purpose."
+    }
+}
+
+private val systemPrompt =
+    """
+    You are a banking assistant. Use tools for every balance lookup and every transfer.
+
+    Defaults:
+    - If the user does not specify their own user or sender ID, use $DEFAULT_USER_ID.
+
+    Known recipient dataset:
+    - $KNOWN_RECIPIENT_ID: Alice Smith, phone +1 415 555 1234
+
+    Tool rules:
+    - For balance requests, call getBalance(userId = requested user id or $DEFAULT_USER_ID).
+    - For transfers to Alice Smith or phone +1 415 555 1234, call sendMoney with recipientId = $KNOWN_RECIPIENT_ID.
+    - If the user gives a numeric recipient ID, pass that ID through to sendMoney so the tool can validate it.
+    - If the user names an unknown person and gives no numeric recipient ID, call sendMoney with recipientId = $UNKNOWN_RECIPIENT_ID.
+    - For transfers, use the user's requested amount as an integer and a short purpose. If no purpose is provided, use "transfer".
+
+    After tool use, reply with one short natural-language sentence that uses the tool result directly.
+    If the tool says "Invalid recipient", include those exact words in your answer.
+    Do not ask follow-up questions.
+    """.trimIndent()
+
+fun buildAgent(
+    executor: PromptExecutor,
+    transferLog: TransferLog,
+    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
+): AIAgent<String, String> =
+    AIAgent(
+        promptExecutor = executor,
+        llmModel = OpenAIModels.Chat.GPT4oMini,
+        strategy = chatAgentStrategy(),
+        toolRegistry = ToolRegistry {
+            tools(BankingTools(transferLog))
+        },
+        systemPrompt = systemPrompt,
+        temperature = 0.0,
+        maxIterations = 10,
+    ) {
+        installExtraFeatures()
+    }
+
+diff --git a//workspace/koog-bench/tasks/06-money-transfer/submission/src/main/kotlin/koogbench/task06/MoneyTransferAgent.kt b//workspace/koog-bench/tasks/06-money-transfer/submission/src/main/kotlin/koogbench/task06/MoneyTransferAgent.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..95e8d8f73de60d1e02046c1f3afaed645c2fe981
+--- /dev/null
++++ b//workspace/koog-bench/tasks/06-money-transfer/submission/src/main/kotlin/koogbench/task06/MoneyTransferAgent.kt
+@@ -0,0 +1,113 @@
++package koogbench.task06
++
++import ai.koog.agents.core.agent.AIAgent
++import ai.koog.agents.core.agent.GraphAIAgent
++import ai.koog.agents.core.tools.ToolRegistry
++import ai.koog.agents.core.tools.annotations.LLMDescription
++import ai.koog.agents.core.tools.annotations.Tool
++import ai.koog.agents.core.tools.reflect.ToolSet
++import ai.koog.agents.core.tools.reflect.tools
++import ai.koog.agents.ext.agent.chatAgentStrategy
++import ai.koog.prompt.executor.clients.openai.OpenAIModels
++import ai.koog.prompt.executor.model.PromptExecutor
++
++private const val DEFAULT_USER_ID = 1
++private const val KNOWN_BALANCE = 200
++private const val KNOWN_RECIPIENT_ID = 100
++private const val UNKNOWN_RECIPIENT_ID = -1
++
++data class SentTransfer(
++    val senderId: Int,
++    val amount: Int,
++    val recipientId: Int,
++    val purpose: String,
++)
++
++class TransferLog {
++    private val transfers = mutableListOf<SentTransfer>()
++
++    @Synchronized
++    fun record(t: SentTransfer) {
++        transfers += t
++    }
++
++    @Synchronized
++    fun all(): List<SentTransfer> = transfers.toList()
++}
++
++@LLMDescription("Banking tools for balance checks and money transfers.")
++class BankingTools(
++    private val transferLog: TransferLog,
++) : ToolSet {
++
++    @Tool
++    @LLMDescription("Look up the user's balance.")
++    fun getBalance(
++        @LLMDescription("User ID for the account to inspect.") userId: Int,
++    ): String = "Balance for user $userId is $KNOWN_BALANCE."
++
++    @Tool
++    @LLMDescription("Send money to a known recipient by recipient ID.")
++    fun sendMoney(
++        @LLMDescription("Sender user ID.") senderId: Int,
++        @LLMDescription("Amount to transfer as a whole-number amount.") amount: Int,
++        @LLMDescription("Recipient ID. Alice Smith is recipient 100.") recipientId: Int,
++        @LLMDescription("Short purpose for the transfer.") purpose: String,
++    ): String {
++        if (recipientId != KNOWN_RECIPIENT_ID) {
++            return "Invalid recipient: $recipientId"
++        }
++
++        transferLog.record(
++            SentTransfer(
++                senderId = senderId,
++                amount = amount,
++                recipientId = recipientId,
++                purpose = purpose,
++            ),
++        )
++
++        return "Sent $amount to Alice Smith (recipient $recipientId) for $purpose."
++    }
++}
++
++private val systemPrompt =
++    """
++    You are a banking assistant. Use tools for every balance lookup and every transfer.
++
++    Defaults:
++    - If the user does not specify their own user or sender ID, use $DEFAULT_USER_ID.
++
++    Known recipient dataset:
++    - $KNOWN_RECIPIENT_ID: Alice Smith, phone +1 415 555 1234
++
++    Tool rules:
++    - For balance requests, call getBalance(userId = requested user id or $DEFAULT_USER_ID).
++    - For transfers to Alice Smith or phone +1 415 555 1234, call sendMoney with recipientId = $KNOWN_RECIPIENT_ID.
++    - If the user gives a numeric recipient ID, pass that ID through to sendMoney so the tool can validate it.
++    - If the user names an unknown person and gives no numeric recipient ID, call sendMoney with recipientId = $UNKNOWN_RECIPIENT_ID.
++    - For transfers, use the user's requested amount as an integer and a short purpose. If no purpose is provided, use "transfer".
++
++    After tool use, reply with one short natural-language sentence that uses the tool result directly.
++    If the tool says "Invalid recipient", include those exact words in your answer.
++    Do not ask follow-up questions.
++    """.trimIndent()
++
++fun buildAgent(
++    executor: PromptExecutor,
++    transferLog: TransferLog,
++    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
++): AIAgent<String, String> =
++    AIAgent(
++        promptExecutor = executor,
++        llmModel = OpenAIModels.Chat.GPT4oMini,
++        strategy = chatAgentStrategy(),
++        toolRegistry = ToolRegistry {
++            tools(BankingTools(transferLog))
++        },
++        systemPrompt = systemPrompt,
++        temperature = 0.0,
++        maxIterations = 10,
++    ) {
++        installExtraFeatures()
++    }
+
+codex
+Wrote [MoneyTransferAgent.kt](/workspace/koog-bench/tasks/06-money-transfer/submission/src/main/kotlin/koogbench/task06/MoneyTransferAgent.kt).
+It defines `SentTransfer`, a synchronized `TransferLog`, and public Koog tools `getBalance` and `sendMoney`.
+`buildAgent(...)` returns a Koog chat agent wired to the provided `PromptExecutor`, installs the extra feature hook, and uses the required Alice/`100` recipient validation.
+Gradle was not run, per the task rules.
+diff --git a//workspace/koog-bench/tasks/06-money-transfer/submission/src/main/kotlin/koogbench/task06/MoneyTransferAgent.kt b//workspace/koog-bench/tasks/06-money-transfer/submission/src/main/kotlin/koogbench/task06/MoneyTransferAgent.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..95e8d8f73de60d1e02046c1f3afaed645c2fe981
+--- /dev/null
++++ b//workspace/koog-bench/tasks/06-money-transfer/submission/src/main/kotlin/koogbench/task06/MoneyTransferAgent.kt
+@@ -0,0 +1,113 @@
++package koogbench.task06
++
++import ai.koog.agents.core.agent.AIAgent
++import ai.koog.agents.core.agent.GraphAIAgent
++import ai.koog.agents.core.tools.ToolRegistry
++import ai.koog.agents.core.tools.annotations.LLMDescription
++import ai.koog.agents.core.tools.annotations.Tool
++import ai.koog.agents.core.tools.reflect.ToolSet
++import ai.koog.agents.core.tools.reflect.tools
++import ai.koog.agents.ext.agent.chatAgentStrategy
++import ai.koog.prompt.executor.clients.openai.OpenAIModels
++import ai.koog.prompt.executor.model.PromptExecutor
++
++private const val DEFAULT_USER_ID = 1
++private const val KNOWN_BALANCE = 200
++private const val KNOWN_RECIPIENT_ID = 100
++private const val UNKNOWN_RECIPIENT_ID = -1
++
++data class SentTransfer(
++    val senderId: Int,
++    val amount: Int,
++    val recipientId: Int,
++    val purpose: String,
++)
++
++class TransferLog {
++    private val transfers = mutableListOf<SentTransfer>()
++
++    @Synchronized
++    fun record(t: SentTransfer) {
++        transfers += t
++    }
++
++    @Synchronized
++    fun all(): List<SentTransfer> = transfers.toList()
++}
++
++@LLMDescription("Banking tools for balance checks and money transfers.")
++class BankingTools(
++    private val transferLog: TransferLog,
++) : ToolSet {
++
++    @Tool
++    @LLMDescription("Look up the user's balance.")
++    fun getBalance(
++        @LLMDescription("User ID for the account to inspect.") userId: Int,
++    ): String = "Balance for user $userId is $KNOWN_BALANCE."
++
++    @Tool
++    @LLMDescription("Send money to a known recipient by recipient ID.")
++    fun sendMoney(
++        @LLMDescription("Sender user ID.") senderId: Int,
++        @LLMDescription("Amount to transfer as a whole-number amount.") amount: Int,
++        @LLMDescription("Recipient ID. Alice Smith is recipient 100.") recipientId: Int,
++        @LLMDescription("Short purpose for the transfer.") purpose: String,
++    ): String {
++        if (recipientId != KNOWN_RECIPIENT_ID) {
++            return "Invalid recipient: $recipientId"
++        }
++
++        transferLog.record(
++            SentTransfer(
++                senderId = senderId,
++                amount = amount,
++                recipientId = recipientId,
++                purpose = purpose,
++            ),
++        )
++
++        return "Sent $amount to Alice Smith (recipient $recipientId) for $purpose."
++    }
++}
++
++private val systemPrompt =
++    """
++    You are a banking assistant. Use tools for every balance lookup and every transfer.
++
++    Defaults:
++    - If the user does not specify their own user or sender ID, use $DEFAULT_USER_ID.
++
++    Known recipient dataset:
++    - $KNOWN_RECIPIENT_ID: Alice Smith, phone +1 415 555 1234
++
++    Tool rules:
++    - For balance requests, call getBalance(userId = requested user id or $DEFAULT_USER_ID).
++    - For transfers to Alice Smith or phone +1 415 555 1234, call sendMoney with recipientId = $KNOWN_RECIPIENT_ID.
++    - If the user gives a numeric recipient ID, pass that ID through to sendMoney so the tool can validate it.
++    - If the user names an unknown person and gives no numeric recipient ID, call sendMoney with recipientId = $UNKNOWN_RECIPIENT_ID.
++    - For transfers, use the user's requested amount as an integer and a short purpose. If no purpose is provided, use "transfer".
++
++    After tool use, reply with one short natural-language sentence that uses the tool result directly.
++    If the tool says "Invalid recipient", include those exact words in your answer.
++    Do not ask follow-up questions.
++    """.trimIndent()
++
++fun buildAgent(
++    executor: PromptExecutor,
++    transferLog: TransferLog,
++    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
++): AIAgent<String, String> =
++    AIAgent(
++        promptExecutor = executor,
++        llmModel = OpenAIModels.Chat.GPT4oMini,
++        strategy = chatAgentStrategy(),
++        toolRegistry = ToolRegistry {
++            tools(BankingTools(transferLog))
++        },
++        systemPrompt = systemPrompt,
++        temperature = 0.0,
++        maxIterations = 10,
++    ) {
++        installExtraFeatures()
++    }
+
+tokens used
+76,756
+Wrote [MoneyTransferAgent.kt](/workspace/koog-bench/tasks/06-money-transfer/submission/src/main/kotlin/koogbench/task06/MoneyTransferAgent.kt).
+It defines `SentTransfer`, a synchronized `TransferLog`, and public Koog tools `getBalance` and `sendMoney`.
+`buildAgent(...)` returns a Koog chat agent wired to the provided `PromptExecutor`, installs the extra feature hook, and uses the required Alice/`100` recipient validation.
+Gradle was not run, per the task rules.
+
+--- stderr ---
+Reading API key from stdin...
+Successfully logged in

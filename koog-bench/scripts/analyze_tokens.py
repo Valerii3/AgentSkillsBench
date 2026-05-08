@@ -277,6 +277,16 @@ def discover_tasks(results_root: Path, agent: str, run_label: str | None,
 def collect(task_dir: Path, agent: str) -> TaskStats:
     stats = TaskStats(task_id=task_dir.name)
     jsonls = sorted((task_dir / thinking_dirname(agent)).glob("*.jsonl"))
+    # Claude Code can produce two JSONLs for the same run: the persistent
+    # session log under ~/.claude/projects/ (rich schema) AND a stream-json
+    # dump from `--output-format stream-json` (lean schema). They share the
+    # same assistant messages and identical input/cache token counts, so
+    # parsing both double-counts. Drop the stream-json dump when the
+    # projects-dir log is present; keep it as the only source otherwise.
+    if agent == "claude-code":
+        has_projects_log = any("claude_projects" in p.name for p in jsonls)
+        if has_projects_log:
+            jsonls = [p for p in jsonls if p.name != "tmp_claude.out.jsonl"]
     stats.num_sessions = len(jsonls)
     for p in jsonls:
         u, by_model, dur, n, tools = parse_jsonl(p, agent)

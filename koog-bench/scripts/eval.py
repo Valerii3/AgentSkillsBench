@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+build_run_cmd#!/usr/bin/env python3
 """
 End-to-end evaluation pipeline for koog-bench.
 
@@ -148,7 +148,8 @@ AGENTS: dict[str, AgentSpec] = {
         skill_install_path="/home/dev/.claude/skills",
         build_run_cmd=lambda quoted: (
             f"cd {WORKSPACE_PATH} && CI=true claude {quoted} "
-            f"--dangerously-skip-permissions --print --verbose 2>&1 | tee /tmp/claude.out"
+            f"--dangerously-skip-permissions --print --verbose "
+            f"--output-format stream-json 2>&1 | tee /tmp/claude.out"
         ),
     ),
     "codex": AgentSpec(
@@ -676,14 +677,15 @@ def run_agent(cid: str, agent: AgentSpec, task_id: str, log_dir: Path, timeout_s
     hint is harmless duplication — kept as a deterministic third channel in
     case auto-discovery is silently bypassed.
     """
-    # Prompt-hint for the skill is disabled to test pure native auto-discovery
-    # (Claude reads ~/.claude/skills/, codex reads ~/.agents/skills/). Re-enable
-    # by uncommenting the block below if auto-discovery isn't firing.
+    # Prompt hint for the skill: explicitly tells the agent the SKILL.md path
+    # and that it must read it before coding. Bypasses the auto-discovery
+    # matcher entirely. Toggle by setting skill_hint="" to test native
+    # auto-discovery (Claude reads ~/.claude/skills/, codex reads ~/.agents/skills/).
     skill_hint = ""
-    # if skill_src is not None:
-    #     skill_hint = SKILL_HINT_TEMPLATE.format(
-    #         skill_path=f"{WORKSPACE_PATH}/.skill/{skill_src.name}"
-    #     )
+    if skill_src is not None:
+        skill_hint = SKILL_HINT_TEMPLATE.format(
+            skill_path=f"{WORKSPACE_PATH}/.skill/{skill_src.name}"
+        )
     network_hint = NO_WEB_HINT if no_web else ""
     instruction_text = INSTRUCTION_PREFIX.format(
         task_id=task_id, skill_hint=skill_hint, network_hint=network_hint,
@@ -734,20 +736,30 @@ def run_agent(cid: str, agent: AgentSpec, task_id: str, log_dir: Path, timeout_s
 
 def collect_thinking_jsonls(cid: str, agent: AgentSpec, dst_dir: Path) -> None:
     """Copy every *.jsonl session file from the agent's session dir to host."""
-    if not agent.sessions_dir:
-        return
-    r = docker_exec(cid, f"find {agent.sessions_dir} -name '*.jsonl' 2>/dev/null")
-    files = [f for f in r.stdout.splitlines() if f.strip()]
-    if not files:
-        log(f"no JSONL session files found in {agent.sessions_dir}")
-        return
+    copied = 0
+    if agent.name == "claude-code":
+        r = docker_exec(cid, "test -s /tmp/claude.out && printf yes || true")
+        if r.stdout.strip() == "yes":
+            dst_dir.mkdir(parents=True, exist_ok=True)
+            docker_cp_from(cid, "/tmp/claude.out", dst_dir / "tmp_claude.out.jsonl")
+            copied += 1
+
+    files: list[str] = []
+    if agent.sessions_dir:
+        r = docker_exec(cid, f"find {agent.sessions_dir} -name '*.jsonl' 2>/dev/null")
+        files = [f for f in r.stdout.splitlines() if f.strip()]
+        if not files and copied == 0:
+            log(f"no JSONL session files found in {agent.sessions_dir}")
 
     dst_dir.mkdir(parents=True, exist_ok=True)
     for f in files:
         # flatten path: replace / with _ for a unique destination filename
         flat = f.lstrip("/").replace("/", "_")
         docker_cp_from(cid, f, dst_dir / flat)
-    log(f"copied {len(files)} JSONL session file(s) → {dst_dir}")
+        copied += 1
+
+    if copied:
+        log(f"copied {copied} JSONL/session artifact(s) → {dst_dir}")
 
 
 # ---------------------------------------------------------------------------

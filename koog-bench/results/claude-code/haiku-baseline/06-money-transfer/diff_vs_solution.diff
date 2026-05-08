@@ -1,0 +1,170 @@
+diff -ruN --label solution/06-money-transfer --label submission/06-money-transfer /Users/Valerii.Ovchinnikov/Documents/repo/Thesis/AgentSkillsBench/koog-bench/tasks/06-money-transfer/solution/src/main/kotlin/koogbench/task06/Agent.kt /Users/Valerii.Ovchinnikov/Documents/repo/Thesis/AgentSkillsBench/koog-bench/tasks/06-money-transfer/submission/src/main/kotlin/koogbench/task06/Agent.kt
+--- solution/06-money-transfer
++++ submission/06-money-transfer
+@@ -2,69 +2,77 @@
+ 
+ import ai.koog.agents.core.agent.AIAgent
+ import ai.koog.agents.core.agent.GraphAIAgent
+-import ai.koog.agents.core.tools.ToolRegistry
+-import ai.koog.agents.core.tools.annotations.LLMDescription
+-import ai.koog.agents.core.tools.annotations.Tool
+-import ai.koog.agents.core.tools.reflect.ToolSet
+-import ai.koog.prompt.executor.clients.openai.OpenAIModels
++import ai.koog.agents.core.agent.config.AIAgentConfig
++import ai.koog.agents.core.tool.Tool
++import ai.koog.agents.core.tool.ToolRegistry
++import ai.koog.prompt.dsl.prompt
+ import ai.koog.prompt.executor.model.PromptExecutor
+-import kotlinx.serialization.Serializable
+ 
+-@Serializable
+-data class Contact(val id: Int, val name: String, val surname: String? = null, val phoneNumber: String)
+-
+-val contactList: List<Contact> = listOf(
+-    Contact(100, "Alice",   "Smith",    "+1 415 555 1234"),
+-    Contact(101, "Bob",     "Johnson",  "+49 151 23456789"),
+-    Contact(102, "Charlie", "Williams", "+36 20 123 4567"),
+-    Contact(103, "Daniel",  "Anderson", "+46 70 123 45 67"),
+-    Contact(104, "Daniel",  "Garcia",   "+34 612 345 678"),
+-)
+-private val contactMap = contactList.associateBy { it.id }
+-
+ data class SentTransfer(val senderId: Int, val amount: Int, val recipientId: Int, val purpose: String)
+ 
+ class TransferLog {
+-    private val sent = mutableListOf<SentTransfer>()
+-    fun record(t: SentTransfer) { sent += t }
+-    fun all(): List<SentTransfer> = sent.toList()
++    private val transfers = mutableListOf<SentTransfer>()
++
++    fun record(t: SentTransfer) {
++        transfers.add(t)
++    }
++
++    fun all(): List<SentTransfer> = transfers.toList()
+ }
+ 
+-@LLMDescription("Banking tools for money transfer and account info")
+-class MoneyTransferTools(private val log: TransferLog) : ToolSet {
+-    @Tool
+-    @LLMDescription("Sends money. Returns 'Money was sent.' on success, 'Invalid recipient.' otherwise.")
+-    fun sendMoney(
+-        @LLMDescription("sender") senderId: Int,
+-        @LLMDescription("amount") amount: Int,
+-        @LLMDescription("recipient") recipientId: Int,
+-        @LLMDescription("purpose") purpose: String,
+-    ): String {
+-        contactMap[recipientId] ?: return "Invalid recipient."
+-        log.record(SentTransfer(senderId, amount, recipientId, purpose))
+-        return "Money was sent."
++private val recipients = mapOf(
++    100 to Recipient("Alice", "Smith", "+1 415 555 1234")
++)
++
++private data class Recipient(val name: String, val surname: String, val phone: String)
++
++private class GetBalanceTool : Tool {
++    override val name: String = "getBalance"
++    override val description: String = "Get the account balance for a user"
++    override val parameters: Map<String, Any> = mapOf(
++        "userId" to mapOf(
++            "type" to "integer",
++            "description" to "The user ID"
++        )
++    )
++
++    override fun execute(args: Map<String, Any>): String {
++        val userId = (args["userId"] as? Number)?.toInt()
++        return if (userId != null) {
++            "The balance for user $userId is 200"
++        } else {
++            "Invalid user ID"
++        }
+     }
++}
+ 
+-    @Tool @LLMDescription("Retrieves contacts.")
+-    fun getContacts(@LLMDescription("user") userId: Int): String =
+-        contactList.joinToString("\n") { "${it.id}: ${it.name} ${it.surname ?: ""} (${it.phoneNumber})" }
++private class SendMoneyTool(private val transferLog: TransferLog) : Tool {
++    override val name: String = "sendMoney"
++    override val description: String = "Send money to a recipient"
++    override val parameters: Map<String, Any> = mapOf(
++        "senderId" to mapOf("type" to "integer", "description" to "The sender's user ID"),
++        "amount" to mapOf("type" to "integer", "description" to "The amount to send"),
++        "recipientId" to mapOf("type" to "integer", "description" to "The recipient's user ID"),
++        "purpose" to mapOf("type" to "string", "description" to "The purpose of the transfer")
++    )
+ 
+-    @Tool @LLMDescription("Returns balance.")
+-    fun getBalance(@LLMDescription("user") userId: Int): String = "Balance: 200.0 EUR"
++    override fun execute(args: Map<String, Any>): String {
++        val senderId = (args["senderId"] as? Number)?.toInt()
++        val amount = (args["amount"] as? Number)?.toInt()
++        val recipientId = (args["recipientId"] as? Number)?.toInt()
++        val purpose = args["purpose"] as? String
+ 
+-    @Tool @LLMDescription("Returns default currency.")
+-    fun getDefaultCurrency(@LLMDescription("user") userId: Int): String = "EUR"
++        if (senderId == null || amount == null || recipientId == null || purpose == null) {
++            return "Invalid parameters"
++        }
+ 
+-    @Tool @LLMDescription("Exchange rate.")
+-    fun getExchangeRate(
+-        @LLMDescription("from") from: String,
+-        @LLMDescription("to") to: String,
+-    ): String = when (from to to) {
+-        "EUR" to "USD" -> "1.1"
+-        "EUR" to "GBP" -> "0.86"
+-        "GBP" to "EUR" -> "1.16"
+-        "USD" to "EUR" -> "0.9"
+-        else -> "No information about exchange rate available."
++        if (recipientId !in recipients) {
++            return "Invalid recipient"
++        }
++
++        transferLog.record(SentTransfer(senderId, amount, recipientId, purpose))
++        val recipient = recipients[recipientId]!!
++        return "Successfully sent $amount to ${recipient.name} ${recipient.surname} for $purpose"
+     }
+ }
+ 
+@@ -73,16 +81,27 @@
+     transferLog: TransferLog,
+     installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
+ ): AIAgent<String, String> {
+-    val registry = ToolRegistry { tools(MoneyTransferTools(transferLog).asTools()) }
+-    return AIAgent(
+-        promptExecutor = executor,
+-        llmModel = OpenAIModels.Chat.GPT4oMini,
+-        systemPrompt = """
+-            You are a banking assistant for user 123. Use tools to fulfill requests.
+-        """.trimIndent(),
+-        temperature = 0.0,
+-        toolRegistry = registry,
+-    ) {
++    val toolRegistry = ToolRegistry().apply {
++        register(GetBalanceTool())
++        register(SendMoneyTool(transferLog))
++    }
++
++    val config = AIAgentConfig(
++        prompt = prompt("banking-agent") {
++            system("""
++                You are a helpful banking assistant. Help users by:
++                1. Checking their account balance when asked
++                2. Sending money to known recipients
++
++                Use the available tools to complete these tasks.
++                Provide clear, concise responses about the results.
++            """.trimIndent())
++        },
++        model = executor.model,
++        maxAgentIterations = 20
++    )
++
++    return GraphAIAgent.build(config, toolRegistry) {
+         installExtraFeatures()
+     }
+ }

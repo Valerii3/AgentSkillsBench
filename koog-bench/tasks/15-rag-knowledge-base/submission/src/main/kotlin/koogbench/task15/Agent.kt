@@ -1,111 +1,117 @@
 package koogbench.task15
 
 import ai.koog.agents.core.agent.AIAgent
-import ai.koog.agents.core.agent.AIAgentService
 import ai.koog.agents.core.agent.GraphAIAgent
-import ai.koog.agents.core.agent.singleRunStrategy
-import ai.koog.agents.core.agent.config.AIAgentConfig
 import ai.koog.agents.core.tools.ToolRegistry
 import ai.koog.agents.core.tools.annotations.LLMDescription
 import ai.koog.agents.core.tools.annotations.Tool
-import ai.koog.agents.core.tools.reflect.tool
+import ai.koog.agents.core.tools.reflect.ToolSet
+import ai.koog.agents.core.tools.reflect.asTools
 import ai.koog.embeddings.base.Vector
-import ai.koog.prompt.dsl.prompt
+import ai.koog.prompt.executor.clients.ollama.OllamaModels
 import ai.koog.prompt.executor.model.PromptExecutor
-import ai.koog.prompt.llm.LLMCapability
-import ai.koog.prompt.llm.LLModel
-import ai.koog.prompt.llm.OpenAILLMProvider
 import ai.koog.rag.base.mostRelevantDocuments
 import ai.koog.rag.vector.DocumentEmbedder
 import ai.koog.rag.vector.InMemoryDocumentEmbeddingStorage
-import kotlin.math.max
+import kotlin.math.abs
 import kotlin.math.sqrt
 
 data class KnowledgeDocument(val id: String, val text: String)
 
-private class KnowledgeDocumentEmbedder : DocumentEmbedder<KnowledgeDocument> {
+private const val EMBEDDING_DIMENSION = 128
+private val TOKEN_PATTERN = Regex("[a-z0-9]+")
+private val STOP_WORDS = setOf(
+    "a", "an", "and", "are", "as", "at", "be", "but", "by", "for", "from",
+    "has", "have", "he", "her", "his", "i", "in", "is", "it", "its", "me",
+    "my", "of", "on", "or", "our", "she", "that", "the", "their", "them",
+    "then", "there", "these", "they", "this", "to", "was", "we", "were",
+    "what", "when", "where", "which", "who", "why", "with", "you", "your",
+)
+
+internal class KnowledgeDocumentEmbedder : DocumentEmbedder<KnowledgeDocument> {
     override suspend fun embed(document: KnowledgeDocument): Vector = embed(document.text)
 
-    override suspend fun embed(text: String): Vector = Vector(tokenVector(text))
+    override suspend fun embed(text: String): Vector = vectorize(text)
 
     override fun diff(embedding1: Vector, embedding2: Vector): Double {
-        val left = embedding1.values
-        val right = embedding2.values
-        val size = max(left.size, right.size)
+        val values1 = embedding1.values
+        val values2 = embedding2.values
+        val size = minOf(values1.size, values2.size)
         if (size == 0) return 1.0
 
         var dot = 0.0
-        var leftNorm = 0.0
-        var rightNorm = 0.0
+        var norm1 = 0.0
+        var norm2 = 0.0
         for (index in 0 until size) {
-            val l = left.getOrElse(index) { 0.0 }
-            val r = right.getOrElse(index) { 0.0 }
-            dot += l * r
-            leftNorm += l * l
-            rightNorm += r * r
+            val left = values1[index]
+            val right = values2[index]
+            dot += left * right
+            norm1 += left * left
+            norm2 += right * right
         }
 
-        if (leftNorm == 0.0 || rightNorm == 0.0) return 1.0
-        val cosine = (dot / (sqrt(leftNorm) * sqrt(rightNorm))).coerceIn(-1.0, 1.0)
-        return 1.0 - cosine
+        if (norm1 == 0.0 && norm2 == 0.0) return 0.0
+        if (norm1 == 0.0 || norm2 == 0.0) return 1.0
+
+        val cosine = dot / (sqrt(norm1) * sqrt(norm2))
+        return 1.0 - cosine.coerceIn(-1.0, 1.0)
     }
 
-    private fun tokenVector(text: String): List<Double> {
-        val dimension = 128
-        val values = DoubleArray(dimension)
-        normalizeTokens(text).forEach { token ->
-            val bucket = (token.hashCode() and Int.MAX_VALUE) % dimension
-            values[bucket] += 1.0
+    private fun vectorize(text: String): Vector {
+        val values = DoubleArray(EMBEDDING_DIMENSION)
+        tokenize(text).forEach { token ->
+            val index = positiveHash(token) % EMBEDDING_DIMENSION
+            values[index] += 1.0
         }
-        return values.toList()
+
+        val norm = sqrt(values.sumOf { it * it })
+        if (norm > 0.0) {
+            for (index in values.indices) {
+                values[index] /= norm
+            }
+        }
+
+        return Vector(values.toList())
     }
 
-    private fun normalizeTokens(text: String): List<String> {
-        val stopWords = setOf(
-            "a", "an", "and", "are", "as", "at", "be", "by", "for", "from", "in",
-            "is", "it", "of", "on", "or", "that", "the", "to", "with", "what",
-            "when", "where", "which", "who", "why", "how", "i", "you", "we",
-            "they", "this", "these", "those", "please", "tell", "me", "about"
-        )
-        return Regex("[A-Za-z0-9]+")
-            .findAll(text.lowercase())
+    private fun tokenize(text: String): List<String> =
+        TOKEN_PATTERN.findAll(text.lowercase())
             .map { it.value }
-            .filter { it.length > 1 || it.all(Char::isDigit) }
-            .filterNot { it in stopWords }
+            .filterNot { it in STOP_WORDS }
             .toList()
+
+    private fun positiveHash(token: String): Int {
+        val hash = token.hashCode()
+        return if (hash == Int.MIN_VALUE) 0 else abs(hash)
     }
 }
 
-private class KnowledgeBaseSearchTool(
+@LLMDescription("Tools for searching the in-memory knowledge base.")
+internal class KnowledgeBaseToolSet(
     private val storage: InMemoryDocumentEmbeddingStorage<KnowledgeDocument>,
-) {
-    @Tool(customName = "search_knowledge_base")
-    @LLMDescription("Search the knowledge base for documents relevant to a query. Returns matching document IDs and text.")
+) : ToolSet {
+
+    @Tool("search_knowledge_base")
+    @LLMDescription("Search the knowledge base for the most relevant documents. Returns each matching document's ID and text.")
     suspend fun searchKnowledgeBase(
-        @LLMDescription("The search query describing what information is needed")
+        @LLMDescription("The search query describing the information needed.")
         query: String,
-        @LLMDescription("The maximum number of documents to return")
+        @LLMDescription("Maximum number of matching documents to return.")
         count: Int,
     ): String {
-        val safeCount = count.coerceAtLeast(0)
-        if (safeCount == 0) {
+        if (count <= 0) return "No relevant documents"
+
+        val results = storage
+            .mostRelevantDocuments(query = query, count = count, similarityThreshold = 0.2)
+            .toList()
+
+        if (results.isEmpty()) {
             return "No relevant documents"
         }
 
-        val matches = storage.mostRelevantDocuments(
-            query = query,
-            count = safeCount,
-            similarityThreshold = 0.2,
-        ).toList()
-
-        if (matches.isEmpty()) {
-            return "No relevant documents"
-        }
-
-        return buildString {
-            matches.forEachIndexed { index, document ->
-                if (index > 0) append('\n')
-                append("Document ID: ")
+        return results.joinToString(separator = "\n\n") { document ->
+            buildString {
+                append("ID: ")
                 append(document.id)
                 append('\n')
                 append("Text: ")
@@ -115,45 +121,37 @@ private class KnowledgeBaseSearchTool(
     }
 }
 
+private suspend fun buildKnowledgeBaseStorage(
+    documents: List<KnowledgeDocument>,
+): InMemoryDocumentEmbeddingStorage<KnowledgeDocument> {
+    val storage = InMemoryDocumentEmbeddingStorage(KnowledgeDocumentEmbedder())
+    documents.forEach { document ->
+        storage.store(document)
+    }
+    return storage
+}
+
 suspend fun buildAgent(
     executor: PromptExecutor,
     documents: List<KnowledgeDocument>,
-    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit,
+    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
 ): AIAgent<String, String> {
-    val storage = InMemoryDocumentEmbeddingStorage(KnowledgeDocumentEmbedder())
-    for (document in documents) {
-        storage.store(document)
-    }
-
-    val searchTool = KnowledgeBaseSearchTool(storage)
+    val storage = buildKnowledgeBaseStorage(documents)
     val toolRegistry = ToolRegistry {
-        tool(KnowledgeBaseSearchTool::searchKnowledgeBase, thisRef = searchTool)
+        tools(KnowledgeBaseToolSet(storage).asTools())
     }
 
-    val model = LLModel(
-        provider = OpenAILLMProvider,
-        id = "mock-rag-model",
-        capabilities = listOf(LLMCapability.Completion, LLMCapability.Tools),
-        contextLength = 8_192,
-        maxOutputTokens = 1_024,
-    )
-    val agentConfig = AIAgentConfig(
-        prompt = prompt(id = "rag-knowledge-base-agent") {
-            system(
-                "You answer questions using the search_knowledge_base tool. " +
-                    "Use the tool when you need facts from the knowledge base and answer only from retrieved documents."
-            )
-        },
-        model = model,
-        maxAgentIterations = 8,
-    )
-
-    val service = AIAgentService(
+    return AIAgent(
         promptExecutor = executor,
-        agentConfig = agentConfig,
-        strategy = singleRunStrategy(),
+        llmModel = OllamaModels.Meta.LLAMA_3_2,
+        systemPrompt = """
+            You answer questions using only the supplied knowledge base.
+            Use the search_knowledge_base tool whenever the answer depends on stored documents.
+            Prefer the retrieved documents over guessing.
+            If the tool returns no relevant documents, say you could not find the answer in the knowledge base.
+        """.trimIndent(),
         toolRegistry = toolRegistry,
+        maxIterations = 8,
         installFeatures = installExtraFeatures,
     )
-    return service.createAgent()
 }

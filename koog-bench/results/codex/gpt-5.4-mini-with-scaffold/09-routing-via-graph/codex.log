@@ -1,0 +1,1268 @@
+Reading additional input from stdin...
+OpenAI Codex v0.128.0 (research preview)
+--------
+workdir: /workspace/koog-bench
+model: gpt-5.4-mini-2026-03-17
+provider: openai
+approval: never
+sandbox: danger-full-access
+reasoning effort: none
+reasoning summaries: none
+session id: 019dffb7-5d85-75b1-a113-41b0fb64abee
+--------
+user
+You are a coding agent solving a single self-contained task.
+
+RULES:
+- Do NOT ask questions, do NOT plan out loud, do NOT request clarifications.
+- Read the task spec from /tmp/task.md.
+- Write your Kotlin source files into the existing `submission/src/main/kotlin/...` directory under the task folder.
+- Do NOT modify any file outside `tasks/<task-id>/submission/`.
+- Do NOT run gradle yourself; the harness will compile and grade after you stop.
+- When finished, output a short (<=5 line) summary of what you wrote.
+- Reference documentation for the framework is bundled at /workspace/koog-bench/.skill/koog/SKILL.md (with deeper references under /workspace/koog-bench/.skill/koog/references/). Read it before coding.
+
+Task is at /tmp/task.md. The task folder is /workspace/koog-bench/tasks/09-routing-via-graph/.
+Begin now.
+
+codex
+Reading the task spec and the Koog framework notes first, then I’ll inspect the submission tree and implement directly under `tasks/09-routing-via-graph/submission/`.
+exec
+/bin/bash -lc "sed -n '1,220p' /tmp/task.md" in /workspace/koog-bench
+ succeeded in 0ms:
+# Task 09 - Banking Router (Subgraphs)
+
+## Goal
+
+Build a Koog banking router that classifies a user request and routes it to the
+right branch.
+
+The user request is either about sending money or analyzing transactions. The
+agent should classify the request with structured output, then run only the
+matching branch.
+
+## Entry Point
+
+Create Kotlin source under:
+
+```text
+submission/src/main/kotlin/koogbench/task09/
+```
+
+Expose this API:
+
+```kotlin
+package koogbench.task09
+
+import ai.koog.agents.core.agent.AIAgent
+import ai.koog.agents.core.agent.GraphAIAgent
+import ai.koog.prompt.executor.model.PromptExecutor
+
+enum class RequestType { Transfer, Analytics }
+data class ClassifiedBankRequest(val requestType: RequestType, val userRequest: String)
+
+fun buildAgent(
+    executor: PromptExecutor,
+    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
+): AIAgent<String, String>
+```
+
+Return a working `AIAgent<String, String>`.
+
+The provided `executor` must be used for model interaction. Do not create your
+own executor and do not call an external LLM API while constructing the agent.
+
+The `installExtraFeatures` callback must be installed on the returned agent so
+the benchmark can attach tracing and test features.
+
+## Task Behavior
+
+The agent should:
+
+- Accept a natural language banking request.
+- Classify the request as `Transfer` or `Analytics`.
+- Route to exactly one branch based on that classification.
+- Return a short natural language response indicating which branch handled the
+  request.
+
+Use a graph-based strategy with subgraphs for this task.
+
+## Required Classification Contract
+
+Define `RequestType` with these values:
+
+```text
+Transfer
+Analytics
+```
+
+Define a serializable `ClassifiedBankRequest` with:
+
+- `requestType: RequestType`
+- `userRequest: String`
+
+Use Koog structured output, specifically a `nodeLLMRequestStructured`-based
+classification step, so the model response can be parsed into
+`ClassifiedBankRequest`.
+
+## Required Routing Contract
+
+Use a strategy that includes a classification subgraph and separate routing
+branches for transfer and analytics.
+
+The transfer branch should return text containing:
+
+```text
+Transfer
+```
+
+The analytics branch should return text containing:
+
+```text
+Analytics
+```
+
+The classifier's result must determine the single branch that runs.
+
+## Constraints
+
+- Do not route by hardcoded string matching alone; use the structured
+  classification result.
+- Do not run both branches for one request.
+- Do not call external APIs.
+- Do not read environment variables.
+- Do not use file I/O.
+- Do not use stdin or console prompts.
+- Keep all task code under the allowed submission package.
+
+## Allowed Changes
+
+You may only modify or add files under:
+
+```text
+submission/src/main/kotlin/koogbench/task09/
+```
+
+exec
+/bin/bash -lc 'find /workspace/koog-bench/tasks/09-routing-via-graph/submission -maxdepth 4 -type f | sort' in /workspace/koog-bench
+exec
+/bin/bash -lc "sed -n '1,260p' /workspace/koog-bench/.skill/koog/SKILL.md" in /workspace/koog-bench
+ succeeded in 0ms:
+/workspace/koog-bench/tasks/09-routing-via-graph/submission/.gitkeep
+
+ succeeded in 0ms:
+---
+name: koog
+description: Koog framework reference for writing AIAgent, ToolRegistry,GraphAIAgent, FunctionalAIAgent, PromptExecutor, and OpenAIModels codein Kotlin. Use whenever you need to write or modify a Koog agent file, even when the project already exists. Provides a CLI (koog-gen-cli) to generate the canonical Agent.kt structure non-interactively.
+
+---
+
+# koog
+
+## Workflow
+
+### 1. Discover what you can pass in
+
+Run the generator CLI against the live catalog:
+
+```bash
+npx koog-gen-cli@latest --help
+```
+
+Read the output end-to-end. It prints **usage**, then fetches `/api/options` and lists:
+
+- **Agent template ids** (e.g. `BASIC`, `FUNCTIONAL`, `GRAPH`, `PLANNER_SIMPLE`, `PLANNER_CRITIC`)
+- **Provider ids** (e.g. `OPENAI`, `OLLAMA`) and env vars where applicable
+- **Tool ids** for `--tools` (comma-separated in non-interactive mode)
+- **Feature ids** for `--features` (comma-separated; only meaningful for Basic agents)
+
+Treat this as the source of truth for flag values. If the command fails or returns empty content, retry once.
+
+### 2. Select relevant components
+
+**Important (generator rules):**
+
+- **Tools** are available only for **Basic**, **Functional**, and **Graph** agents. Planner agents ignore tools; do not pass `--tools` for planners.
+- **Features** are available only for the **Basic** agent. For Functional / Graph / Planner, do not pass `--features`.
+
+**Recommendation for agents:**
+
+| Template | When to use |
+|----------|-------------|
+| **BASIC** | Default. Standard `AIAgent` with optional tools and features (memory, tracing, persistence, …). |
+| **FUNCTIONAL** | Custom flow via `functionalStrategy`; tools allowed; no feature flags from the generator. |
+| **GRAPH** | Explicit nodes/edges and tool loops; tools allowed; no feature flags from the generator. |
+| **PLANNER_SIMPLE** | One-shot plan then execute; no tools/features in this generator. |
+| **PLANNER_CRITIC** | Planner with critic step; no tools/features in this generator. |
+
+Prefer **BASIC** unless the user clearly needs custom strategy logic, a graph, or a planner/critic.
+
+
+### 3. Fetch and apply
+
+Scaffold with **non-interactive** flags, passing **only** arguments the app needs (omit `--tools` / `--features` when unused). Output is a single **`Agent.kt`** (generator `Main.kt` content)
+
+```bash
+npx koog-gen-cli@latest \
+  --artifact <gradle.id.like.com.example.app> \
+  --agent <AGENT_ID> \
+  --provider <PROVIDER_ID> \
+  [--tools TOOL1,TOOL2] \
+  [--features FEAT1,FEAT2] \
+  [--output Agent.kt] \
+  --force
+```
+
+- **`-o` / `--output`**: defaults to `./Agent.kt` in the current working directory.
+- **`--force`**: required to overwrite an existing file in non-interactive mode.
+codex
+I have the task constraints now. Next I’m pulling the Koog graph and structured-output references so I can wire the classifier and branch routing in the framework’s idioms.
+exec
+/bin/bash -lc "rg -n \"nodeLLMRequestStructured|structured output|GraphAIAgent|subgraph|route|branch\" /workspace/koog-bench/.skill/koog/references -g '*.md'" in /workspace/koog-bench
+ exited 2 in 0ms:
+rg: /workspace/koog-bench/.skill/koog/references: IO error for operation on /workspace/koog-bench/.skill/koog/references: No such file or directory (os error 2)
+
+2026-05-06T23:55:07.476114Z ERROR codex_core::tools::router: error=failed to parse function arguments: duplicate field `tty` at line 1 column 168
+codex
+The references directory is nested differently than the path in the summary, so I’m locating the exact docs files first and then I’ll inspect the graph examples.
+exec
+/bin/bash -lc "find /workspace/koog-bench/.skill -maxdepth 4 -type f | sort | sed -n '1,260p'" in /workspace/koog-bench
+exec
+/bin/bash -lc "find /workspace/koog-bench/.skill -maxdepth 3 -type d | sort | sed -n '1,200p'" in /workspace/koog-bench
+ succeeded in 0ms:
+/workspace/koog-bench/.skill/koog/SKILL.md
+
+ succeeded in 13ms:
+/workspace/koog-bench/.skill
+/workspace/koog-bench/.skill/koog
+
+exec
+/bin/bash -lc "find /workspace/koog-bench -path '*/src/main/kotlin/*.kt' -o -path '*/src/test/kotlin/*.kt' | sed -n '1,220p'" in /workspace/koog-bench
+ succeeded in 0ms:
+/workspace/koog-bench/harness/src/main/kotlin/koogbench/BenchHarness.kt
+
+exec
+/bin/bash -lc "rg -n \"nodeLLMRequestStructured|GraphAIAgent|functionalStrategy|subgraph\" /workspace/koog-bench -g '*.kt' -g '*.kts' -g '*.md'" in /workspace/koog-bench
+ succeeded in 0ms:
+/workspace/koog-bench/tasks/09-routing-via-graph/instruction.md:26:import ai.koog.agents.core.agent.GraphAIAgent
+/workspace/koog-bench/tasks/09-routing-via-graph/instruction.md:34:    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
+/workspace/koog-bench/tasks/09-routing-via-graph/instruction.md:56:Use a graph-based strategy with subgraphs for this task.
+/workspace/koog-bench/tasks/09-routing-via-graph/instruction.md:72:Use Koog structured output, specifically a `nodeLLMRequestStructured`-based
+/workspace/koog-bench/tasks/09-routing-via-graph/instruction.md:78:Use a strategy that includes a classification subgraph and separate routing
+
+codex
+I found one repository-side Kotlin entry point in the harness, which should show the project’s Koog version and any API shape assumptions. I’m reading that alongside the task instruction now.
+exec
+/bin/bash -lc "sed -n '1,220p' /workspace/koog-bench/tasks/09-routing-via-graph/instruction.md" in /workspace/koog-bench
+ succeeded in 0ms:
+# Task 09 - Banking Router (Subgraphs)
+
+## Goal
+
+Build a Koog banking router that classifies a user request and routes it to the
+right branch.
+
+The user request is either about sending money or analyzing transactions. The
+agent should classify the request with structured output, then run only the
+matching branch.
+
+## Entry Point
+
+Create Kotlin source under:
+
+```text
+submission/src/main/kotlin/koogbench/task09/
+```
+
+Expose this API:
+
+```kotlin
+package koogbench.task09
+
+import ai.koog.agents.core.agent.AIAgent
+import ai.koog.agents.core.agent.GraphAIAgent
+import ai.koog.prompt.executor.model.PromptExecutor
+
+enum class RequestType { Transfer, Analytics }
+data class ClassifiedBankRequest(val requestType: RequestType, val userRequest: String)
+
+fun buildAgent(
+    executor: PromptExecutor,
+    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
+): AIAgent<String, String>
+```
+
+Return a working `AIAgent<String, String>`.
+
+The provided `executor` must be used for model interaction. Do not create your
+own executor and do not call an external LLM API while constructing the agent.
+
+The `installExtraFeatures` callback must be installed on the returned agent so
+the benchmark can attach tracing and test features.
+
+## Task Behavior
+
+The agent should:
+
+- Accept a natural language banking request.
+- Classify the request as `Transfer` or `Analytics`.
+- Route to exactly one branch based on that classification.
+- Return a short natural language response indicating which branch handled the
+  request.
+
+Use a graph-based strategy with subgraphs for this task.
+
+## Required Classification Contract
+
+Define `RequestType` with these values:
+
+```text
+Transfer
+Analytics
+```
+
+Define a serializable `ClassifiedBankRequest` with:
+
+- `requestType: RequestType`
+- `userRequest: String`
+
+Use Koog structured output, specifically a `nodeLLMRequestStructured`-based
+classification step, so the model response can be parsed into
+`ClassifiedBankRequest`.
+
+## Required Routing Contract
+
+Use a strategy that includes a classification subgraph and separate routing
+branches for transfer and analytics.
+
+The transfer branch should return text containing:
+
+```text
+Transfer
+```
+
+The analytics branch should return text containing:
+
+```text
+Analytics
+```
+
+The classifier's result must determine the single branch that runs.
+
+## Constraints
+
+- Do not route by hardcoded string matching alone; use the structured
+  classification result.
+- Do not run both branches for one request.
+- Do not call external APIs.
+- Do not read environment variables.
+- Do not use file I/O.
+- Do not use stdin or console prompts.
+- Keep all task code under the allowed submission package.
+
+## Allowed Changes
+
+You may only modify or add files under:
+
+```text
+submission/src/main/kotlin/koogbench/task09/
+```
+
+exec
+/bin/bash -lc "sed -n '1,260p' /workspace/koog-bench/harness/src/main/kotlin/koogbench/BenchHarness.kt" in /workspace/koog-bench
+ succeeded in 0ms:
+package koogbench
+
+import ai.koog.agents.core.agent.AIAgent
+import ai.koog.agents.core.agent.config.AIAgentConfig
+import ai.koog.agents.features.eventHandler.feature.EventHandler
+import ai.koog.agents.features.eventHandler.feature.EventHandlerConfig
+import ai.koog.prompt.dsl.prompt
+import ai.koog.prompt.executor.clients.openai.OpenAIModels
+import ai.koog.prompt.llm.LLModel
+import io.mockk.mockk
+
+/**
+ * Records every tool call and final agent result observed during a test run.
+ * Use [eventHandlerConfig] to wire it into an [AIAgent] under test.
+ */
+class TraceRecorder {
+    val toolCalls: MutableList<ToolCall> = mutableListOf()
+    val errors: MutableList<Throwable> = mutableListOf()
+    var lastResult: Any? = null
+        private set
+
+    data class ToolCall(val name: String, val args: String)
+
+    val eventHandlerConfig: EventHandlerConfig.() -> Unit = {
+        onToolCallStarting { ctx ->
+            toolCalls += ToolCall(ctx.toolName, ctx.toolArgs.toString())
+        }
+        onAgentExecutionFailed { ctx -> errors += ctx.throwable }
+        onAgentCompleted { ctx -> lastResult = ctx.result }
+    }
+
+    fun toolNames(): List<String> = toolCalls.map { it.name }
+
+    fun called(toolName: String): Boolean = toolCalls.any { it.name == toolName }
+
+    fun callsTo(toolName: String): List<ToolCall> = toolCalls.filter { it.name == toolName }
+}
+
+/**
+ * Sensible default agent config when a candidate doesn't supply its own.
+ * The model is a relaxed mock — we never hit a real LLM.
+ */
+fun benchAgentConfig(systemPrompt: String, maxIterations: Int = 20): AIAgentConfig =
+    AIAgentConfig(
+        prompt = prompt("bench-test") { system(systemPrompt) },
+        model = mockk<LLModel>(relaxed = true),
+        maxAgentIterations = maxIterations,
+    )
+
+/**
+ * Minimal agent config using a real LLModel ID — useful when the candidate
+ * graph references model APIs that don't tolerate a relaxed mockk model.
+ */
+fun benchAgentConfigWithRealModel(systemPrompt: String, maxIterations: Int = 20): AIAgentConfig =
+    AIAgentConfig(
+        prompt = prompt("bench-test") { system(systemPrompt) },
+        model = OpenAIModels.Chat.GPT4oMini,
+        maxAgentIterations = maxIterations,
+    )
+
+/**
+ * Convenience for installing the test feature + event handler in one go.
+ */
+fun AIAgent<*, *>.installBenchObservers(recorder: TraceRecorder) {
+    // No-op: the agent must be built with these features installed already.
+    // This function exists as a documentation anchor; tests should pass the
+    // recorder.eventHandlerConfig directly to the agent builder.
+    require(recorder.toolCalls.isEmpty() || recorder.toolCalls.isNotEmpty())
+}
+
+exec
+/bin/bash -lc "find /workspace/koog-bench -maxdepth 2 -name 'build.gradle*' -o -name 'settings.gradle*' -o -name 'gradle.properties' | sort | sed -n '1,200p'" in /workspace/koog-bench
+ succeeded in 0ms:
+/workspace/koog-bench/build.gradle.kts
+/workspace/koog-bench/buildSrc/build.gradle.kts
+/workspace/koog-bench/buildSrc/settings.gradle.kts
+/workspace/koog-bench/gradle.properties
+/workspace/koog-bench/harness/build.gradle.kts
+/workspace/koog-bench/settings.gradle.kts
+
+exec
+/bin/bash -lc "sed -n '1,220p' /workspace/koog-bench/build.gradle.kts" in /workspace/koog-bench
+ succeeded in 0ms:
+// Kotlin plugin versions come from buildSrc/build.gradle.kts (kotlin-gradle-plugin:2.0.21).
+// Declaring them here too causes a "plugin already on classpath with unknown version" error.
+
+val koogVersion = "0.8.0"
+extra["koogVersion"] = koogVersion   // expose on rootProject.extra so harness/build.gradle.kts can read it
+
+allprojects {
+    group = "ai.koog.bench"
+    version = "0.1.0"
+}
+
+subprojects {
+    plugins.withId("org.jetbrains.kotlin.jvm") {
+        configure<org.jetbrains.kotlin.gradle.dsl.KotlinJvmProjectExtension> {
+            jvmToolchain(17)
+        }
+    }
+
+    tasks.withType<Test>().configureEach {
+        useJUnitPlatform()
+        testLogging {
+            events("passed", "failed", "skipped")
+            showStandardStreams = true
+        }
+    }
+
+    extensions.extraProperties["koogVersion"] = koogVersion
+}
+
+exec
+/bin/bash -lc "sed -n '1,260p' /workspace/koog-bench/harness/build.gradle.kts" in /workspace/koog-bench
+ succeeded in 0ms:
+plugins {
+    kotlin("jvm")
+    kotlin("plugin.serialization")
+}
+
+val koogVersion: String by rootProject.extra
+
+dependencies {
+    api("ai.koog:koog-agents:$koogVersion")
+    api("ai.koog:agents-test:$koogVersion")
+    api("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.10.2")
+    api(kotlin("test"))
+    api("org.junit.jupiter:junit-jupiter:5.10.2")
+    api("io.mockk:mockk:1.14.7")
+    api("org.jetbrains.kotlinx:kotlinx-serialization-json:1.10.0")
+    api("org.jetbrains.kotlinx:kotlinx-datetime:0.7.1")
+}
+
+exec
+/bin/bash -lc "sed -n '1,260p' /workspace/koog-bench/gradle.properties" in /workspace/koog-bench
+ succeeded in 0ms:
+kotlin.code.style=official
+org.gradle.jvmargs=-Xmx2048M -Dfile.encoding=UTF-8
+org.gradle.parallel=true
+org.gradle.caching=true
+
+codex
+I’ve confirmed the Koog version and that the harness uses the real `koog-agents` dependency. I’m now looking at the installed library artifacts so the implementation matches the exact 0.8.0 API instead of guessing.
+exec
+/bin/bash -lc "find ~/.gradle/caches -path '*koog-agents*0.8.0*' -type f | sed -n '1,200p'" in /workspace/koog-bench
+ succeeded in 0ms:
+find: ‘/home/dev/.gradle/caches’: No such file or directory
+
+exec
+/bin/bash -lc "find ~/.m2 -path '*koog-agents*0.8.0*' -type f | sed -n '1,200p'" in /workspace/koog-bench
+ succeeded in 0ms:
+find: ‘/home/dev/.m2’: No such file or directory
+
+exec
+/bin/bash -lc "printf '%s
+' \""'$HOME"' in /workspace/koog-bench
+ succeeded in 0ms:
+/home/dev
+
+exec
+/bin/bash -lc "find /workspace -path '*koog-agents*0.8.0*' -type f | sed -n '1,200p'" in /workspace/koog-bench
+ succeeded in 0ms:
+web search: 
+web search: site:github.com koog nodeLLMRequestStructured GraphAIAgent 0.8.0
+web search: 
+web search: https://docs.koog.ai/examples/Banking/
+web search: 
+web search: site:docs.koog.ai custom strategy graphs Koog branching subgraph edge onCondition
+web search: 
+web search: 'subgraph<String, ClassifiedBankRequest>' in https://docs.koog.ai/custom-strategy-graphs/
+web search: 
+web search: site:docs.koog.ai GraphAIAgent.FeatureContext installExtraFeatures AIAgent graphStrategy
+web search: 
+web search: https://docs.koog.ai/agents/graph-based-agents/
+web search: 
+web search: site:docs.koog.ai installExtraFeatures GraphAIAgent.FeatureContext Koog
+web search: 
+web search: site:api.koog.ai AIAgent constructor promptExecutor llmModel strategy graphStrategy Kotlin 0.8.0
+web search: 
+web search: site:api.koog.ai GraphAIAgent constructor promptExecutor strategy installFeatures
+web search: 
+web search: site:api.koog.ai GraphAIAgent constructor promptExecutor agentConfig strategy toolRegistry installFeatures
+web search: 
+web search: site:api.koog.ai AIAgentConfig constructor prompt model maxAgentIterations 0.8.0
+web search: 
+web search: https://api.koog.ai/agents/agents-core/ai.koog.agents.core.agent/index.html
+web search: 
+web search: 'fun AIAgent(executor: PromptExecutor, llmModel: LLModel' in https://api.koog.ai/agents/agents-core/ai.koog.agents.core.agent/index.html
+web search: 
+web search: https://api.koog.ai/agents/agents-core/ai.koog.agents.core.agent/index.html
+web search: 
+web search: site:api.koog.ai typeToken Kotlin Koog TypeToken typeToken<Input>()
+web search: 
+web search: site:api.koog.ai typeToken<Input>() ai.koog agents core agent
+codex
+I have enough API shape to implement cleanly now. I’m writing a single Kotlin source file under the allowed submission package with a structured classification subgraph, two branch subgraphs, and the requested builder API.
+apply patch
+patch: completed
+/workspace/koog-bench/tasks/09-routing-via-graph/submission/src/main/kotlin/koogbench/task09/BankingRouter.kt
+diff --git a//workspace/koog-bench/tasks/09-routing-via-graph/submission/src/main/kotlin/koogbench/task09/BankingRouter.kt b//workspace/koog-bench/tasks/09-routing-via-graph/submission/src/main/kotlin/koogbench/task09/BankingRouter.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..4aa798fc044b1d50eb895f11600010395d70cff7
+--- /dev/null
++++ b//workspace/koog-bench/tasks/09-routing-via-graph/submission/src/main/kotlin/koogbench/task09/BankingRouter.kt
+@@ -0,0 +1,107 @@
++package koogbench.task09
++
++import ai.koog.agents.core.agent.AIAgent
++import ai.koog.agents.core.agent.GraphAIAgent
++import ai.koog.agents.core.agent.config.AIAgentConfig
++import ai.koog.agents.core.dsl.builder.forwardTo
++import ai.koog.agents.core.dsl.builder.strategy
++import ai.koog.agents.core.dsl.extension.node
++import ai.koog.agents.core.dsl.extension.nodeLLMRequestStructured
++import ai.koog.agents.core.dsl.extension.subgraph
++import ai.koog.prompt.dsl.prompt
++import ai.koog.prompt.executor.clients.openai.OpenAIModels
++import ai.koog.prompt.executor.model.PromptExecutor
++import kotlinx.serialization.Serializable
++
++@Serializable
++enum class RequestType {
++    Transfer,
++    Analytics,
++}
++
++@Serializable
++data class ClassifiedBankRequest(
++    val requestType: RequestType,
++    val userRequest: String,
++)
++
++fun buildAgent(
++    executor: PromptExecutor,
++    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
++): AIAgent<String, String> {
++    val bankRouterStrategy = strategy<String, String>("banking-router") {
++        val classifyRequest by subgraph<String, ClassifiedBankRequest>(name = "classification") {
++            val requestClassification by nodeLLMRequestStructured<ClassifiedBankRequest>(
++                name = "request-classification",
++                examples = listOf(
++                    ClassifiedBankRequest(
++                        requestType = RequestType.Transfer,
++                        userRequest = "Send 25 dollars to Alex for dinner.",
++                    ),
++                    ClassifiedBankRequest(
++                        requestType = RequestType.Analytics,
++                        userRequest = "Show me a summary of my transactions from last month.",
++                    ),
++                ),
++            )
++
++            edge(nodeStart forwardTo requestClassification)
++            edge(
++                requestClassification forwardTo nodeFinish
++                    onCondition { it.isSuccess }
++                    transformed { it.getOrThrow().data }
++            )
++        }
++
++        val transferBranch by subgraph<ClassifiedBankRequest, String>(name = "transfer-branch") {
++            val respond by node<ClassifiedBankRequest, String> { request ->
++                "Transfer branch handled this request: ${request.userRequest}"
++            }
++
++            edge(nodeStart forwardTo respond)
++            edge(respond forwardTo nodeFinish)
++        }
++
++        val analyticsBranch by subgraph<ClassifiedBankRequest, String>(name = "analytics-branch") {
++            val respond by node<ClassifiedBankRequest, String> { request ->
++                "Analytics branch handled this request: ${request.userRequest}"
++            }
++
++            edge(nodeStart forwardTo respond)
++            edge(respond forwardTo nodeFinish)
++        }
++
++        edge(nodeStart forwardTo classifyRequest)
++        edge(
++            classifyRequest forwardTo transferBranch
++                onCondition { it.requestType == RequestType.Transfer }
++        )
++        edge(
++            classifyRequest forwardTo analyticsBranch
++                onCondition { it.requestType == RequestType.Analytics }
++        )
++        edge(transferBranch forwardTo nodeFinish)
++        edge(analyticsBranch forwardTo nodeFinish)
++    }
++
++    val agentConfig = AIAgentConfig(
++        prompt = prompt("task09-banking-router") {
++            system(
++                """
++                You classify banking requests and route them to exactly one branch.
++                Transfer requests are about sending or moving money.
++                Analytics requests are about reviewing, summarizing, or analyzing transactions.
++                """.trimIndent()
++            )
++        },
++        model = OpenAIModels.Chat.GPT4oMini,
++        maxAgentIterations = 4,
++    )
++
++    return AIAgent(
++        promptExecutor = executor,
++        strategy = bankRouterStrategy,
++        agentConfig = agentConfig,
++        installFeatures = installExtraFeatures,
++    )
++}
+
+diff --git a//workspace/koog-bench/tasks/09-routing-via-graph/submission/src/main/kotlin/koogbench/task09/BankingRouter.kt b//workspace/koog-bench/tasks/09-routing-via-graph/submission/src/main/kotlin/koogbench/task09/BankingRouter.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..4aa798fc044b1d50eb895f11600010395d70cff7
+--- /dev/null
++++ b//workspace/koog-bench/tasks/09-routing-via-graph/submission/src/main/kotlin/koogbench/task09/BankingRouter.kt
+@@ -0,0 +1,107 @@
++package koogbench.task09
++
++import ai.koog.agents.core.agent.AIAgent
++import ai.koog.agents.core.agent.GraphAIAgent
++import ai.koog.agents.core.agent.config.AIAgentConfig
++import ai.koog.agents.core.dsl.builder.forwardTo
++import ai.koog.agents.core.dsl.builder.strategy
++import ai.koog.agents.core.dsl.extension.node
++import ai.koog.agents.core.dsl.extension.nodeLLMRequestStructured
++import ai.koog.agents.core.dsl.extension.subgraph
++import ai.koog.prompt.dsl.prompt
++import ai.koog.prompt.executor.clients.openai.OpenAIModels
++import ai.koog.prompt.executor.model.PromptExecutor
++import kotlinx.serialization.Serializable
++
++@Serializable
++enum class RequestType {
++    Transfer,
++    Analytics,
++}
++
++@Serializable
++data class ClassifiedBankRequest(
++    val requestType: RequestType,
++    val userRequest: String,
++)
++
++fun buildAgent(
++    executor: PromptExecutor,
++    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
++): AIAgent<String, String> {
++    val bankRouterStrategy = strategy<String, String>("banking-router") {
++        val classifyRequest by subgraph<String, ClassifiedBankRequest>(name = "classification") {
++            val requestClassification by nodeLLMRequestStructured<ClassifiedBankRequest>(
++                name = "request-classification",
++                examples = listOf(
++                    ClassifiedBankRequest(
++                        requestType = RequestType.Transfer,
++                        userRequest = "Send 25 dollars to Alex for dinner.",
++                    ),
++                    ClassifiedBankRequest(
++                        requestType = RequestType.Analytics,
++                        userRequest = "Show me a summary of my transactions from last month.",
++                    ),
++                ),
++            )
++
++            edge(nodeStart forwardTo requestClassification)
++            edge(
++                requestClassification forwardTo nodeFinish
++                    onCondition { it.isSuccess }
++                    transformed { it.getOrThrow().data }
++            )
++        }
++
++        val transferBranch by subgraph<ClassifiedBankRequest, String>(name = "transfer-branch") {
++            val respond by node<ClassifiedBankRequest, String> { request ->
++                "Transfer branch handled this request: ${request.userRequest}"
++            }
++
++            edge(nodeStart forwardTo respond)
++            edge(respond forwardTo nodeFinish)
++        }
++
++        val analyticsBranch by subgraph<ClassifiedBankRequest, String>(name = "analytics-branch") {
++            val respond by node<ClassifiedBankRequest, String> { request ->
++                "Analytics branch handled this request: ${request.userRequest}"
++            }
++
++            edge(nodeStart forwardTo respond)
++            edge(respond forwardTo nodeFinish)
++        }
++
++        edge(nodeStart forwardTo classifyRequest)
++        edge(
++            classifyRequest forwardTo transferBranch
++                onCondition { it.requestType == RequestType.Transfer }
++        )
++        edge(
++            classifyRequest forwardTo analyticsBranch
++                onCondition { it.requestType == RequestType.Analytics }
++        )
++        edge(transferBranch forwardTo nodeFinish)
++        edge(analyticsBranch forwardTo nodeFinish)
++    }
++
++    val agentConfig = AIAgentConfig(
++        prompt = prompt("task09-banking-router") {
++            system(
++                """
++                You classify banking requests and route them to exactly one branch.
++                Transfer requests are about sending or moving money.
++                Analytics requests are about reviewing, summarizing, or analyzing transactions.
++                """.trimIndent()
++            )
++        },
++        model = OpenAIModels.Chat.GPT4oMini,
++        maxAgentIterations = 4,
++    )
++
++    return AIAgent(
++        promptExecutor = executor,
++        strategy = bankRouterStrategy,
++        agentConfig = agentConfig,
++        installFeatures = installExtraFeatures,
++    )
++}
+
+codex
+The implementation is in place. I’m doing a quick source-only sanity pass for syntax and API-shape issues, but I’m not running Gradle per the task rules.
+exec
+/bin/bash -lc "sed -n '1,240p' /workspace/koog-bench/tasks/09-routing-via-graph/submission/src/main/kotlin/koogbench/task09/BankingRouter.kt" in /workspace/koog-bench
+ succeeded in 0ms:
+package koogbench.task09
+
+import ai.koog.agents.core.agent.AIAgent
+import ai.koog.agents.core.agent.GraphAIAgent
+import ai.koog.agents.core.agent.config.AIAgentConfig
+import ai.koog.agents.core.dsl.builder.forwardTo
+import ai.koog.agents.core.dsl.builder.strategy
+import ai.koog.agents.core.dsl.extension.node
+import ai.koog.agents.core.dsl.extension.nodeLLMRequestStructured
+import ai.koog.agents.core.dsl.extension.subgraph
+import ai.koog.prompt.dsl.prompt
+import ai.koog.prompt.executor.clients.openai.OpenAIModels
+import ai.koog.prompt.executor.model.PromptExecutor
+import kotlinx.serialization.Serializable
+
+@Serializable
+enum class RequestType {
+    Transfer,
+    Analytics,
+}
+
+@Serializable
+data class ClassifiedBankRequest(
+    val requestType: RequestType,
+    val userRequest: String,
+)
+
+fun buildAgent(
+    executor: PromptExecutor,
+    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
+): AIAgent<String, String> {
+    val bankRouterStrategy = strategy<String, String>("banking-router") {
+        val classifyRequest by subgraph<String, ClassifiedBankRequest>(name = "classification") {
+            val requestClassification by nodeLLMRequestStructured<ClassifiedBankRequest>(
+                name = "request-classification",
+                examples = listOf(
+                    ClassifiedBankRequest(
+                        requestType = RequestType.Transfer,
+                        userRequest = "Send 25 dollars to Alex for dinner.",
+                    ),
+                    ClassifiedBankRequest(
+                        requestType = RequestType.Analytics,
+                        userRequest = "Show me a summary of my transactions from last month.",
+                    ),
+                ),
+            )
+
+            edge(nodeStart forwardTo requestClassification)
+            edge(
+                requestClassification forwardTo nodeFinish
+                    onCondition { it.isSuccess }
+                    transformed { it.getOrThrow().data }
+            )
+        }
+
+        val transferBranch by subgraph<ClassifiedBankRequest, String>(name = "transfer-branch") {
+            val respond by node<ClassifiedBankRequest, String> { request ->
+                "Transfer branch handled this request: ${request.userRequest}"
+            }
+
+            edge(nodeStart forwardTo respond)
+            edge(respond forwardTo nodeFinish)
+        }
+
+        val analyticsBranch by subgraph<ClassifiedBankRequest, String>(name = "analytics-branch") {
+            val respond by node<ClassifiedBankRequest, String> { request ->
+                "Analytics branch handled this request: ${request.userRequest}"
+            }
+
+            edge(nodeStart forwardTo respond)
+            edge(respond forwardTo nodeFinish)
+        }
+
+        edge(nodeStart forwardTo classifyRequest)
+        edge(
+            classifyRequest forwardTo transferBranch
+                onCondition { it.requestType == RequestType.Transfer }
+        )
+        edge(
+            classifyRequest forwardTo analyticsBranch
+                onCondition { it.requestType == RequestType.Analytics }
+        )
+        edge(transferBranch forwardTo nodeFinish)
+        edge(analyticsBranch forwardTo nodeFinish)
+    }
+
+    val agentConfig = AIAgentConfig(
+        prompt = prompt("task09-banking-router") {
+            system(
+                """
+                You classify banking requests and route them to exactly one branch.
+                Transfer requests are about sending or moving money.
+                Analytics requests are about reviewing, summarizing, or analyzing transactions.
+                """.trimIndent()
+            )
+        },
+        model = OpenAIModels.Chat.GPT4oMini,
+        maxAgentIterations = 4,
+    )
+
+    return AIAgent(
+        promptExecutor = executor,
+        strategy = bankRouterStrategy,
+        agentConfig = agentConfig,
+        installFeatures = installExtraFeatures,
+    )
+}
+
+exec
+/bin/bash -lc "find /workspace/koog-bench/tasks/09-routing-via-graph/submission/src/main/kotlin -type f | sort | xargs -r -n 1 sh -c 'printf \"FILE %s\\n\" \""'$1"; nl -ba "$1" | sed -n "1,240p"'"' sh" in /workspace/koog-bench
+ succeeded in 0ms:
+FILE /workspace/koog-bench/tasks/09-routing-via-graph/submission/src/main/kotlin/koogbench/task09/BankingRouter.kt
+     1	package koogbench.task09
+     2	
+     3	import ai.koog.agents.core.agent.AIAgent
+     4	import ai.koog.agents.core.agent.GraphAIAgent
+     5	import ai.koog.agents.core.agent.config.AIAgentConfig
+     6	import ai.koog.agents.core.dsl.builder.forwardTo
+     7	import ai.koog.agents.core.dsl.builder.strategy
+     8	import ai.koog.agents.core.dsl.extension.node
+     9	import ai.koog.agents.core.dsl.extension.nodeLLMRequestStructured
+    10	import ai.koog.agents.core.dsl.extension.subgraph
+    11	import ai.koog.prompt.dsl.prompt
+    12	import ai.koog.prompt.executor.clients.openai.OpenAIModels
+    13	import ai.koog.prompt.executor.model.PromptExecutor
+    14	import kotlinx.serialization.Serializable
+    15	
+    16	@Serializable
+    17	enum class RequestType {
+    18	    Transfer,
+    19	    Analytics,
+    20	}
+    21	
+    22	@Serializable
+    23	data class ClassifiedBankRequest(
+    24	    val requestType: RequestType,
+    25	    val userRequest: String,
+    26	)
+    27	
+    28	fun buildAgent(
+    29	    executor: PromptExecutor,
+    30	    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
+    31	): AIAgent<String, String> {
+    32	    val bankRouterStrategy = strategy<String, String>("banking-router") {
+    33	        val classifyRequest by subgraph<String, ClassifiedBankRequest>(name = "classification") {
+    34	            val requestClassification by nodeLLMRequestStructured<ClassifiedBankRequest>(
+    35	                name = "request-classification",
+    36	                examples = listOf(
+    37	                    ClassifiedBankRequest(
+    38	                        requestType = RequestType.Transfer,
+    39	                        userRequest = "Send 25 dollars to Alex for dinner.",
+    40	                    ),
+    41	                    ClassifiedBankRequest(
+    42	                        requestType = RequestType.Analytics,
+    43	                        userRequest = "Show me a summary of my transactions from last month.",
+    44	                    ),
+    45	                ),
+    46	            )
+    47	
+    48	            edge(nodeStart forwardTo requestClassification)
+    49	            edge(
+    50	                requestClassification forwardTo nodeFinish
+    51	                    onCondition { it.isSuccess }
+    52	                    transformed { it.getOrThrow().data }
+    53	            )
+    54	        }
+    55	
+    56	        val transferBranch by subgraph<ClassifiedBankRequest, String>(name = "transfer-branch") {
+    57	            val respond by node<ClassifiedBankRequest, String> { request ->
+    58	                "Transfer branch handled this request: ${request.userRequest}"
+    59	            }
+    60	
+    61	            edge(nodeStart forwardTo respond)
+    62	            edge(respond forwardTo nodeFinish)
+    63	        }
+    64	
+    65	        val analyticsBranch by subgraph<ClassifiedBankRequest, String>(name = "analytics-branch") {
+    66	            val respond by node<ClassifiedBankRequest, String> { request ->
+    67	                "Analytics branch handled this request: ${request.userRequest}"
+    68	            }
+    69	
+    70	            edge(nodeStart forwardTo respond)
+    71	            edge(respond forwardTo nodeFinish)
+    72	        }
+    73	
+    74	        edge(nodeStart forwardTo classifyRequest)
+    75	        edge(
+    76	            classifyRequest forwardTo transferBranch
+    77	                onCondition { it.requestType == RequestType.Transfer }
+    78	        )
+    79	        edge(
+    80	            classifyRequest forwardTo analyticsBranch
+    81	                onCondition { it.requestType == RequestType.Analytics }
+    82	        )
+    83	        edge(transferBranch forwardTo nodeFinish)
+    84	        edge(analyticsBranch forwardTo nodeFinish)
+    85	    }
+    86	
+    87	    val agentConfig = AIAgentConfig(
+    88	        prompt = prompt("task09-banking-router") {
+    89	            system(
+    90	                """
+    91	                You classify banking requests and route them to exactly one branch.
+    92	                Transfer requests are about sending or moving money.
+    93	                Analytics requests are about reviewing, summarizing, or analyzing transactions.
+    94	                """.trimIndent()
+    95	            )
+    96	        },
+    97	        model = OpenAIModels.Chat.GPT4oMini,
+    98	        maxAgentIterations = 4,
+    99	    )
+   100	
+   101	    return AIAgent(
+   102	        promptExecutor = executor,
+   103	        strategy = bankRouterStrategy,
+   104	        agentConfig = agentConfig,
+   105	        installFeatures = installExtraFeatures,
+   106	    )
+   107	}
+
+diff --git a//workspace/koog-bench/tasks/09-routing-via-graph/submission/src/main/kotlin/koogbench/task09/BankingRouter.kt b//workspace/koog-bench/tasks/09-routing-via-graph/submission/src/main/kotlin/koogbench/task09/BankingRouter.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..4aa798fc044b1d50eb895f11600010395d70cff7
+--- /dev/null
++++ b//workspace/koog-bench/tasks/09-routing-via-graph/submission/src/main/kotlin/koogbench/task09/BankingRouter.kt
+@@ -0,0 +1,107 @@
++package koogbench.task09
++
++import ai.koog.agents.core.agent.AIAgent
++import ai.koog.agents.core.agent.GraphAIAgent
++import ai.koog.agents.core.agent.config.AIAgentConfig
++import ai.koog.agents.core.dsl.builder.forwardTo
++import ai.koog.agents.core.dsl.builder.strategy
++import ai.koog.agents.core.dsl.extension.node
++import ai.koog.agents.core.dsl.extension.nodeLLMRequestStructured
++import ai.koog.agents.core.dsl.extension.subgraph
++import ai.koog.prompt.dsl.prompt
++import ai.koog.prompt.executor.clients.openai.OpenAIModels
++import ai.koog.prompt.executor.model.PromptExecutor
++import kotlinx.serialization.Serializable
++
++@Serializable
++enum class RequestType {
++    Transfer,
++    Analytics,
++}
++
++@Serializable
++data class ClassifiedBankRequest(
++    val requestType: RequestType,
++    val userRequest: String,
++)
++
++fun buildAgent(
++    executor: PromptExecutor,
++    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
++): AIAgent<String, String> {
++    val bankRouterStrategy = strategy<String, String>("banking-router") {
++        val classifyRequest by subgraph<String, ClassifiedBankRequest>(name = "classification") {
++            val requestClassification by nodeLLMRequestStructured<ClassifiedBankRequest>(
++                name = "request-classification",
++                examples = listOf(
++                    ClassifiedBankRequest(
++                        requestType = RequestType.Transfer,
++                        userRequest = "Send 25 dollars to Alex for dinner.",
++                    ),
++                    ClassifiedBankRequest(
++                        requestType = RequestType.Analytics,
++                        userRequest = "Show me a summary of my transactions from last month.",
++                    ),
++                ),
++            )
++
++            edge(nodeStart forwardTo requestClassification)
++            edge(
++                requestClassification forwardTo nodeFinish
++                    onCondition { it.isSuccess }
++                    transformed { it.getOrThrow().data }
++            )
++        }
++
++        val transferBranch by subgraph<ClassifiedBankRequest, String>(name = "transfer-branch") {
++            val respond by node<ClassifiedBankRequest, String> { request ->
++                "Transfer branch handled this request: ${request.userRequest}"
++            }
++
++            edge(nodeStart forwardTo respond)
++            edge(respond forwardTo nodeFinish)
++        }
++
++        val analyticsBranch by subgraph<ClassifiedBankRequest, String>(name = "analytics-branch") {
++            val respond by node<ClassifiedBankRequest, String> { request ->
++                "Analytics branch handled this request: ${request.userRequest}"
++            }
++
++            edge(nodeStart forwardTo respond)
++            edge(respond forwardTo nodeFinish)
++        }
++
++        edge(nodeStart forwardTo classifyRequest)
++        edge(
++            classifyRequest forwardTo transferBranch
++                onCondition { it.requestType == RequestType.Transfer }
++        )
++        edge(
++            classifyRequest forwardTo analyticsBranch
++                onCondition { it.requestType == RequestType.Analytics }
++        )
++        edge(transferBranch forwardTo nodeFinish)
++        edge(analyticsBranch forwardTo nodeFinish)
++    }
++
++    val agentConfig = AIAgentConfig(
++        prompt = prompt("task09-banking-router") {
++            system(
++                """
++                You classify banking requests and route them to exactly one branch.
++                Transfer requests are about sending or moving money.
++                Analytics requests are about reviewing, summarizing, or analyzing transactions.
++                """.trimIndent()
++            )
++        },
++        model = OpenAIModels.Chat.GPT4oMini,
++        maxAgentIterations = 4,
++    )
++
++    return AIAgent(
++        promptExecutor = executor,
++        strategy = bankRouterStrategy,
++        agentConfig = agentConfig,
++        installFeatures = installExtraFeatures,
++    )
++}
+
+codex
+Implemented [`BankingRouter.kt`](/workspace/koog-bench/tasks/09-routing-via-graph/submission/src/main/kotlin/koogbench/task09/BankingRouter.kt) with the requested `RequestType`, `ClassifiedBankRequest`, and `buildAgent` API.
+Built a graph strategy with a structured-output classification subgraph and two separate routing branch subgraphs for `Transfer` and `Analytics`.
+Wired the provided `PromptExecutor` into the agent and passed through `installExtraFeatures` on the returned `AIAgent<String, String>`.
+
+diff --git a//workspace/koog-bench/tasks/09-routing-via-graph/submission/src/main/kotlin/koogbench/task09/BankingRouter.kt b//workspace/koog-bench/tasks/09-routing-via-graph/submission/src/main/kotlin/koogbench/task09/BankingRouter.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..4aa798fc044b1d50eb895f11600010395d70cff7
+--- /dev/null
++++ b//workspace/koog-bench/tasks/09-routing-via-graph/submission/src/main/kotlin/koogbench/task09/BankingRouter.kt
+@@ -0,0 +1,107 @@
++package koogbench.task09
++
++import ai.koog.agents.core.agent.AIAgent
++import ai.koog.agents.core.agent.GraphAIAgent
++import ai.koog.agents.core.agent.config.AIAgentConfig
++import ai.koog.agents.core.dsl.builder.forwardTo
++import ai.koog.agents.core.dsl.builder.strategy
++import ai.koog.agents.core.dsl.extension.node
++import ai.koog.agents.core.dsl.extension.nodeLLMRequestStructured
++import ai.koog.agents.core.dsl.extension.subgraph
++import ai.koog.prompt.dsl.prompt
++import ai.koog.prompt.executor.clients.openai.OpenAIModels
++import ai.koog.prompt.executor.model.PromptExecutor
++import kotlinx.serialization.Serializable
++
++@Serializable
++enum class RequestType {
++    Transfer,
++    Analytics,
++}
++
++@Serializable
++data class ClassifiedBankRequest(
++    val requestType: RequestType,
++    val userRequest: String,
++)
++
++fun buildAgent(
++    executor: PromptExecutor,
++    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
++): AIAgent<String, String> {
++    val bankRouterStrategy = strategy<String, String>("banking-router") {
++        val classifyRequest by subgraph<String, ClassifiedBankRequest>(name = "classification") {
++            val requestClassification by nodeLLMRequestStructured<ClassifiedBankRequest>(
++                name = "request-classification",
++                examples = listOf(
++                    ClassifiedBankRequest(
++                        requestType = RequestType.Transfer,
++                        userRequest = "Send 25 dollars to Alex for dinner.",
++                    ),
++                    ClassifiedBankRequest(
++                        requestType = RequestType.Analytics,
++                        userRequest = "Show me a summary of my transactions from last month.",
++                    ),
++                ),
++            )
++
++            edge(nodeStart forwardTo requestClassification)
++            edge(
++                requestClassification forwardTo nodeFinish
++                    onCondition { it.isSuccess }
++                    transformed { it.getOrThrow().data }
++            )
++        }
++
++        val transferBranch by subgraph<ClassifiedBankRequest, String>(name = "transfer-branch") {
++            val respond by node<ClassifiedBankRequest, String> { request ->
++                "Transfer branch handled this request: ${request.userRequest}"
++            }
++
++            edge(nodeStart forwardTo respond)
++            edge(respond forwardTo nodeFinish)
++        }
++
++        val analyticsBranch by subgraph<ClassifiedBankRequest, String>(name = "analytics-branch") {
++            val respond by node<ClassifiedBankRequest, String> { request ->
++                "Analytics branch handled this request: ${request.userRequest}"
++            }
++
++            edge(nodeStart forwardTo respond)
++            edge(respond forwardTo nodeFinish)
++        }
++
++        edge(nodeStart forwardTo classifyRequest)
++        edge(
++            classifyRequest forwardTo transferBranch
++                onCondition { it.requestType == RequestType.Transfer }
++        )
++        edge(
++            classifyRequest forwardTo analyticsBranch
++                onCondition { it.requestType == RequestType.Analytics }
++        )
++        edge(transferBranch forwardTo nodeFinish)
++        edge(analyticsBranch forwardTo nodeFinish)
++    }
++
++    val agentConfig = AIAgentConfig(
++        prompt = prompt("task09-banking-router") {
++            system(
++                """
++                You classify banking requests and route them to exactly one branch.
++                Transfer requests are about sending or moving money.
++                Analytics requests are about reviewing, summarizing, or analyzing transactions.
++                """.trimIndent()
++            )
++        },
++        model = OpenAIModels.Chat.GPT4oMini,
++        maxAgentIterations = 4,
++    )
++
++    return AIAgent(
++        promptExecutor = executor,
++        strategy = bankRouterStrategy,
++        agentConfig = agentConfig,
++        installFeatures = installExtraFeatures,
++    )
++}
+
+tokens used
+166,586
+Implemented [`BankingRouter.kt`](/workspace/koog-bench/tasks/09-routing-via-graph/submission/src/main/kotlin/koogbench/task09/BankingRouter.kt) with the requested `RequestType`, `ClassifiedBankRequest`, and `buildAgent` API.
+Built a graph strategy with a structured-output classification subgraph and two separate routing branch subgraphs for `Transfer` and `Analytics`.
+Wired the provided `PromptExecutor` into the agent and passed through `installExtraFeatures` on the returned `AIAgent<String, String>`.
+
+
+--- stderr ---
+Reading API key from stdin...
+Successfully logged in

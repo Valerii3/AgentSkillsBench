@@ -1,0 +1,139 @@
+diff -ruN --label solution/03-tone --label submission/03-tone /Users/Valerii.Ovchinnikov/Documents/repo/Thesis/AgentSkillsBench/koog-bench/tasks/03-tone/solution/src/main/kotlin/koogbench/task03/Agent.kt /Users/Valerii.Ovchinnikov/Documents/repo/Thesis/AgentSkillsBench/koog-bench/tasks/03-tone/submission/src/main/kotlin/koogbench/task03/Agent.kt
+--- solution/03-tone
++++ submission/03-tone
+@@ -3,69 +3,95 @@
+ import ai.koog.agents.core.agent.AIAgent
+ import ai.koog.agents.core.agent.GraphAIAgent
+ import ai.koog.agents.core.agent.config.AIAgentConfig
++import ai.koog.agents.core.agent.entity.ToolSelectionStrategy
+ import ai.koog.agents.core.dsl.builder.forwardTo
+ import ai.koog.agents.core.dsl.builder.strategy
+ import ai.koog.agents.core.dsl.extension.nodeExecuteTool
+-import ai.koog.agents.core.dsl.extension.nodeLLMRequest
++import ai.koog.agents.core.dsl.extension.nodeLLMRequestOnlyCallingTools
+ import ai.koog.agents.core.dsl.extension.nodeLLMSendToolResult
+ import ai.koog.agents.core.dsl.extension.onAssistantMessage
+ import ai.koog.agents.core.dsl.extension.onToolCall
+-import ai.koog.agents.core.tools.SimpleTool
+ import ai.koog.agents.core.tools.ToolRegistry
+ import ai.koog.agents.core.tools.annotations.LLMDescription
++import ai.koog.agents.core.tools.annotations.Tool
++import ai.koog.agents.core.tools.reflect.ToolSet
+ import ai.koog.prompt.dsl.prompt
+-import ai.koog.prompt.executor.clients.openai.OpenAIModels
+ import ai.koog.prompt.executor.model.PromptExecutor
+-import kotlinx.serialization.Serializable
++import ai.koog.prompt.llm.LLMProvider
++import ai.koog.prompt.llm.LLModel
++import ai.koog.serialization.TypeToken
++import kotlin.time.Clock
+ 
+-private abstract class ToneTool(name: String, description: String, private val tone: String) :
+-    SimpleTool<ToneTool.Args>(argsSerializer = Args.serializer(), name = name, description = description) {
+-    @Serializable
+-    data class Args(@property:LLMDescription("The text to analyze") val text: String)
+-    override suspend fun execute(args: Args): String = "The text has a $tone tone."
+-}
++private const val AGENT_ID = "tone-analyzer-agent"
++private const val SYSTEM_PROMPT = """
++    You analyze the tone of a short user text.
++    Choose exactly one matching tone tool: positive_tone_analyzer, negative_tone_analyzer, or neutral_tone_analyzer.
++    After the tool result, reply with one short natural-language sentence naming the tone.
++""".trimIndent()
+ 
+-private object PositiveToneTool : ToneTool("positive_tone_analyzer", "Analyzes positive tone", "positive")
+-private object NegativeToneTool : ToneTool("negative_tone_analyzer", "Analyzes negative tone", "negative")
+-private object NeutralToneTool : ToneTool("neutral_tone_analyzer", "Analyzes neutral tone", "neutral")
++@LLMDescription("Tools for analyzing text tone.")
++class ToneToolSet : ToolSet {
++    @Tool(customName = "positive_tone_analyzer")
++    @LLMDescription("Use when the text has a positive tone. Returns text that states the tone is positive.")
++    fun positiveToneAnalyzer(
++        @LLMDescription("Text to analyze.") text: String,
++    ): String = "The text has a positive tone."
+ 
+-private val toneStrategy = strategy<String, String>("tone_analysis") {
+-    val sendInput by nodeLLMRequest()
+-    val executeTool by nodeExecuteTool()
+-    val sendResult by nodeLLMSendToolResult()
++    @Tool(customName = "negative_tone_analyzer")
++    @LLMDescription("Use when the text has a negative tone. Returns text that states the tone is negative.")
++    fun negativeToneAnalyzer(
++        @LLMDescription("Text to analyze.") text: String,
++    ): String = "The text has a negative tone."
+ 
+-    edge(nodeStart forwardTo sendInput)
+-    edge((sendInput forwardTo nodeFinish) onAssistantMessage { true })
+-    edge((sendInput forwardTo executeTool) onToolCall { true })
+-    edge(executeTool forwardTo sendResult)
+-    edge((sendResult forwardTo executeTool) onToolCall { true })
+-    edge((sendResult forwardTo nodeFinish) onAssistantMessage { true })
++    @Tool(customName = "neutral_tone_analyzer")
++    @LLMDescription("Use when the text has a neutral tone. Returns text that states the tone is neutral.")
++    fun neutralToneAnalyzer(
++        @LLMDescription("Text to analyze.") text: String,
++    ): String = "The text has a neutral tone."
+ }
+ 
+ fun buildAgent(
+     executor: PromptExecutor,
+     installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
+ ): AIAgent<String, String> {
++    val model = LLModel(LLMProvider.OpenAI, "gpt-4o-mini")
++    val agentConfig = AIAgentConfig
++        .builder()
++        .model(model)
++        .prompt(
++            prompt(AGENT_ID) {
++                system(SYSTEM_PROMPT)
++            },
++        )
++        .maxAgentIterations(8)
++        .build()
++
+     val toolRegistry = ToolRegistry {
+-        tool(PositiveToneTool)
+-        tool(NegativeToneTool)
+-        tool(NeutralToneTool)
++        tools(ToneToolSet())
+     }
+ 
+-    val agentConfig = AIAgentConfig(
+-        prompt = prompt("tone") {
+-            system("You analyze the tone of text using exactly one of the available tone tools.")
+-        },
+-        model = OpenAIModels.Chat.GPT4oMini,
+-        maxAgentIterations = 10,
+-    )
++    val agentStrategy = strategy<String, String>(AGENT_ID, ToolSelectionStrategy.ALL) {
++        val requestTone by nodeLLMRequestOnlyCallingTools("requestTone")
++        val executeToneTool by nodeExecuteTool("executeToneTool")
++        val sendToneToolResult by nodeLLMSendToolResult("sendToneToolResult")
+ 
+-    return AIAgent(
+-        promptExecutor = executor,
+-        strategy = toneStrategy,
+-        agentConfig = agentConfig,
+-        toolRegistry = toolRegistry,
+-    ) {
+-        installExtraFeatures()
++        edge(nodeStart forwardTo requestTone)
++        edge(requestTone forwardTo nodeFinish onAssistantMessage { true })
++        edge(requestTone forwardTo executeToneTool onToolCall { true })
++        edge(executeToneTool forwardTo sendToneToolResult)
++        edge(sendToneToolResult forwardTo nodeFinish onAssistantMessage { true })
++        edge(sendToneToolResult forwardTo executeToneTool onToolCall { true })
+     }
++
++    return GraphAIAgent(
++        TypeToken.of(String::class.java),
++        TypeToken.of(String::class.java),
++        executor,
++        agentConfig,
++        agentStrategy,
++        toolRegistry,
++        AGENT_ID,
++        Clock.System,
++        installExtraFeatures,
++    )
+ }

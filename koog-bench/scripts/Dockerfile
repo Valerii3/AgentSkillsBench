@@ -6,6 +6,7 @@ FROM eclipse-temurin:17-jdk-jammy
 
 ARG GRADLE_VERSION=8.10
 ARG NODE_MAJOR=20
+ARG CLAUDE_CODE_VERSION=2.1.123
 
 ENV DEBIAN_FRONTEND=noninteractive \
     GRADLE_HOME=/opt/gradle \
@@ -27,7 +28,7 @@ RUN curl -fsSL "https://services.gradle.org/distributions/gradle-${GRADLE_VERSIO
 RUN curl -fsSL "https://deb.nodesource.com/setup_${NODE_MAJOR}.x" | bash - \
  && apt-get install -y --no-install-recommends nodejs \
  && rm -rf /var/lib/apt/lists/* \
- && npm install -g @anthropic-ai/claude-code @openai/codex
+ && npm install -g @anthropic-ai/claude-code@${CLAUDE_CODE_VERSION} @openai/codex
 
 # Non-root dev user (matches old SWE-Skills-Bench convention)
 RUN useradd -m -u 1000 -s /bin/bash dev
