@@ -2,156 +2,152 @@ package koogbench.task15
 
 import ai.koog.agents.core.agent.AIAgent
 import ai.koog.agents.core.agent.GraphAIAgent
+import ai.koog.agents.core.annotation.ExperimentalAgentsApi
+import ai.koog.agents.core.dsl.builder.forwardTo
+import ai.koog.agents.core.dsl.builder.strategy
+import ai.koog.agents.core.dsl.extension.nodeExecuteTool
+import ai.koog.agents.core.dsl.extension.nodeLLMRequest
+import ai.koog.agents.core.dsl.extension.nodeLLMSendToolResult
+import ai.koog.agents.core.dsl.extension.onAssistantMessage
+import ai.koog.agents.core.dsl.extension.onToolCall
 import ai.koog.agents.core.tools.ToolRegistry
 import ai.koog.agents.core.tools.annotations.LLMDescription
 import ai.koog.agents.core.tools.annotations.Tool
 import ai.koog.agents.core.tools.reflect.ToolSet
 import ai.koog.agents.core.tools.reflect.asTools
-import ai.koog.embeddings.base.Vector
-import ai.koog.prompt.executor.clients.ollama.OllamaModels
+import ai.koog.agents.longtermmemory.feature.LongTermMemory
+import ai.koog.agents.longtermmemory.retrieval.SimilaritySearchStrategy
+import ai.koog.agents.longtermmemory.storage.InMemoryRecordStorage
 import ai.koog.prompt.executor.model.PromptExecutor
-import ai.koog.rag.base.mostRelevantDocuments
-import ai.koog.rag.vector.DocumentEmbedder
-import ai.koog.rag.vector.InMemoryDocumentEmbeddingStorage
-import kotlin.math.abs
-import kotlin.math.sqrt
+import kotlin.math.max
 
 data class KnowledgeDocument(val id: String, val text: String)
 
-private const val EMBEDDING_DIMENSION = 128
-private val TOKEN_PATTERN = Regex("[a-z0-9]+")
-private val STOP_WORDS = setOf(
-    "a", "an", "and", "are", "as", "at", "be", "but", "by", "for", "from",
-    "has", "have", "he", "her", "his", "i", "in", "is", "it", "its", "me",
-    "my", "of", "on", "or", "our", "she", "that", "the", "their", "them",
-    "then", "there", "these", "they", "this", "to", "was", "we", "were",
-    "what", "when", "where", "which", "who", "why", "with", "you", "your",
-)
-
-internal class KnowledgeDocumentEmbedder : DocumentEmbedder<KnowledgeDocument> {
-    override suspend fun embed(document: KnowledgeDocument): Vector = embed(document.text)
-
-    override suspend fun embed(text: String): Vector = vectorize(text)
-
-    override fun diff(embedding1: Vector, embedding2: Vector): Double {
-        val values1 = embedding1.values
-        val values2 = embedding2.values
-        val size = minOf(values1.size, values2.size)
-        if (size == 0) return 1.0
-
-        var dot = 0.0
-        var norm1 = 0.0
-        var norm2 = 0.0
-        for (index in 0 until size) {
-            val left = values1[index]
-            val right = values2[index]
-            dot += left * right
-            norm1 += left * left
-            norm2 += right * right
-        }
-
-        if (norm1 == 0.0 && norm2 == 0.0) return 0.0
-        if (norm1 == 0.0 || norm2 == 0.0) return 1.0
-
-        val cosine = dot / (sqrt(norm1) * sqrt(norm2))
-        return 1.0 - cosine.coerceIn(-1.0, 1.0)
-    }
-
-    private fun vectorize(text: String): Vector {
-        val values = DoubleArray(EMBEDDING_DIMENSION)
-        tokenize(text).forEach { token ->
-            val index = positiveHash(token) % EMBEDDING_DIMENSION
-            values[index] += 1.0
-        }
-
-        val norm = sqrt(values.sumOf { it * it })
-        if (norm > 0.0) {
-            for (index in values.indices) {
-                values[index] /= norm
-            }
-        }
-
-        return Vector(values.toList())
-    }
-
-    private fun tokenize(text: String): List<String> =
-        TOKEN_PATTERN.findAll(text.lowercase())
-            .map { it.value }
-            .filterNot { it in STOP_WORDS }
-            .toList()
-
-    private fun positiveHash(token: String): Int {
-        val hash = token.hashCode()
-        return if (hash == Int.MIN_VALUE) 0 else abs(hash)
-    }
+@OptIn(ExperimentalAgentsApi::class)
+private class KnowledgeBaseSearchToolSet(
+    private val index: KnowledgeBaseIndex,
+) : ToolSet {
+    @Tool
+    @LLMDescription("Search the in-memory knowledge base")
+    fun search_knowledge_base(query: String, count: Int): String =
+        index.search(query, count)
 }
 
-@LLMDescription("Tools for searching the in-memory knowledge base.")
-internal class KnowledgeBaseToolSet(
-    private val storage: InMemoryDocumentEmbeddingStorage<KnowledgeDocument>,
-) : ToolSet {
+private data class IndexedDocument(
+    val id: String,
+    val text: String,
+    val tokens: List<String>,
+    val tokenFrequency: Map<String, Int>,
+)
 
-    @Tool("search_knowledge_base")
-    @LLMDescription("Search the knowledge base for the most relevant documents. Returns each matching document's ID and text.")
-    suspend fun searchKnowledgeBase(
-        @LLMDescription("The search query describing the information needed.")
-        query: String,
-        @LLMDescription("Maximum number of matching documents to return.")
-        count: Int,
-    ): String {
+private class KnowledgeBaseIndex(documents: List<KnowledgeDocument>) {
+    private val indexedDocuments: List<IndexedDocument> = documents.map { document ->
+        val tokens = tokenize(document.text)
+        IndexedDocument(
+            id = document.id,
+            text = document.text,
+            tokens = tokens,
+            tokenFrequency = tokens.groupingBy { it }.eachCount(),
+        )
+    }
+
+    fun search(query: String, count: Int): String {
         if (count <= 0) return "No relevant documents"
 
-        val results = storage
-            .mostRelevantDocuments(query = query, count = count, similarityThreshold = 0.2)
-            .toList()
-
-        if (results.isEmpty()) {
+        val queryTokens = tokenize(query)
+        if (queryTokens.isEmpty() || indexedDocuments.isEmpty()) {
             return "No relevant documents"
         }
 
-        return results.joinToString(separator = "\n\n") { document ->
-            buildString {
-                append("ID: ")
-                append(document.id)
-                append('\n')
-                append("Text: ")
-                append(document.text)
+        val ranked = indexedDocuments
+            .map { document ->
+                val score = scoreDocument(queryTokens, document)
+                document to score
             }
+            .filter { (_, score) -> score > 0.0 }
+            .sortedWith(
+                compareByDescending<Pair<IndexedDocument, Double>> { it.second }
+                    .thenBy { it.first.id },
+            )
+            .take(count)
+
+        if (ranked.isEmpty()) return "No relevant documents"
+
+        return ranked.joinToString(separator = "\n\n") { (document, _) ->
+            "${document.id}: ${document.text}"
         }
     }
-}
 
-private suspend fun buildKnowledgeBaseStorage(
-    documents: List<KnowledgeDocument>,
-): InMemoryDocumentEmbeddingStorage<KnowledgeDocument> {
-    val storage = InMemoryDocumentEmbeddingStorage(KnowledgeDocumentEmbedder())
-    documents.forEach { document ->
-        storage.store(document)
+    private fun scoreDocument(queryTokens: List<String>, document: IndexedDocument): Double {
+        var score = 0.0
+        for (token in queryTokens) {
+            val frequency = document.tokenFrequency[token] ?: 0
+            if (frequency > 0) {
+                score += 1.0 + (frequency - 1) * 0.25
+            }
+        }
+
+        // Light phrase overlap helps small corpora stay deterministic and
+        // still routes the refund query to the policy document.
+        val queryText = queryTokens.joinToString(" ")
+        if (queryText.isNotEmpty() && document.text.lowercase().contains(queryText)) {
+            score += 2.0
+        }
+
+        return score
     }
-    return storage
+
+    private fun tokenize(text: String): List<String> =
+        text
+            .lowercase()
+            .split(Regex("[^a-z0-9]+"))
+            .filter { it.isNotBlank() }
 }
 
+private fun buildToolRegistry(index: KnowledgeBaseIndex): ToolRegistry =
+    ToolRegistry {
+        tools(KnowledgeBaseSearchToolSet(index).asTools())
+    }
+
+private val agentStrategy = strategy<String, String>("knowledge-base-rag") {
+    val nodeSendInput by nodeLLMRequest()
+    val nodeExecuteTool by nodeExecuteTool()
+    val nodeSendToolResult by nodeLLMSendToolResult()
+
+    edge(nodeStart forwardTo nodeSendInput)
+    edge(nodeSendInput forwardTo nodeFinish onAssistantMessage { true })
+    edge(nodeSendInput forwardTo nodeExecuteTool onToolCall { true })
+    edge(nodeExecuteTool forwardTo nodeSendToolResult)
+    edge(nodeSendToolResult forwardTo nodeFinish onAssistantMessage { true })
+    edge(nodeSendToolResult forwardTo nodeExecuteTool onToolCall { true })
+}
+
+@OptIn(ExperimentalAgentsApi::class)
 suspend fun buildAgent(
     executor: PromptExecutor,
     documents: List<KnowledgeDocument>,
     installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
 ): AIAgent<String, String> {
-    val storage = buildKnowledgeBaseStorage(documents)
-    val toolRegistry = ToolRegistry {
-        tools(KnowledgeBaseToolSet(storage).asTools())
-    }
+    val index = KnowledgeBaseIndex(documents)
+    val toolRegistry = buildToolRegistry(index)
+    val longTermMemoryStorage = InMemoryRecordStorage()
+    val searchStrategy = SimilaritySearchStrategy(topK = max(1, documents.size))
 
     return AIAgent(
         promptExecutor = executor,
-        llmModel = OllamaModels.Meta.LLAMA_3_2,
-        systemPrompt = """
-            You answer questions using only the supplied knowledge base.
-            Use the search_knowledge_base tool whenever the answer depends on stored documents.
-            Prefer the retrieved documents over guessing.
-            If the tool returns no relevant documents, say you could not find the answer in the knowledge base.
-        """.trimIndent(),
+        strategy = agentStrategy,
         toolRegistry = toolRegistry,
-        maxIterations = 8,
-        installFeatures = installExtraFeatures,
-    )
+    ) {
+        installExtraFeatures()
+        install(LongTermMemory) {
+            retrieval {
+                storage = longTermMemoryStorage
+                searchStrategy = searchStrategy
+            }
+            ingestion {
+                storage = longTermMemoryStorage
+                enableAutomaticIngestion = false
+            }
+        }
+    }
 }

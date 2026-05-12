@@ -1,0 +1,79 @@
+diff -ruN --label solution/13-tracing-filter --label submission/13-tracing-filter /Users/Valerii.Ovchinnikov/Documents/repo/Thesis/AgentSkillsBench/koog-bench/tasks/13-tracing-filter/solution/src/main/kotlin/koogbench/task13/Agent.kt /Users/Valerii.Ovchinnikov/Documents/repo/Thesis/AgentSkillsBench/koog-bench/tasks/13-tracing-filter/submission/src/main/kotlin/koogbench/task13/Agent.kt
+--- solution/13-tracing-filter
++++ submission/13-tracing-filter
+@@ -2,47 +2,48 @@
+ 
+ import ai.koog.agents.core.agent.AIAgent
+ import ai.koog.agents.core.agent.GraphAIAgent
++import ai.koog.agents.core.dsl.builder.forwardTo
++import ai.koog.agents.core.dsl.builder.strategy
++import ai.koog.agents.core.dsl.extension.nodeLLMRequest
++import ai.koog.agents.core.dsl.extension.onAssistantMessage
+ import ai.koog.agents.core.feature.message.FeatureMessage
+-import ai.koog.agents.core.feature.message.FeatureMessageProcessor
+-import ai.koog.agents.core.feature.model.events.LLMCallCompletedEvent
+-import ai.koog.agents.core.feature.model.events.LLMCallStartingEvent
+ import ai.koog.agents.features.tracing.feature.Tracing
+-import ai.koog.prompt.executor.clients.openai.OpenAIModels
+ import ai.koog.prompt.executor.model.PromptExecutor
+-import kotlinx.coroutines.flow.MutableStateFlow
+-import kotlinx.coroutines.flow.StateFlow
++import ai.koog.prompt.llm.LLModel
++import io.mockk.mockk
+ 
+-private class LlmOnlyTraceSink(
+-    private val sink: MutableList<FeatureMessage>,
+-) : FeatureMessageProcessor() {
+-    private val open = MutableStateFlow(true)
+-    override val isOpen: StateFlow<Boolean> = open
+-
+-    override suspend fun processMessage(message: FeatureMessage) {
+-        if (message is LLMCallStartingEvent || message is LLMCallCompletedEvent) {
+-            sink += message
+-        }
+-    }
+-
+-    override suspend fun close() {
+-        open.value = false
+-    }
+-}
+-
+ fun buildAgent(
+     executor: PromptExecutor,
+     llmTraceSink: MutableList<FeatureMessage>,
+     installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
+ ): AIAgent<String, String> {
++    val agentStrategy = strategy<String, String>("tracing-filter-agent") {
++        val llmRequest by nodeLLMRequest()
++
++        edge(nodeStart forwardTo llmRequest)
++        edge(llmRequest forwardTo nodeFinish onAssistantMessage { true })
++    }
++
+     return AIAgent(
+         promptExecutor = executor,
+-        llmModel = OpenAIModels.Chat.GPT4oMini,
+-        systemPrompt = "You are a concise tracing benchmark assistant.",
+-        temperature = 0.0,
++        llmModel = mockk<LLModel>(relaxed = true),
++        strategy = agentStrategy,
+     ) {
+         install(Tracing) {
+-            addMessageProcessor(LlmOnlyTraceSink(llmTraceSink))
++            addMessageProcessor { message: FeatureMessage ->
++                if (isLlmLifecycleMessage(message)) {
++                    llmTraceSink.add(message)
++                }
++            }
+         }
+         installExtraFeatures()
+     }
++}
++
++private fun isLlmLifecycleMessage(message: FeatureMessage): Boolean {
++    val simpleName = message::class.simpleName.orEmpty()
++    return simpleName.startsWith("LLM", ignoreCase = true) &&
++        !simpleName.contains("Node", ignoreCase = true) &&
++        (simpleName.contains("Start", ignoreCase = true) ||
++            simpleName.contains("Complete", ignoreCase = true))
+ }

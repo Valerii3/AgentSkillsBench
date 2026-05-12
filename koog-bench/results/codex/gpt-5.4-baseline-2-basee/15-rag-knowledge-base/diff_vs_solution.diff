@@ -1,0 +1,236 @@
+diff -ruN --label solution/15-rag-knowledge-base --label submission/15-rag-knowledge-base /Users/Valerii.Ovchinnikov/Documents/repo/Thesis/AgentSkillsBench/koog-bench/tasks/15-rag-knowledge-base/solution/src/main/kotlin/koogbench/task15/Agent.kt /Users/Valerii.Ovchinnikov/Documents/repo/Thesis/AgentSkillsBench/koog-bench/tasks/15-rag-knowledge-base/submission/src/main/kotlin/koogbench/task15/Agent.kt
+--- solution/15-rag-knowledge-base
++++ submission/15-rag-knowledge-base
+@@ -1,83 +0,0 @@
+-package koogbench.task15
+-
+-import ai.koog.agents.core.agent.AIAgent
+-import ai.koog.agents.core.agent.GraphAIAgent
+-import ai.koog.agents.core.tools.SimpleTool
+-import ai.koog.agents.core.tools.ToolRegistry
+-import ai.koog.agents.core.tools.annotations.LLMDescription
+-import ai.koog.embeddings.base.Vector
+-import ai.koog.prompt.executor.clients.openai.OpenAIModels
+-import ai.koog.prompt.executor.model.PromptExecutor
+-import ai.koog.rag.base.storage.search.SimilaritySearchRequest
+-import ai.koog.rag.vector.embedder.DocumentEmbedder
+-import ai.koog.rag.vector.storage.InMemoryDocumentEmbeddingStorage
+-import kotlinx.serialization.Serializable
+-
+-data class KnowledgeDocument(val id: String, val text: String)
+-
+-suspend fun buildAgent(
+-    executor: PromptExecutor,
+-    documents: List<KnowledgeDocument>,
+-    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
+-): AIAgent<String, String> {
+-    val storage = InMemoryDocumentEmbeddingStorage(KnowledgeDocumentEmbedder())
+-    storage.add(documents)
+-
+-    val toolRegistry = ToolRegistry {
+-        tool(SearchKnowledgeBaseTool(storage))
+-    }
+-
+-    return AIAgent(
+-        promptExecutor = executor,
+-        llmModel = OpenAIModels.Chat.GPT4oMini,
+-        systemPrompt = "Answer only from the knowledge base. Use the search tool before answering.",
+-        temperature = 0.0,
+-        toolRegistry = toolRegistry,
+-    ) {
+-        installExtraFeatures()
+-    }
+-}
+-
+-private class KnowledgeDocumentEmbedder : DocumentEmbedder<KnowledgeDocument> {
+-    override suspend fun embed(document: KnowledgeDocument): Vector = embed(document.text.lowercase())
+-
+-    override suspend fun embed(text: String): Vector = Vector(text.lowercase().map { it.code.toDouble() })
+-
+-    override fun diff(embedding1: Vector, embedding2: Vector): Double {
+-        val query = embedding1.values.map { it.toInt().toChar() }.joinToString("")
+-        val document = embedding2.values.map { it.toInt().toChar() }.joinToString("")
+-        return if (document.contains(query)) 0.0 else 1.0
+-    }
+-}
+-
+-private class SearchKnowledgeBaseTool(
+-    private val storage: InMemoryDocumentEmbeddingStorage<KnowledgeDocument>,
+-) : SimpleTool<SearchKnowledgeBaseTool.Args>(
+-    argsSerializer = Args.serializer(),
+-    name = "search_knowledge_base",
+-    description = "Search the local knowledge base",
+-) {
+-    @Serializable
+-    data class Args(
+-        @property:LLMDescription("Search query") val query: String,
+-        @property:LLMDescription("Maximum number of documents") val count: Int,
+-    )
+-
+-    override suspend fun execute(args: Args): String {
+-        val results = storage.search(
+-            SimilaritySearchRequest(
+-                queryText = args.query,
+-                limit = args.count,
+-                minScore = 0.5,
+-            )
+-        )
+-
+-        if (results.isEmpty()) {
+-            return "No relevant documents for: ${args.query}"
+-        }
+-
+-        return results.joinToString(separator = "\n") { result ->
+-            "${result.document.id}: ${result.document.text}"
+-        }
+-    }
+-}
+diff -ruN --label solution/15-rag-knowledge-base --label submission/15-rag-knowledge-base /Users/Valerii.Ovchinnikov/Documents/repo/Thesis/AgentSkillsBench/koog-bench/tasks/15-rag-knowledge-base/solution/src/main/kotlin/koogbench/task15/KnowledgeBaseAgent.kt /Users/Valerii.Ovchinnikov/Documents/repo/Thesis/AgentSkillsBench/koog-bench/tasks/15-rag-knowledge-base/submission/src/main/kotlin/koogbench/task15/KnowledgeBaseAgent.kt
+--- solution/15-rag-knowledge-base
++++ submission/15-rag-knowledge-base
+@@ -0,0 +1,145 @@
++package koogbench.task15
++
++import ai.koog.agents.core.agent.AIAgent
++import ai.koog.agents.core.agent.GraphAIAgent
++import ai.koog.agents.core.agent.config.AIAgentConfig
++import ai.koog.prompt.dsl.prompt
++import ai.koog.prompt.executor.clients.openai.OpenAIModels
++import ai.koog.prompt.executor.model.PromptExecutor
++import kotlin.math.ln
++import kotlin.math.sqrt
++
++data class KnowledgeDocument(val id: String, val text: String)
++
++private class InMemoryKnowledgeIndex(documents: List<KnowledgeDocument>) {
++    private data class IndexedDocument(
++        val document: KnowledgeDocument,
++        val termWeights: Map<String, Double>,
++        val norm: Double,
++    )
++
++    private val indexedDocuments: List<IndexedDocument>
++    private val idf: Map<String, Double>
++
++    init {
++        val tokenizedDocuments = documents.map { it to tokenize(it.text) }
++        val documentFrequency = linkedMapOf<String, Int>()
++
++        for ((_, tokens) in tokenizedDocuments) {
++            for (token in tokens.distinct()) {
++                documentFrequency[token] = (documentFrequency[token] ?: 0) + 1
++            }
++        }
++
++        val documentCount = documents.size.coerceAtLeast(1)
++        idf = documentFrequency.mapValues { (_, frequency) ->
++            ln(1.0 + documentCount.toDouble() / frequency.toDouble())
++        }
++
++        indexedDocuments = tokenizedDocuments.map { (document, tokens) ->
++            val tf = termFrequency(tokens)
++            val weights = tf.mapValues { (term, freq) -> freq * (idf[term] ?: 0.0) }
++            IndexedDocument(document, weights, vectorNorm(weights))
++        }
++    }
++
++    fun search(query: String, count: Int): List<KnowledgeDocument> {
++        val requestedCount = count.coerceAtLeast(1)
++        val queryTokens = tokenize(query)
++        if (queryTokens.isEmpty()) {
++            return emptyList()
++        }
++
++        val queryTf = termFrequency(queryTokens)
++        val queryWeights = queryTf.mapValues { (term, freq) -> freq * (idf[term] ?: 0.0) }
++        val queryNorm = vectorNorm(queryWeights)
++        if (queryNorm == 0.0) {
++            return emptyList()
++        }
++
++        return indexedDocuments
++            .asSequence()
++            .mapNotNull { indexed ->
++                val overlap = queryWeights.keys.intersect(indexed.termWeights.keys)
++                if (overlap.isEmpty()) {
++                    return@mapNotNull null
++                }
++
++                val dotProduct = overlap.sumOf { term ->
++                    (queryWeights[term] ?: 0.0) * (indexed.termWeights[term] ?: 0.0)
++                }
++                val score = dotProduct / (queryNorm * indexed.norm)
++                if (score <= 0.0) {
++                    null
++                } else {
++                    indexed.document to score
++                }
++            }
++            .sortedByDescending { (_, score) -> score }
++            .take(requestedCount)
++            .map { (document, _) -> document }
++            .toList()
++    }
++
++    private fun tokenize(text: String): List<String> =
++        text.lowercase()
++            .split(Regex("[^a-z0-9]+"))
++            .filter { it.isNotBlank() }
++
++    private fun termFrequency(tokens: List<String>): Map<String, Double> {
++        if (tokens.isEmpty()) return emptyMap()
++
++        val counts = linkedMapOf<String, Int>()
++        for (token in tokens) {
++            counts[token] = (counts[token] ?: 0) + 1
++        }
++
++        val total = tokens.size.toDouble()
++        return counts.mapValues { (_, count) -> count / total }
++    }
++
++    private fun vectorNorm(weights: Map<String, Double>): Double =
++        sqrt(weights.values.sumOf { weight -> weight * weight }).takeIf { it > 0.0 } ?: 0.0
++}
++
++suspend fun buildAgent(
++    executor: PromptExecutor,
++    documents: List<KnowledgeDocument>,
++    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
++): AIAgent<String, String> {
++    val index = InMemoryKnowledgeIndex(documents)
++
++    fun search_knowledge_base(query: String, count: Int): String {
++        val matches = index.search(query, count)
++        if (matches.isEmpty()) {
++            return "No relevant documents"
++        }
++
++        return matches.joinToString(separator = "\n\n") { document ->
++            "ID: ${document.id}\nText: ${document.text}"
++        }
++    }
++
++    val config = AIAgentConfig(
++        prompt = prompt("task-15-rag-knowledge-base") {
++            system(
++                """
++                You answer questions using the provided knowledge base.
++                Always call the search_knowledge_base tool before answering.
++                Use the tool output as the sole source of truth.
++                If the tool returns "No relevant documents", say that you could not find relevant documents.
++                """.trimIndent()
++            )
++        },
++        model = OpenAIModels.Chat.GPT4oMini,
++        maxAgentIterations = 20,
++    )
++
++    return GraphAIAgent(
++        promptExecutor = executor,
++        agentConfig = config,
++    ) {
++        tool(::search_knowledge_base)
++        installExtraFeatures()
++    }
++}

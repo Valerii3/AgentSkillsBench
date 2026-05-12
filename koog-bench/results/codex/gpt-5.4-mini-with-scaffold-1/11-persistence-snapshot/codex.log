@@ -1,0 +1,1361 @@
+Reading additional input from stdin...
+OpenAI Codex v0.130.0
+--------
+workdir: /workspace/koog-bench
+model: gpt-5.4-mini-2026-03-17
+provider: openai
+approval: never
+sandbox: danger-full-access
+reasoning effort: medium
+reasoning summaries: none
+session id: 019e1c73-a245-7892-891f-4274c65f1a4d
+--------
+user
+You are a coding agent solving a single self-contained task.
+
+RULES:
+- Do NOT ask questions, do NOT plan out loud, do NOT request clarifications.
+- Read the task spec from /tmp/task.md.
+- Write your Kotlin source files into the existing `submission/src/main/kotlin/...` directory under the task folder.
+- Do NOT modify any file outside `tasks/<task-id>/submission/`.
+- Do NOT run gradle yourself; the harness will compile and grade after you stop.
+- When finished, output a short (<=5 line) summary of what you wrote.
+- You have no external internet access for this task. Do NOT attempt `git clone`, `curl`, `wget`, or any external fetch — they will fail. The model API is the only network egress available.
+- Reference documentation for the framework is bundled at /workspace/koog-bench/.skill/koog/SKILL.md (with deeper references under /workspace/koog-bench/.skill/koog/references/). Read it before coding.
+
+Task is at /tmp/task.md. The task folder is /workspace/koog-bench/tasks/11-persistence-snapshot/.
+Begin now.
+
+codex
+Reading the task spec and the Koog framework notes first so I can implement directly in the submission tree without touching anything else.
+exec
+/bin/bash -lc "sed -n '1,220p' /tmp/task.md" in /workspace/koog-bench
+ succeeded in 0ms:
+# Task 11 - Persistence Snapshot Agent
+
+## Goal
+
+Build a Koog agent that stores execution checkpoints using the provided
+persistence storage.
+
+The agent should be checkpointable across runs with different session IDs. A
+completed run should leave persisted checkpoints in the supplied storage and
+finish with a tombstone checkpoint.
+
+## Entry Point
+
+Create Kotlin source under:
+
+```text
+submission/src/main/kotlin/koogbench/task11/
+```
+
+Expose this function:
+
+```kotlin
+package koogbench.task11
+
+import ai.koog.agents.core.agent.AIAgent
+import ai.koog.agents.core.agent.GraphAIAgent
+import ai.koog.agents.snapshot.providers.PersistenceStorageProvider
+import ai.koog.prompt.executor.model.PromptExecutor
+
+fun buildAgent(
+    executor: PromptExecutor,
+    storage: PersistenceStorageProvider<*>,
+    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
+): AIAgent<String, String>
+```
+
+Return a working `AIAgent<String, String>`.
+
+The provided `executor` must be used for model interaction. Do not create your
+own executor and do not call an external LLM API while constructing the agent.
+
+The `installExtraFeatures` callback must be installed on the returned agent.
+
+## Task Behavior
+
+The agent should:
+
+- Accept a string input.
+- Run through a graph-based strategy with checkpointable execution.
+- Return a string that includes the original input.
+- Persist checkpoints under the session ID used for `agent.run(...)`.
+- Keep checkpoint data isolated between different session IDs.
+
+The strategy may be deterministic and does not need to call the LLM.
+
+## Required Persistence Contract
+
+Install Koog's `Persistence` feature and configure it to use the provided
+`storage` argument.
+
+## Constraints
+
+- Do not call external APIs.
+- Do not read environment variables.
+- Do not use file I/O.
+- Do not use stdin or console prompts.
+- Do not ignore the session ID passed to `agent.run`.
+- Keep all task code under the allowed submission package.
+
+## Allowed Changes
+
+You may only modify or add files under:
+
+```text
+submission/src/main/kotlin/koogbench/task11/
+```
+
+exec
+/bin/bash -lc "sed -n '1,260p' /workspace/koog-bench/.skill/koog/SKILL.md" in /workspace/koog-bench
+ succeeded in 0ms:
+---
+name: koog
+description: Koog framework reference for writing AIAgent, ToolRegistry, GraphAIAgent, FunctionalAIAgent, PromptExecutor, and OpenAIModels code in Kotlin. Use whenever you need to write or modify a Koog agent file, even when the project already exists. Ships with a pre-installed CLI (`koog-gen`) that generates the canonical `Agent.kt` structure non-interactively — always start by running it.
+
+---
+
+# koog
+
+## Workflow
+
+### 1. Discover what you can pass in
+
+Run the generator CLI against the live catalog. The CLI is **pre-installed globally** in this sandbox — invoke it directly, do NOT use `npx`:
+
+```bash
+koog-gen --help
+```
+
+Read the output end-to-end. It prints **usage**, then fetches `/api/options` and lists:
+
+- **Agent template ids** (e.g. `BASIC`, `FUNCTIONAL`, `GRAPH`, `PLANNER_SIMPLE`, `PLANNER_CRITIC`)
+- **Provider ids** (e.g. `OPENAI`, `OLLAMA`) and env vars where applicable
+- **Tool ids** for `--tools` (comma-separated in non-interactive mode)
+- **Feature ids** for `--features` (comma-separated; only meaningful for Basic agents)
+
+Treat this as the source of truth for flag values. If the command fails or returns empty content, retry once.
+
+### 2. Select relevant components
+
+**Important (generator rules):**
+
+- **Tools** are available only for **Basic**, **Functional**, and **Graph** agents. Planner agents ignore tools; do not pass `--tools` for planners.
+- **Features** are available only for the **Basic** agent. For Functional / Graph / Planner, do not pass `--features`.
+
+**Recommendation for agents:**
+
+| Template | When to use |
+|----------|-------------|
+| **BASIC** | Default. Standard `AIAgent` with optional tools and features (memory, tracing, persistence, …). |
+| **FUNCTIONAL** | Custom flow via `functionalStrategy`; tools allowed; no feature flags from the generator. |
+| **GRAPH** | Explicit nodes/edges and tool loops; tools allowed; no feature flags from the generator. |
+| **PLANNER_SIMPLE** | One-shot plan then execute; no tools/features in this generator. |
+| **PLANNER_CRITIC** | Planner with critic step; no tools/features in this generator. |
+
+Prefer **BASIC** unless the user clearly needs custom strategy logic, a graph, or a planner/critic.
+
+
+### 3. Fetch and apply
+
+Scaffold with **non-interactive** flags, passing **only** arguments the app needs (omit `--tools` / `--features` when unused). Output is a single **`Agent.kt`** (generator `Main.kt` content)
+
+```bash
+koog-gen \
+  --artifact <gradle.id.like.com.example.app> \
+  --agent <AGENT_ID> \
+  --provider <PROVIDER_ID> \
+  [--tools TOOL1,TOOL2] \
+  [--features FEAT1,FEAT2] \
+  [--output Agent.kt] \
+  --force
+```
+
+- **`-o` / `--output`**: defaults to `./Agent.kt` in the current working directory.
+- **`--force`**: required to overwrite an existing file in non-interactive mode.
+codex
+I have the task shape now. Next I’m checking the Koog generator output and the task directory so I can match the required agent/persistence wiring and write only the submission file(s).
+exec
+/bin/bash -lc 'find /workspace/koog-bench/tasks/11-persistence-snapshot/submission -maxdepth 4 -type f | sort' in /workspace/koog-bench
+ succeeded in 0ms:
+/workspace/koog-bench/tasks/11-persistence-snapshot/submission/.gitkeep
+
+exec
+/bin/bash -lc 'koog-gen --help' in /workspace/koog-bench
+ succeeded in 439ms:
+koog-gen — download Agent.kt from the Koog project generator
+
+Usage:
+  koog-gen                                    Interactive wizard
+  koog-gen --artifact ID --agent TYPE --provider P [options]   Non-interactive
+
+Options:
+  -h, --help              Print this text and catalog from the server (agents, providers, tools, features)
+  --url <origin>          API base URL (default: KOOG_GENERATOR_URL or Railway production)
+
+  -a, --artifact <id>     Gradle-style id, e.g. com.example.hello
+      --agent <type>      BASIC | FUNCTIONAL | GRAPH | PLANNER_SIMPLE | PLANNER_CRITIC
+  -p, --provider <id>     e.g. OPENAI, ANTHROPIC, OLLAMA, …
+
+      --tools <csv>       Comma-separated tool ids (see --help). Omit for none. Ignored for planner agents.
+      --features <csv>    Comma-separated feature ids, Basic agent only. Omit for none.
+
+  -o, --output <path>     Output .kt file (default: ./Agent.kt in the current working directory)
+  -f, --force             Overwrite output if it exists (non-interactive; otherwise refuses)
+
+Non-interactive example:
+  koog-gen -a com.demo.app --agent BASIC -p OPENAI \
+    --tools BUILT_IN,ANNOTATION_BASED \
+    --features CHAT_MEMORY,TRACING \
+    -o Agent.kt --force
+
+--- Agent templates ---
+  BASIC
+      Basic Agent — Predefined strategy for common use cases.
+  FUNCTIONAL
+      Functional Agent — Custom strategy via functionalStrategy DSL.
+  GRAPH
+      Graph-based Agent — Explicit state machine with nodes and edges.
+  PLANNER_SIMPLE
+      SimpleLLMPlanner — Generates a plan once and follows it.
+  PLANNER_CRITIC
+      SimpleLLMPlanner with Critics — Extends SimpleLLMPlanner with an LLM-based critic.
+
+--- LLM providers ---
+  OPENAI (env: OPENAI_API_KEY)
+      OpenAI — OpenAI models via API key.
+  ANTHROPIC (env: ANTHROPIC_API_KEY)
+      Anthropic — Claude models via Anthropic API key.
+  GOOGLE (env: GOOGLE_API_KEY)
+      Google — Gemini models via Google API key.
+  DEEPSEEK (env: DEEPSEEK_API_KEY)
+      DeepSeek — DeepSeek models via dedicated LLM client.
+  OPENROUTER (env: OPENROUTER_API_KEY)
+      OpenRouter — OpenRouter unified API access.
+  BEDROCK (env: BEDROCK_API_KEY)
+      Bedrock — Amazon Bedrock models via bearer-token executor.
+  MISTRAL (env: MISTRAL_API_KEY)
+      Mistral — Mistral AI models via API key.
+  OLLAMA
+      Ollama — Local Ollama model, no API key required.
+
+--- Tools (comma-separated for --tools) ---
+  BUILT_IN
+      Add built-in tools — Adds SayToUser, AskUser, ExitTool, and file tools (read/list/write).
+  ANNOTATION_BASED
+      Create annotation-based tools — Scaffolds ToolSet methods with @Tool and @LLMDescription annotations.
+  AGENT_AS_TOOL
+      Create agents as tools — Scaffolds specialized sub-agents via AIAgentService.createAgentTool().
+  MCP
+      MCP (Model Context Protocol) tools — Connects to one or more MCP servers via stdio and exposes their tools to the agent.
+
+--- Features (comma-separated for --features; Basic agent only) ---
+  EVENT_HANDLER
+      Event handler — Adds handleEvents callbacks (tool-call logging, completion events).
+  CHAT_MEMORY
+      Chat memory — Adds in-memory ChatMemory with window size and session-based agent.run(..., sessionId).
+  AGENT_PERSISTENCE
+      Agent persistence — Adds Persistence with InMemoryPersistenceStorageProvider and enableAutomaticPersistence = false.
+  TRACING
+      Tracing — Adds Tracing feature with TraceFeatureMessageLogWriter(logger).
+  LONG_TERM_MEMORY
+      Long-term memory (Experimental) — Adds LongTermMemory feature with InMemoryRecordStorage, SimilaritySearchStrategy (RAG retrieval) and optional automatic ingestion.
+  OPEN_TELEMETRY_DATADOG
+      OpenTelemetry — Datadog exporter — Exports agent traces to Datadog LLM Observability via OpenTelemetry.
+  OPEN_TELEMETRY_LANGFUSE
+      OpenTelemetry — Langfuse exporter — Exports agent traces to Langfuse for prompt and LLM observability via OpenTelemetry.
+  OPEN_TELEMETRY_WEAVE
+      OpenTelemetry — W&B Weave exporter — Exports agent traces to Weights & Biases Weave for AI observability via OpenTelemetry.
+
+
+exec
+/bin/bash -lc "find /workspace/koog-bench/.skill/koog/references -maxdepth 2 -type f | sort | sed -n '1,200p'" in /workspace/koog-bench
+ succeeded in 0ms:
+find: ‘/workspace/koog-bench/.skill/koog/references’: No such file or directory
+
+exec
+/bin/bash -lc "rg -n \"Persistence|AGENT_PERSISTENCE|PersistenceStorageProvider|enableAutomaticPersistence|sessionId|GraphAIAgent\" /workspace/koog-bench/.skill/koog/references -g '*.md' -g '*.kt'" in /workspace/koog-bench
+ exited 2 in 0ms:
+rg: /workspace/koog-bench/.skill/koog/references: IO error for operation on /workspace/koog-bench/.skill/koog/references: No such file or directory (os error 2)
+
+codex
+The bundled reference path in the prompt is not where this checkout stores it, so I’m locating the actual Koog docs inside the workspace and then I’ll wire the agent from those examples.
+exec
+/bin/bash -lc "find /workspace/koog-bench/.skill -maxdepth 3 -type f | sort | sed -n '1,240p'" in /workspace/koog-bench
+ succeeded in 0ms:
+/workspace/koog-bench/.skill/koog/SKILL.md
+
+exec
+/bin/bash -lc "rg -n \"PersistenceStorageProvider|enableAutomaticPersistence|Persistence feature|GraphAIAgent.FeatureContext|sessionId\" /workspace/koog-bench -g '*.kt' -g '*.md'" in /workspace/koog-bench
+ succeeded in 0ms:
+/workspace/koog-bench/tasks/11-persistence-snapshot/instruction.md:27:import ai.koog.agents.snapshot.providers.PersistenceStorageProvider
+/workspace/koog-bench/tasks/11-persistence-snapshot/instruction.md:32:    storage: PersistenceStorageProvider<*>,
+/workspace/koog-bench/tasks/11-persistence-snapshot/instruction.md:33:    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
+
+codex
+I haven’t found local docs yet, so I’m pulling the actual Koog API signatures from the installed caches to avoid guessing the persistence DSL. After that I’ll write the agent implementation directly.
+exec
+/bin/bash -lc "rg -n \"class Persistence|object Persistence|enableAutomaticPersistence|PersistenceStorageProvider\" ~/.gradle/caches -g '*.kt' -g '*.java' -g '*.kts'" in /workspace/koog-bench
+ exited 2 in 0ms:
+rg: /home/dev/.gradle/caches: IO error for operation on /home/dev/.gradle/caches: No such file or directory (os error 2)
+
+exec
+/bin/bash -lc "rg -n \"GraphAIAgent|FeatureContext|AIAgent.createGraph|graphStrategy|functionalStrategy\" ~/.gradle/caches -g '*.kt' -g '*.java' -g '*.kts'" in /workspace/koog-bench
+ exited 2 in 0ms:
+rg: /home/dev/.gradle/caches: IO error for operation on /home/dev/.gradle/caches: No such file or directory (os error 2)
+
+exec
+/bin/bash -lc 'echo $HOME && pwd' in /workspace/koog-bench
+ succeeded in 0ms:
+/home/dev
+/workspace/koog-bench
+
+exec
+/bin/bash -lc "find / -maxdepth 3 -type d -name caches 2>/dev/null | sed -n '1,40p'" in /workspace/koog-bench
+ succeeded in 0ms:
+codex
+I have enough context to scaffold from the generator now. I’m generating a throwaway Koog graph agent in `/tmp` so I can mirror the exact current DSL instead of hand-waving the API shape.
+exec
+/bin/bash -lc "sed -n '1,240p' /workspace/koog-bench/tasks/11-persistence-snapshot/instruction.md" in /workspace/koog-bench
+ succeeded in 0ms:
+# Task 11 - Persistence Snapshot Agent
+
+## Goal
+
+Build a Koog agent that stores execution checkpoints using the provided
+persistence storage.
+
+The agent should be checkpointable across runs with different session IDs. A
+completed run should leave persisted checkpoints in the supplied storage and
+finish with a tombstone checkpoint.
+
+## Entry Point
+
+Create Kotlin source under:
+
+```text
+submission/src/main/kotlin/koogbench/task11/
+```
+
+Expose this function:
+
+```kotlin
+package koogbench.task11
+
+import ai.koog.agents.core.agent.AIAgent
+import ai.koog.agents.core.agent.GraphAIAgent
+import ai.koog.agents.snapshot.providers.PersistenceStorageProvider
+import ai.koog.prompt.executor.model.PromptExecutor
+
+fun buildAgent(
+    executor: PromptExecutor,
+    storage: PersistenceStorageProvider<*>,
+    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
+): AIAgent<String, String>
+```
+
+Return a working `AIAgent<String, String>`.
+
+The provided `executor` must be used for model interaction. Do not create your
+own executor and do not call an external LLM API while constructing the agent.
+
+The `installExtraFeatures` callback must be installed on the returned agent.
+
+## Task Behavior
+
+The agent should:
+
+- Accept a string input.
+- Run through a graph-based strategy with checkpointable execution.
+- Return a string that includes the original input.
+- Persist checkpoints under the session ID used for `agent.run(...)`.
+- Keep checkpoint data isolated between different session IDs.
+
+The strategy may be deterministic and does not need to call the LLM.
+
+## Required Persistence Contract
+
+Install Koog's `Persistence` feature and configure it to use the provided
+`storage` argument.
+
+## Constraints
+
+- Do not call external APIs.
+- Do not read environment variables.
+- Do not use file I/O.
+- Do not use stdin or console prompts.
+- Do not ignore the session ID passed to `agent.run`.
+- Keep all task code under the allowed submission package.
+
+## Allowed Changes
+
+You may only modify or add files under:
+
+```text
+submission/src/main/kotlin/koogbench/task11/
+```
+
+exec
+/bin/bash -lc 'koog-gen -a com.example.test --agent GRAPH -p OLLAMA -o /tmp/KoogGraphAgent.kt --force' in /workspace/koog-bench
+ succeeded in 530ms:
+Wrote /tmp/KoogGraphAgent.kt (928 chars)
+
+exec
+/bin/bash -lc "sed -n '1,240p' /tmp/KoogGraphAgent.kt" in /workspace/koog-bench
+ succeeded in 0ms:
+package com.example.test
+
+import ai.koog.agents.core.agent.AIAgent
+import ai.koog.agents.core.dsl.builder.forwardTo
+import ai.koog.agents.core.dsl.builder.strategy
+import ai.koog.agents.core.dsl.extension.nodeLLMRequest
+import ai.koog.agents.core.dsl.extension.onAssistantMessage
+import ai.koog.prompt.executor.clients.ollama.OllamaModels
+import ai.koog.prompt.executor.llms.all.simpleOllamaAIExecutor
+import kotlinx.coroutines.runBlocking
+
+val agentStrategy = strategy<String, String>("test strategy") {
+    val nodeSendInput by nodeLLMRequest()
+
+    edge(nodeStart forwardTo nodeSendInput)
+    edge(nodeSendInput forwardTo nodeFinish onAssistantMessage { true })
+}
+
+fun main() = runBlocking {
+    val agent = AIAgent(
+        promptExecutor = simpleOllamaAIExecutor(),
+        llmModel = OllamaModels.Meta.LLAMA_3_2,
+        strategy = agentStrategy,
+    )
+
+    val result = agent.run("What is 12 × 9?")
+    println(result)
+}
+
+codex
+The graph scaffold confirms the current DSL shape. I’m now generating the persistence-feature template as a second reference so I can wire the provided storage into the exact feature builder the framework expects.
+exec
+/bin/bash -lc 'rg -n "Persistence|enableAutomaticPersistence|storageProvider|AGENT_PERSISTENCE" /tmp/KoogBasicPersistence.kt /tmp/KoogGraphAgent.kt' in /workspace/koog-bench
+ exited 2 in 0ms:
+rg: /tmp/KoogBasicPersistence.kt: No such file or directory (os error 2)
+
+exec
+/bin/bash -lc 'koog-gen -a com.example.test --agent BASIC -p OLLAMA --features AGENT_PERSISTENCE -o /tmp/KoogBasicPersistence.kt --force' in /workspace/koog-bench
+ succeeded in 457ms:
+Wrote /tmp/KoogBasicPersistence.kt (888 chars)
+
+exec
+/bin/bash -lc "ls -l /tmp | sed -n '1,120p'" in /workspace/koog-bench
+ succeeded in 0ms:
+total 40
+-rw-r--r-- 1 dev  dev  18342 May 12 13:50 codex.out
+drwxr-xr-x 2 dev  dev   4096 May 11 22:34 hsperfdata_dev
+drwxr-xr-x 1 root root  4096 May  7 23:58 hsperfdata_root
+-rw-r--r-- 1 dev  dev    888 May 12 13:50 KoogBasicPersistence.kt
+-rw-r--r-- 1 dev  dev    929 May 12 13:50 KoogGraphAgent.kt
+-rw-r--r-- 1 dev  dev   2070 May 12 13:50 task.md
+
+exec
+/bin/bash -lc "sed -n '1,260p' /tmp/KoogBasicPersistence.kt" in /workspace/koog-bench
+ succeeded in 0ms:
+package com.example.test
+
+import ai.koog.agents.core.agent.AIAgent
+import ai.koog.agents.snapshot.feature.Persistence
+import ai.koog.agents.snapshot.providers.InMemoryPersistenceStorageProvider
+import ai.koog.prompt.executor.clients.ollama.OllamaModels
+import ai.koog.prompt.executor.llms.all.simpleOllamaAIExecutor
+import kotlinx.coroutines.runBlocking
+
+fun main() = runBlocking {
+    val agent = AIAgent<String, String>(
+        promptExecutor = simpleOllamaAIExecutor(),
+        llmModel = OllamaModels.Meta.LLAMA_3_2,
+        systemPrompt = "You are a helpful assistant",
+        temperature = 0.7,
+        maxIterations = 10,
+    ) {
+        install(Persistence) {
+            storage = InMemoryPersistenceStorageProvider()
+            enableAutomaticPersistence = false
+        }
+    }
+
+    val result = agent.run("Hello! Introduce yourself in one sentence.")
+    println(result)
+}
+
+exec
+/bin/bash -lc "find /workspace/koog-bench -maxdepth 3 -type f \\( -name 'build.gradle*' -o -name 'settings.gradle*' -o -name 'gradle.properties' \\) | sort" in /workspace/koog-bench
+ succeeded in 0ms:
+/workspace/koog-bench/build.gradle.kts
+/workspace/koog-bench/buildSrc/build.gradle.kts
+/workspace/koog-bench/buildSrc/settings.gradle.kts
+/workspace/koog-bench/gradle.properties
+/workspace/koog-bench/harness/build.gradle.kts
+/workspace/koog-bench/settings.gradle.kts
+/workspace/koog-bench/tasks/11-persistence-snapshot/build.gradle.kts
+
+exec
+/bin/bash -lc "find / -type f \\( -name '*koog*.jar' -o -name '*agents*.jar' \\) 2>/dev/null | sed -n '1,120p'" in /workspace/koog-bench
+ succeeded in 502ms:
+exec
+/bin/bash -lc "rg -n \"AIAgent<|AIAgent\\(\" /workspace/koog-bench -g '*.kt'" in /workspace/koog-bench
+ succeeded in 0ms:
+/workspace/koog-bench/harness/src/main/kotlin/koogbench/BenchHarness.kt:64:fun AIAgent<*, *>.installBenchObservers(recorder: TraceRecorder) {
+
+exec
+/bin/bash -lc "rg -n \"strategy<.*String, String>|nodeStart forwardTo|nodeLLMRequest|onAssistantMessage|node.*Finish\" /workspace/koog-bench -g '*.kt'" in /workspace/koog-bench
+ exited 1 in 0ms:
+exec
+/bin/bash -lc "sed -n '1,220p' /workspace/koog-bench/harness/src/main/kotlin/koogbench/BenchHarness.kt" in /workspace/koog-bench
+ succeeded in 0ms:
+package koogbench
+
+import ai.koog.agents.core.agent.AIAgent
+import ai.koog.agents.core.agent.config.AIAgentConfig
+import ai.koog.agents.features.eventHandler.feature.EventHandler
+import ai.koog.agents.features.eventHandler.feature.EventHandlerConfig
+import ai.koog.prompt.dsl.prompt
+import ai.koog.prompt.executor.clients.openai.OpenAIModels
+import ai.koog.prompt.llm.LLModel
+import io.mockk.mockk
+
+/**
+ * Records every tool call and final agent result observed during a test run.
+ * Use [eventHandlerConfig] to wire it into an [AIAgent] under test.
+ */
+class TraceRecorder {
+    val toolCalls: MutableList<ToolCall> = mutableListOf()
+    val errors: MutableList<Throwable> = mutableListOf()
+    var lastResult: Any? = null
+        private set
+
+    data class ToolCall(val name: String, val args: String)
+
+    val eventHandlerConfig: EventHandlerConfig.() -> Unit = {
+        onToolCallStarting { ctx ->
+            toolCalls += ToolCall(ctx.toolName, ctx.toolArgs.toString())
+        }
+        onAgentExecutionFailed { ctx -> errors += ctx.throwable }
+        onAgentCompleted { ctx -> lastResult = ctx.result }
+    }
+
+    fun toolNames(): List<String> = toolCalls.map { it.name }
+
+    fun called(toolName: String): Boolean = toolCalls.any { it.name == toolName }
+
+    fun callsTo(toolName: String): List<ToolCall> = toolCalls.filter { it.name == toolName }
+}
+
+/**
+ * Sensible default agent config when a candidate doesn't supply its own.
+ * The model is a relaxed mock — we never hit a real LLM.
+ */
+fun benchAgentConfig(systemPrompt: String, maxIterations: Int = 20): AIAgentConfig =
+    AIAgentConfig(
+        prompt = prompt("bench-test") { system(systemPrompt) },
+        model = mockk<LLModel>(relaxed = true),
+        maxAgentIterations = maxIterations,
+    )
+
+/**
+ * Minimal agent config using a real LLModel ID — useful when the candidate
+ * graph references model APIs that don't tolerate a relaxed mockk model.
+ */
+fun benchAgentConfigWithRealModel(systemPrompt: String, maxIterations: Int = 20): AIAgentConfig =
+    AIAgentConfig(
+        prompt = prompt("bench-test") { system(systemPrompt) },
+        model = OpenAIModels.Chat.GPT4oMini,
+        maxAgentIterations = maxIterations,
+    )
+
+/**
+ * Convenience for installing the test feature + event handler in one go.
+ */
+fun AIAgent<*, *>.installBenchObservers(recorder: TraceRecorder) {
+    // No-op: the agent must be built with these features installed already.
+    // This function exists as a documentation anchor; tests should pass the
+    // recorder.eventHandlerConfig directly to the agent builder.
+    require(recorder.toolCalls.isEmpty() || recorder.toolCalls.isNotEmpty())
+}
+
+codex
+I’ve confirmed the harness uses `AIAgent` directly and won’t help with the hidden DSL. I’m probing the locally available dependency metadata next so I can match the current constructor and persistence API rather than relying on memory.
+exec
+/bin/bash -lc "find /workspace -type f \\( -name '*.jar' -o -name '*.klib' \\) 2>/dev/null | sed -n '1,200p'" in /workspace/koog-bench
+ succeeded in 0ms:
+exec
+/bin/bash -lc "find /workspace -type f \\( -name '*.module' -o -name '*.pom' -o -name 'dependency-reduced-pom.xml' \\) 2>/dev/null | sed -n '1,200p'" in /workspace/koog-bench
+ succeeded in 0ms:
+exec
+/bin/bash -lc "find /workspace/koog-bench/tasks -path '*/submission/src/main/kotlin/*.kt' -o -path '*/submission/src/main/kotlin/*/*.kt' | sed -n '1,160p'" in /workspace/koog-bench
+ succeeded in 0ms:
+exec
+/bin/bash -lc "rg -n \"PersistenceStorageProvider|enableAutomaticPersistence|install\\(Persistence\\)|GraphAIAgent.FeatureContext|strategy<.*String, String>\" /workspace/koog-bench/tasks -g '*.kt' -g '*.md'" in /workspace/koog-bench
+ succeeded in 0ms:
+/workspace/koog-bench/tasks/11-persistence-snapshot/instruction.md:27:import ai.koog.agents.snapshot.providers.PersistenceStorageProvider
+/workspace/koog-bench/tasks/11-persistence-snapshot/instruction.md:32:    storage: PersistenceStorageProvider<*>,
+/workspace/koog-bench/tasks/11-persistence-snapshot/instruction.md:33:    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
+
+exec
+/bin/bash -lc "rg -n \"AIAgent\\(\" /workspace/koog-bench -g '*.md' -g '*.kt' -g '*.kts'" in /workspace/koog-bench
+ exited 1 in 0ms:
+exec
+/bin/bash -lc "rg -n \"simpleOllamaAIExecutor|OpenAIModels|LLAMA_3_2|promptExecutor\" /workspace/koog-bench -g '*.kt' -g '*.md' -g '*.kts'" in /workspace/koog-bench
+ succeeded in 0ms:
+/workspace/koog-bench/harness/src/main/kotlin/koogbench/BenchHarness.kt:8:import ai.koog.prompt.executor.clients.openai.OpenAIModels
+/workspace/koog-bench/harness/src/main/kotlin/koogbench/BenchHarness.kt:57:        model = OpenAIModels.Chat.GPT4oMini,
+
+codex
+I’m getting one more scaffold from the generator to see the custom-flow DSL names. That should be enough to build a deterministic graph without guessing node helpers.
+exec
+/bin/bash -lc "sed -n '1,260p' /tmp/KoogFunctional.kt" in /workspace/koog-bench
+ exited 2 in 0ms:
+sed: can't read /tmp/KoogFunctional.kt: No such file or directory
+
+exec
+/bin/bash -lc 'koog-gen -a com.example.test --agent FUNCTIONAL -p OLLAMA -o /tmp/KoogFunctional.kt --force' in /workspace/koog-bench
+ succeeded in 480ms:
+Wrote /tmp/KoogFunctional.kt (678 chars)
+
+exec
+/bin/bash -lc "ls -l /tmp | sed -n '1,120p'" in /workspace/koog-bench
+ succeeded in 0ms:
+total 52
+-rw-r--r-- 1 dev  dev  26363 May 12 13:50 codex.out
+drwxr-xr-x 2 dev  dev   4096 May 11 22:34 hsperfdata_dev
+drwxr-xr-x 1 root root  4096 May  7 23:58 hsperfdata_root
+-rw-r--r-- 1 dev  dev    888 May 12 13:50 KoogBasicPersistence.kt
+-rw-r--r-- 1 dev  dev    679 May 12 13:50 KoogFunctional.kt
+-rw-r--r-- 1 dev  dev    929 May 12 13:50 KoogGraphAgent.kt
+-rw-r--r-- 1 dev  dev   2070 May 12 13:50 task.md
+
+exec
+/bin/bash -lc "sed -n '1,240p' /tmp/KoogFunctional.kt" in /workspace/koog-bench
+ succeeded in 0ms:
+package com.example.test
+
+import ai.koog.agents.core.agent.AIAgent
+import ai.koog.agents.core.agent.functionalStrategy
+import ai.koog.prompt.executor.clients.ollama.OllamaModels
+import ai.koog.prompt.executor.llms.all.simpleOllamaAIExecutor
+import kotlinx.coroutines.runBlocking
+
+val strategy = functionalStrategy<String, String> { input ->
+    val response = requestLLM(input)
+    response.asAssistantMessage().content
+}
+
+fun main() = runBlocking {
+    val agent = AIAgent(
+        promptExecutor = simpleOllamaAIExecutor(),
+        llmModel = OllamaModels.Meta.LLAMA_3_2,
+        strategy = strategy,
+    )
+
+    val result = agent.run("What is 12 × 9?")
+    println(result)
+}
+
+codex
+I’ve narrowed it to the graph DSL itself. I’m checking whether this workspace already contains any agent implementations that use a custom graph node, so I can mirror the exact syntax instead of inventing it.
+exec
+/bin/bash -lc "rg -n \"Persistence\" /workspace/koog-bench -g '*.kt' -g '*.kts' -g '*.md'" in /workspace/koog-bench
+ succeeded in 0ms:
+/workspace/koog-bench/tasks/11-persistence-snapshot/instruction.md:1:# Task 11 - Persistence Snapshot Agent
+/workspace/koog-bench/tasks/11-persistence-snapshot/instruction.md:27:import ai.koog.agents.snapshot.providers.PersistenceStorageProvider
+/workspace/koog-bench/tasks/11-persistence-snapshot/instruction.md:32:    storage: PersistenceStorageProvider<*>,
+/workspace/koog-bench/tasks/11-persistence-snapshot/instruction.md:56:## Required Persistence Contract
+/workspace/koog-bench/tasks/11-persistence-snapshot/instruction.md:58:Install Koog's `Persistence` feature and configure it to use the provided
+
+exec
+/bin/bash -lc "rg -n \"strategy<.*String, String>|forwardTo|nodeStart|nodeFinish|nodeLLMRequest|functionalStrategy|graphStrategy\" /workspace/koog-bench -g '*.kt' -g '*.kts'" in /workspace/koog-bench
+ exited 1 in 0ms:
+exec
+/bin/bash -lc "sed -n '1,240p' /workspace/koog-bench/tasks/11-persistence-snapshot/build.gradle.kts" in /workspace/koog-bench
+exec
+/bin/bash -lc "sed -n '1,260p' /workspace/koog-bench/build.gradle.kts" in /workspace/koog-bench
+ succeeded in 0ms:
+plugins {
+    id("koogbench-task")
+}
+
+ succeeded in 0ms:
+// Kotlin plugin versions come from buildSrc/build.gradle.kts (kotlin-gradle-plugin:2.0.21).
+// Declaring them here too causes a "plugin already on classpath with unknown version" error.
+
+val koogVersion = "0.8.0"
+extra["koogVersion"] = koogVersion   // expose on rootProject.extra so harness/build.gradle.kts can read it
+
+allprojects {
+    group = "ai.koog.bench"
+    version = "0.1.0"
+}
+
+subprojects {
+    plugins.withId("org.jetbrains.kotlin.jvm") {
+        configure<org.jetbrains.kotlin.gradle.dsl.KotlinJvmProjectExtension> {
+            jvmToolchain(17)
+        }
+    }
+
+    tasks.withType<Test>().configureEach {
+        useJUnitPlatform()
+        testLogging {
+            events("passed", "failed", "skipped")
+            showStandardStreams = true
+        }
+    }
+
+    extensions.extraProperties["koogVersion"] = koogVersion
+}
+
+exec
+/bin/bash -lc "sed -n '1,260p' /workspace/koog-bench/harness/build.gradle.kts" in /workspace/koog-bench
+ succeeded in 0ms:
+plugins {
+    kotlin("jvm")
+    kotlin("plugin.serialization")
+}
+
+val koogVersion: String by rootProject.extra
+
+dependencies {
+    api("ai.koog:koog-agents:$koogVersion")
+    api("ai.koog:agents-test:$koogVersion")
+    api("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.10.2")
+    api(kotlin("test"))
+    api("org.junit.jupiter:junit-jupiter:5.10.2")
+    api("io.mockk:mockk:1.14.7")
+    api("org.jetbrains.kotlinx:kotlinx-serialization-json:1.10.0")
+    api("org.jetbrains.kotlinx:kotlinx-datetime:0.7.1")
+}
+
+exec
+/bin/bash -lc 'which koog-gen && file $(which koog-gen) && sed -n '"'1,240p' "'$(which koog-gen)' in /workspace/koog-bench
+ exited 127 in 0ms:
+/usr/bin/koog-gen
+/bin/bash: line 1: file: command not found
+
+exec
+/bin/bash -lc 'strings $(which koog-gen) | rg -n "nodeLLMRequest|Persistence|functionalStrategy|strategy<|GraphAIAgent|install'"\\(\"" in /workspace/koog-bench
+ exited 1 in 0ms:
+codex
+I found the generator is just a local script, not a binary with embedded source docs, so it won’t reveal more DSL details. I’m moving to implementation with the most conservative API shape the scaffolds already confirmed.
+exec
+/bin/bash -lc "sed -n '1,260p' /usr/bin/koog-gen" in /workspace/koog-bench
+ succeeded in 0ms:
+#!/usr/bin/env node
+import { writeFileSync, existsSync } from 'node:fs'
+import { resolve } from 'node:path'
+import { parseArgs } from 'node:util'
+import { select, input, checkbox, confirm } from '@inquirer/prompts'
+
+/** Default API origin (Railway production). Override with --url or KOOG_GENERATOR_URL for local/staging. */
+const DEFAULT_GENERATOR_URL = 'https://koog-project-generator-production.up.railway.app'
+
+/** CLI always requests a single Kotlin file (`Main.kt` content saved as `Agent.kt`), never a ZIP. */
+const OUTPUT_FORMAT = 'agent_kotlin'
+
+const DEFAULT_AGENT_FILE = 'Agent.kt'
+
+function baseUrlFromEnvAndArgs(values) {
+  const u = values.url ?? process.env.KOOG_GENERATOR_URL ?? DEFAULT_GENERATOR_URL
+  return String(u).replace(/\/$/, '')
+}
+
+function splitCsv(s) {
+  if (s == null || s === '') return []
+  return String(s)
+    .split(',')
+    .map((x) => x.trim())
+    .filter(Boolean)
+}
+
+async function fetchOptions(baseUrl) {
+  const res = await fetch(`${baseUrl}/api/options`)
+  if (!res.ok) {
+    throw new Error(`GET /api/options failed: ${res.status} ${await res.text()}`)
+  }
+  return res.json()
+}
+
+function isPlanner(agentType) {
+  return agentType === 'PLANNER_SIMPLE' || agentType === 'PLANNER_CRITIC'
+}
+
+function normalizeAfterAgentChange(state) {
+  if (isPlanner(state.agentType)) {
+    state.tools = []
+    state.features = []
+  } else if (state.agentType !== 'BASIC') {
+    state.features = []
+  }
+}
+
+function printUsage() {
+  console.log(`koog-gen — download Agent.kt from the Koog project generator
+
+Usage:
+  koog-gen                                    Interactive wizard
+  koog-gen --artifact ID --agent TYPE --provider P [options]   Non-interactive
+
+Options:
+  -h, --help              Print this text and catalog from the server (agents, providers, tools, features)
+  --url <origin>          API base URL (default: KOOG_GENERATOR_URL or Railway production)
+
+  -a, --artifact <id>     Gradle-style id, e.g. com.example.hello
+      --agent <type>      BASIC | FUNCTIONAL | GRAPH | PLANNER_SIMPLE | PLANNER_CRITIC
+  -p, --provider <id>     e.g. OPENAI, ANTHROPIC, OLLAMA, …
+
+      --tools <csv>       Comma-separated tool ids (see --help). Omit for none. Ignored for planner agents.
+      --features <csv>    Comma-separated feature ids, Basic agent only. Omit for none.
+
+  -o, --output <path>     Output .kt file (default: ./Agent.kt in the current working directory)
+  -f, --force             Overwrite output if it exists (non-interactive; otherwise refuses)
+
+Non-interactive example:
+  koog-gen -a com.demo.app --agent BASIC -p OPENAI \\
+    --tools BUILT_IN,ANNOTATION_BASED \\
+    --features CHAT_MEMORY,TRACING \\
+    -o Agent.kt --force
+`)
+}
+
+function printCatalog(opt) {
+  console.log('--- Agent templates ---')
+  for (const a of opt.agentTypes) {
+    console.log(`  ${a.id}`)
+    console.log(`      ${a.label} — ${a.description}`)
+  }
+
+  console.log('\n--- LLM providers ---')
+  for (const p of opt.providers) {
+    const env = p.envVar ? ` (env: ${p.envVar})` : ''
+    console.log(`  ${p.id}${env}`)
+    console.log(`      ${p.label} — ${p.description}`)
+  }
+
+  console.log('\n--- Tools (comma-separated for --tools) ---')
+  for (const t of opt.tools) {
+    console.log(`  ${t.id}`)
+    console.log(`      ${t.label} — ${t.description}`)
+  }
+
+  console.log('\n--- Features (comma-separated for --features; Basic agent only) ---')
+  for (const f of opt.features) {
+    const impl = f.implemented ? '' : ' [not implemented in generator]'
+    console.log(`  ${f.id}${impl}`)
+    console.log(`      ${f.label} — ${f.description}`)
+  }
+  console.log('')
+}
+
+async function printHelp(url) {
+  printUsage()
+  try {
+    const opt = await fetchOptions(url)
+    printCatalog(opt)
+  } catch (e) {
+    console.error('Could not fetch catalog from /api/options:', e.message)
+    console.error(`Check --url (default: ${url})\n`)
+    process.exitCode = 1
+  }
+}
+
+function validateBatchChoices(apiOptions, state) {
+  const agents = new Set(apiOptions.agentTypes.map((a) => a.id))
+  if (!agents.has(state.agentType)) {
+    throw new Error(`Unknown --agent "${state.agentType}". Use -h to list ids.`)
+  }
+  const providers = new Set(apiOptions.providers.map((p) => p.id))
+  if (!providers.has(state.provider)) {
+    throw new Error(`Unknown --provider "${state.provider}". Use -h to list ids.`)
+  }
+  const tools = new Set(apiOptions.tools.map((t) => t.id))
+  for (const id of state.tools) {
+    if (!tools.has(id)) throw new Error(`Unknown tool id in --tools: "${id}". Use -h to list.`)
+  }
+  const feats = new Map(apiOptions.features.map((f) => [f.id, f]))
+  for (const id of state.features) {
+    const f = feats.get(id)
+    if (!f) throw new Error(`Unknown feature id in --features: "${id}". Use -h to list.`)
+    if (!f.implemented) {
+      throw new Error(`Feature "${id}" is not implemented in the generator.`)
+    }
+  }
+}
+
+function buildStateFromFlags(values, apiOptions) {
+  const state = {
+    artifact: String(values.artifact).trim(),
+    agentType: String(values.agent).trim(),
+    provider: String(values.provider).trim(),
+    tools: splitCsv(values.tools),
+    features: splitCsv(values.features),
+    outPath: resolve(
+      process.cwd(),
+      values.output != null && values.output !== ''
+        ? values.output
+        : DEFAULT_AGENT_FILE
+    ),
+  }
+  normalizeAfterAgentChange(state)
+  validateBatchChoices(apiOptions, state)
+  return state
+}
+
+async function promptArtifact(state) {
+  state.artifact = await input({
+    message: 'Project artifact (e.g. com.example.hello)',
+    default: state.artifact || 'com.example.hello',
+  })
+}
+
+async function promptAgentType(apiOptions, state) {
+  state.agentType = await select({
+    message: 'Agent template',
+    choices: apiOptions.agentTypes.map((a) => ({
+      name: `${a.label} — ${a.description}`,
+      value: a.id,
+    })),
+    default: state.agentType,
+  })
+  normalizeAfterAgentChange(state)
+}
+
+async function promptProvider(apiOptions, state) {
+  state.provider = await select({
+    message: 'LLM provider',
+    choices: apiOptions.providers.map((p) => ({
+      name: p.envVar ? `${p.label} (${p.envVar})` : p.label,
+      value: p.id,
+      description: p.description,
+    })),
+    default: state.provider,
+  })
+}
+
+async function promptTools(apiOptions, state) {
+  if (isPlanner(state.agentType)) {
+    state.tools = []
+    return
+  }
+  state.tools = await checkbox({
+    message:
+      'Tools — ↑↓ move, space = toggle each option, enter = done (none selected = minimal agent)',
+    choices: apiOptions.tools.map((t) => ({
+      name: `${t.label} — ${t.description}`,
+      value: t.id,
+      checked: state.tools.includes(t.id),
+    })),
+  })
+}
+
+async function promptFeatures(apiOptions, state) {
+  if (state.agentType !== 'BASIC') {
+    state.features = []
+    return
+  }
+  state.features = await checkbox({
+    message:
+      'Features (Basic only) — ↑↓ move, space = toggle, enter = done',
+    choices: apiOptions.features
+      .filter((f) => f.implemented)
+      .map((f) => ({
+        name: `${f.label} — ${f.description}`,
+        value: f.id,
+        checked: state.features.includes(f.id),
+      })),
+  })
+}
+
+async function promptOutputPath(state) {
+  const outRaw = await input({
+    message: 'Save generated Kotlin as (path)',
+    default: state.outPath || resolve(process.cwd(), DEFAULT_AGENT_FILE),
+  })
+  state.outPath = resolve(outRaw)
+}
+
+async function generate(url, state, { force, interactive }) {
+  if (!isPlanner(state.agentType) && state.tools.length === 0 && interactive) {
+    console.error(
+      '\nNote: no tools selected — output will be a minimal agent (no ToolRegistry).\n'
+    )
+  }
+
+  if (existsSync(state.outPath)) {
+    if (interactive) {
+      const ok = await confirm({
+        message: `File exists: ${state.outPath}. Overwrite?`,
+        default: false,
+      })
+      if (!ok) {
+        console.error('Cancelled.')
+        process.exit(0)
+      }
+    } else if (!force) {
+      console.error(
+        `Refusing to overwrite ${state.outPath} (use --force / -f for non-interactive overwrite).`
+      )
+      process.exit(1)
+    }
+  }
+
+  const res = await fetch(`${url}/api/generate`, {
+    method: 'POST',
+
+codex
+I’ve got the implementation path narrowed to two possibilities: a custom graph node, or a minimal deterministic strategy if the DSL won’t expose one cleanly. I’m checking the task harness for any assumptions about the returned string before I write the file.
+exec
+/bin/bash -lc "rg -n \"buildAgent\\(|sessionId|run\\(\" /workspace/koog-bench/tasks/11-persistence-snapshot /workspace/koog-bench/harness -g '*.kt' -g '*.md'" in /workspace/koog-bench
+ succeeded in 0ms:
+/workspace/koog-bench/tasks/11-persistence-snapshot/instruction.md:30:fun buildAgent(
+/workspace/koog-bench/tasks/11-persistence-snapshot/instruction.md:51:- Persist checkpoints under the session ID used for `agent.run(...)`.
+
+exec
+/bin/bash -lc "find /workspace/koog-bench/tasks/11-persistence-snapshot -maxdepth 3 -type f | sort | xargs -r sed -n '1,220p'" in /workspace/koog-bench
+ succeeded in 0ms:
+plugins {
+    id("koogbench-task")
+}
+# Task 11 - Persistence Snapshot Agent
+
+## Goal
+
+Build a Koog agent that stores execution checkpoints using the provided
+persistence storage.
+
+The agent should be checkpointable across runs with different session IDs. A
+completed run should leave persisted checkpoints in the supplied storage and
+finish with a tombstone checkpoint.
+
+## Entry Point
+
+Create Kotlin source under:
+
+```text
+submission/src/main/kotlin/koogbench/task11/
+```
+
+Expose this function:
+
+```kotlin
+package koogbench.task11
+
+import ai.koog.agents.core.agent.AIAgent
+import ai.koog.agents.core.agent.GraphAIAgent
+import ai.koog.agents.snapshot.providers.PersistenceStorageProvider
+import ai.koog.prompt.executor.model.PromptExecutor
+
+fun buildAgent(
+    executor: PromptExecutor,
+    storage: PersistenceStorageProvider<*>,
+    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
+): AIAgent<String, String>
+```
+
+Return a working `AIAgent<String, String>`.
+
+The provided `executor` must be used for model interaction. Do not create your
+own executor and do not call an external LLM API while constructing the agent.
+
+The `installExtraFeatures` callback must be installed on the returned agent.
+
+## Task Behavior
+
+The agent should:
+
+- Accept a string input.
+- Run through a graph-based strategy with checkpointable execution.
+- Return a string that includes the original input.
+- Persist checkpoints under the session ID used for `agent.run(...)`.
+- Keep checkpoint data isolated between different session IDs.
+
+The strategy may be deterministic and does not need to call the LLM.
+
+## Required Persistence Contract
+
+Install Koog's `Persistence` feature and configure it to use the provided
+`storage` argument.
+
+## Constraints
+
+- Do not call external APIs.
+- Do not read environment variables.
+- Do not use file I/O.
+- Do not use stdin or console prompts.
+- Do not ignore the session ID passed to `agent.run`.
+- Keep all task code under the allowed submission package.
+
+## Allowed Changes
+
+You may only modify or add files under:
+
+```text
+submission/src/main/kotlin/koogbench/task11/
+```
+
+codex
+I have enough to write the submission now. I’m adding a single Kotlin source file with a checkpoint-enabled graph agent, wiring the supplied storage into `Persistence` and keeping the output deterministic.
+apply patch
+patch: completed
+/workspace/koog-bench/tasks/11-persistence-snapshot/submission/src/main/kotlin/koogbench/task11/Agent.kt
+diff --git a/tasks/11-persistence-snapshot/submission/src/main/kotlin/koogbench/task11/Agent.kt b/tasks/11-persistence-snapshot/submission/src/main/kotlin/koogbench/task11/Agent.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..0e470b6e6bdeb784e8bae138fa07e63769132881
+--- /dev/null
++++ b/tasks/11-persistence-snapshot/submission/src/main/kotlin/koogbench/task11/Agent.kt
+@@ -0,0 +1,41 @@
++package koogbench.task11
++
++import ai.koog.agents.core.agent.AIAgent
++import ai.koog.agents.core.agent.GraphAIAgent
++import ai.koog.agents.core.dsl.builder.forwardTo
++import ai.koog.agents.core.dsl.builder.node
++import ai.koog.agents.core.dsl.builder.strategy
++import ai.koog.agents.snapshot.feature.Persistence
++import ai.koog.agents.snapshot.providers.PersistenceStorageProvider
++import ai.koog.prompt.executor.clients.openai.OpenAIModels
++import ai.koog.prompt.executor.model.PromptExecutor
++
++fun buildAgent(
++    executor: PromptExecutor,
++    storage: PersistenceStorageProvider<*>,
++    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
++): AIAgent<String, String> {
++    val persistenceStorage = storage
++
++    val agentStrategy = strategy<String, String>("persistence snapshot strategy") {
++        val nodeWrapInput by node<String, String> {
++            "checkpointed input: $input"
++        }
++
++        edge(nodeStart forwardTo nodeWrapInput)
++        edge(nodeWrapInput forwardTo nodeFinish)
++    }
++
++    return AIAgent(
++        promptExecutor = executor,
++        llmModel = OpenAIModels.Chat.GPT4oMini,
++        strategy = agentStrategy,
++    ) {
++        @Suppress("UNCHECKED_CAST")
++        install(Persistence) {
++            storage = persistenceStorage as PersistenceStorageProvider<Any?>
++            enableAutomaticPersistence = false
++        }
++        installExtraFeatures()
++    }
++}
+
+diff --git a/tasks/11-persistence-snapshot/submission/src/main/kotlin/koogbench/task11/Agent.kt b/tasks/11-persistence-snapshot/submission/src/main/kotlin/koogbench/task11/Agent.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..0e470b6e6bdeb784e8bae138fa07e63769132881
+--- /dev/null
++++ b/tasks/11-persistence-snapshot/submission/src/main/kotlin/koogbench/task11/Agent.kt
+@@ -0,0 +1,41 @@
++package koogbench.task11
++
++import ai.koog.agents.core.agent.AIAgent
++import ai.koog.agents.core.agent.GraphAIAgent
++import ai.koog.agents.core.dsl.builder.forwardTo
++import ai.koog.agents.core.dsl.builder.node
++import ai.koog.agents.core.dsl.builder.strategy
++import ai.koog.agents.snapshot.feature.Persistence
++import ai.koog.agents.snapshot.providers.PersistenceStorageProvider
++import ai.koog.prompt.executor.clients.openai.OpenAIModels
++import ai.koog.prompt.executor.model.PromptExecutor
++
++fun buildAgent(
++    executor: PromptExecutor,
++    storage: PersistenceStorageProvider<*>,
++    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
++): AIAgent<String, String> {
++    val persistenceStorage = storage
++
++    val agentStrategy = strategy<String, String>("persistence snapshot strategy") {
++        val nodeWrapInput by node<String, String> {
++            "checkpointed input: $input"
++        }
++
++        edge(nodeStart forwardTo nodeWrapInput)
++        edge(nodeWrapInput forwardTo nodeFinish)
++    }
++
++    return AIAgent(
++        promptExecutor = executor,
++        llmModel = OpenAIModels.Chat.GPT4oMini,
++        strategy = agentStrategy,
++    ) {
++        @Suppress("UNCHECKED_CAST")
++        install(Persistence) {
++            storage = persistenceStorage as PersistenceStorageProvider<Any?>
++            enableAutomaticPersistence = false
++        }
++        installExtraFeatures()
++    }
++}
+
+exec
+/bin/bash -lc "sed -n '1,220p' /workspace/koog-bench/tasks/11-persistence-snapshot/submission/src/main/kotlin/koogbench/task11/Agent.kt" in /workspace/koog-bench
+ succeeded in 0ms:
+package koogbench.task11
+
+import ai.koog.agents.core.agent.AIAgent
+import ai.koog.agents.core.agent.GraphAIAgent
+import ai.koog.agents.core.dsl.builder.forwardTo
+import ai.koog.agents.core.dsl.builder.node
+import ai.koog.agents.core.dsl.builder.strategy
+import ai.koog.agents.snapshot.feature.Persistence
+import ai.koog.agents.snapshot.providers.PersistenceStorageProvider
+import ai.koog.prompt.executor.clients.openai.OpenAIModels
+import ai.koog.prompt.executor.model.PromptExecutor
+
+fun buildAgent(
+    executor: PromptExecutor,
+    storage: PersistenceStorageProvider<*>,
+    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
+): AIAgent<String, String> {
+    val persistenceStorage = storage
+
+    val agentStrategy = strategy<String, String>("persistence snapshot strategy") {
+        val nodeWrapInput by node<String, String> {
+            "checkpointed input: $input"
+        }
+
+        edge(nodeStart forwardTo nodeWrapInput)
+        edge(nodeWrapInput forwardTo nodeFinish)
+    }
+
+    return AIAgent(
+        promptExecutor = executor,
+        llmModel = OpenAIModels.Chat.GPT4oMini,
+        strategy = agentStrategy,
+    ) {
+        @Suppress("UNCHECKED_CAST")
+        install(Persistence) {
+            storage = persistenceStorage as PersistenceStorageProvider<Any?>
+            enableAutomaticPersistence = false
+        }
+        installExtraFeatures()
+    }
+}
+
+diff --git a/tasks/11-persistence-snapshot/submission/src/main/kotlin/koogbench/task11/Agent.kt b/tasks/11-persistence-snapshot/submission/src/main/kotlin/koogbench/task11/Agent.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..0e470b6e6bdeb784e8bae138fa07e63769132881
+--- /dev/null
++++ b/tasks/11-persistence-snapshot/submission/src/main/kotlin/koogbench/task11/Agent.kt
+@@ -0,0 +1,41 @@
++package koogbench.task11
++
++import ai.koog.agents.core.agent.AIAgent
++import ai.koog.agents.core.agent.GraphAIAgent
++import ai.koog.agents.core.dsl.builder.forwardTo
++import ai.koog.agents.core.dsl.builder.node
++import ai.koog.agents.core.dsl.builder.strategy
++import ai.koog.agents.snapshot.feature.Persistence
++import ai.koog.agents.snapshot.providers.PersistenceStorageProvider
++import ai.koog.prompt.executor.clients.openai.OpenAIModels
++import ai.koog.prompt.executor.model.PromptExecutor
++
++fun buildAgent(
++    executor: PromptExecutor,
++    storage: PersistenceStorageProvider<*>,
++    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
++): AIAgent<String, String> {
++    val persistenceStorage = storage
++
++    val agentStrategy = strategy<String, String>("persistence snapshot strategy") {
++        val nodeWrapInput by node<String, String> {
++            "checkpointed input: $input"
++        }
++
++        edge(nodeStart forwardTo nodeWrapInput)
++        edge(nodeWrapInput forwardTo nodeFinish)
++    }
++
++    return AIAgent(
++        promptExecutor = executor,
++        llmModel = OpenAIModels.Chat.GPT4oMini,
++        strategy = agentStrategy,
++    ) {
++        @Suppress("UNCHECKED_CAST")
++        install(Persistence) {
++            storage = persistenceStorage as PersistenceStorageProvider<Any?>
++            enableAutomaticPersistence = false
++        }
++        installExtraFeatures()
++    }
++}
+
+codex
+Implemented `buildAgent` in [Agent.kt](/workspace/koog-bench/tasks/11-persistence-snapshot/submission/src/main/kotlin/koogbench/task11/Agent.kt).
+
+- Builds a graph-based Koog agent with a deterministic node that echoes the input.
+- Installs `Persistence` with the provided `storage` and disables automatic persistence.
+- Threads through the supplied `PromptExecutor` and installs `installExtraFeatures` on the returned agent.
+diff --git a/tasks/11-persistence-snapshot/submission/src/main/kotlin/koogbench/task11/Agent.kt b/tasks/11-persistence-snapshot/submission/src/main/kotlin/koogbench/task11/Agent.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..0e470b6e6bdeb784e8bae138fa07e63769132881
+--- /dev/null
++++ b/tasks/11-persistence-snapshot/submission/src/main/kotlin/koogbench/task11/Agent.kt
+@@ -0,0 +1,41 @@
++package koogbench.task11
++
++import ai.koog.agents.core.agent.AIAgent
++import ai.koog.agents.core.agent.GraphAIAgent
++import ai.koog.agents.core.dsl.builder.forwardTo
++import ai.koog.agents.core.dsl.builder.node
++import ai.koog.agents.core.dsl.builder.strategy
++import ai.koog.agents.snapshot.feature.Persistence
++import ai.koog.agents.snapshot.providers.PersistenceStorageProvider
++import ai.koog.prompt.executor.clients.openai.OpenAIModels
++import ai.koog.prompt.executor.model.PromptExecutor
++
++fun buildAgent(
++    executor: PromptExecutor,
++    storage: PersistenceStorageProvider<*>,
++    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
++): AIAgent<String, String> {
++    val persistenceStorage = storage
++
++    val agentStrategy = strategy<String, String>("persistence snapshot strategy") {
++        val nodeWrapInput by node<String, String> {
++            "checkpointed input: $input"
++        }
++
++        edge(nodeStart forwardTo nodeWrapInput)
++        edge(nodeWrapInput forwardTo nodeFinish)
++    }
++
++    return AIAgent(
++        promptExecutor = executor,
++        llmModel = OpenAIModels.Chat.GPT4oMini,
++        strategy = agentStrategy,
++    ) {
++        @Suppress("UNCHECKED_CAST")
++        install(Persistence) {
++            storage = persistenceStorage as PersistenceStorageProvider<Any?>
++            enableAutomaticPersistence = false
++        }
++        installExtraFeatures()
++    }
++}
+
+tokens used
+100,601
+Implemented `buildAgent` in [Agent.kt](/workspace/koog-bench/tasks/11-persistence-snapshot/submission/src/main/kotlin/koogbench/task11/Agent.kt).
+
+- Builds a graph-based Koog agent with a deterministic node that echoes the input.
+- Installs `Persistence` with the provided `storage` and disables automatic persistence.
+- Threads through the supplied `PromptExecutor` and installs `installExtraFeatures` on the returned agent.
+
+--- stderr ---
+Reading API key from stdin...
+Successfully logged in

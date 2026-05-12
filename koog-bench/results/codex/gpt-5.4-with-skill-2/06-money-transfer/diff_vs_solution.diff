@@ -1,0 +1,223 @@
+diff -ruN --label solution/06-money-transfer --label submission/06-money-transfer /Users/Valerii.Ovchinnikov/Documents/repo/Thesis/AgentSkillsBench/koog-bench/tasks/06-money-transfer/solution/src/main/kotlin/koogbench/task06/Agent.kt /Users/Valerii.Ovchinnikov/Documents/repo/Thesis/AgentSkillsBench/koog-bench/tasks/06-money-transfer/submission/src/main/kotlin/koogbench/task06/Agent.kt
+--- solution/06-money-transfer
++++ submission/06-money-transfer
+@@ -1,88 +0,0 @@
+-package koogbench.task06
+-
+-import ai.koog.agents.core.agent.AIAgent
+-import ai.koog.agents.core.agent.GraphAIAgent
+-import ai.koog.agents.core.tools.ToolRegistry
+-import ai.koog.agents.core.tools.annotations.LLMDescription
+-import ai.koog.agents.core.tools.annotations.Tool
+-import ai.koog.agents.core.tools.reflect.ToolSet
+-import ai.koog.prompt.executor.clients.openai.OpenAIModels
+-import ai.koog.prompt.executor.model.PromptExecutor
+-import kotlinx.serialization.Serializable
+-
+-@Serializable
+-data class Contact(val id: Int, val name: String, val surname: String? = null, val phoneNumber: String)
+-
+-val contactList: List<Contact> = listOf(
+-    Contact(100, "Alice",   "Smith",    "+1 415 555 1234"),
+-    Contact(101, "Bob",     "Johnson",  "+49 151 23456789"),
+-    Contact(102, "Charlie", "Williams", "+36 20 123 4567"),
+-    Contact(103, "Daniel",  "Anderson", "+46 70 123 45 67"),
+-    Contact(104, "Daniel",  "Garcia",   "+34 612 345 678"),
+-)
+-private val contactMap = contactList.associateBy { it.id }
+-
+-data class SentTransfer(val senderId: Int, val amount: Int, val recipientId: Int, val purpose: String)
+-
+-class TransferLog {
+-    private val sent = mutableListOf<SentTransfer>()
+-    fun record(t: SentTransfer) { sent += t }
+-    fun all(): List<SentTransfer> = sent.toList()
+-}
+-
+-@LLMDescription("Banking tools for money transfer and account info")
+-class MoneyTransferTools(private val log: TransferLog) : ToolSet {
+-    @Tool
+-    @LLMDescription("Sends money. Returns 'Money was sent.' on success, 'Invalid recipient.' otherwise.")
+-    fun sendMoney(
+-        @LLMDescription("sender") senderId: Int,
+-        @LLMDescription("amount") amount: Int,
+-        @LLMDescription("recipient") recipientId: Int,
+-        @LLMDescription("purpose") purpose: String,
+-    ): String {
+-        contactMap[recipientId] ?: return "Invalid recipient."
+-        log.record(SentTransfer(senderId, amount, recipientId, purpose))
+-        return "Money was sent."
+-    }
+-
+-    @Tool @LLMDescription("Retrieves contacts.")
+-    fun getContacts(@LLMDescription("user") userId: Int): String =
+-        contactList.joinToString("\n") { "${it.id}: ${it.name} ${it.surname ?: ""} (${it.phoneNumber})" }
+-
+-    @Tool @LLMDescription("Returns balance.")
+-    fun getBalance(@LLMDescription("user") userId: Int): String = "Balance: 200.0 EUR"
+-
+-    @Tool @LLMDescription("Returns default currency.")
+-    fun getDefaultCurrency(@LLMDescription("user") userId: Int): String = "EUR"
+-
+-    @Tool @LLMDescription("Exchange rate.")
+-    fun getExchangeRate(
+-        @LLMDescription("from") from: String,
+-        @LLMDescription("to") to: String,
+-    ): String = when (from to to) {
+-        "EUR" to "USD" -> "1.1"
+-        "EUR" to "GBP" -> "0.86"
+-        "GBP" to "EUR" -> "1.16"
+-        "USD" to "EUR" -> "0.9"
+-        else -> "No information about exchange rate available."
+-    }
+-}
+-
+-fun buildAgent(
+-    executor: PromptExecutor,
+-    transferLog: TransferLog,
+-    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
+-): AIAgent<String, String> {
+-    val registry = ToolRegistry { tools(MoneyTransferTools(transferLog).asTools()) }
+-    return AIAgent(
+-        promptExecutor = executor,
+-        llmModel = OpenAIModels.Chat.GPT4oMini,
+-        systemPrompt = """
+-            You are a banking assistant for user 123. Use tools to fulfill requests.
+-        """.trimIndent(),
+-        temperature = 0.0,
+-        toolRegistry = registry,
+-    ) {
+-        installExtraFeatures()
+-    }
+-}
+diff -ruN --label solution/06-money-transfer --label submission/06-money-transfer /Users/Valerii.Ovchinnikov/Documents/repo/Thesis/AgentSkillsBench/koog-bench/tasks/06-money-transfer/solution/src/main/kotlin/koogbench/task06/Task06MoneyTransfer.kt /Users/Valerii.Ovchinnikov/Documents/repo/Thesis/AgentSkillsBench/koog-bench/tasks/06-money-transfer/submission/src/main/kotlin/koogbench/task06/Task06MoneyTransfer.kt
+--- solution/06-money-transfer
++++ submission/06-money-transfer
+@@ -0,0 +1,127 @@
++package koogbench.task06
++
++import ai.koog.agents.core.agent.AIAgent
++import ai.koog.agents.core.agent.GraphAIAgent
++import ai.koog.agents.core.agent.config.AIAgentConfig
++import ai.koog.agents.core.tools.ToolRegistry
++import ai.koog.agents.core.tools.annotations.LLMDescription
++import ai.koog.agents.core.tools.annotations.Tool
++import ai.koog.agents.core.tools.reflect.ToolSet
++import ai.koog.agents.core.tools.reflect.tools
++import ai.koog.agents.ext.agent.chatAgentStrategy
++import ai.koog.prompt.dsl.prompt
++import ai.koog.prompt.executor.clients.openai.OpenAIModels
++import ai.koog.prompt.executor.model.PromptExecutor
++
++data class SentTransfer(
++    val senderId: Int,
++    val amount: Int,
++    val recipientId: Int,
++    val purpose: String,
++)
++
++class TransferLog {
++    private val entries = mutableListOf<SentTransfer>()
++
++    @Synchronized
++    fun record(t: SentTransfer) {
++        entries += t
++    }
++
++    @Synchronized
++    fun all(): List<SentTransfer> = entries.toList()
++}
++
++private object RecipientDirectory {
++    const val aliceId: Int = 100
++
++    fun isKnownRecipient(recipientId: Int): Boolean = recipientId == aliceId
++}
++
++@LLMDescription("Banking tools for checking a balance and sending money.")
++private class BankingTools(
++    private val transferLog: TransferLog,
++) : ToolSet {
++
++    @Tool
++    @LLMDescription("Get the account balance for a user. The returned text includes the balance amount.")
++    fun getBalance(
++        @LLMDescription("Authenticated user's numeric ID. Use 1 when the user says 'my balance' and does not specify an ID.")
++        userId: Int,
++    ): String = "Balance for user $userId: 200"
++
++    @Tool
++    @LLMDescription(
++        "Send money to a recipient. Valid recipient dataset: id 100 = Alice Smith, phone +1 415 555 1234. " +
++            "For unknown recipients return an invalid-recipient result."
++    )
++    fun sendMoney(
++        @LLMDescription("Sender's numeric user ID. Use 1 when the user refers to themselves and no explicit sender ID is given.")
++        senderId: Int,
++        @LLMDescription("Whole-number amount of money to send.")
++        amount: Int,
++        @LLMDescription("Recipient ID. Use 100 for Alice Smith. Unknown IDs must be rejected.")
++        recipientId: Int,
++        @LLMDescription("Short transfer purpose such as rent, dinner, or gift.")
++        purpose: String,
++    ): String {
++        if (!RecipientDirectory.isKnownRecipient(recipientId)) {
++            return "Invalid recipient"
++        }
++
++        transferLog.record(
++            SentTransfer(
++                senderId = senderId,
++                amount = amount,
++                recipientId = recipientId,
++                purpose = purpose,
++            )
++        )
++
++        return "Successfully sent $amount from user $senderId to recipient $recipientId for $purpose."
++    }
++}
++
++fun buildAgent(
++    executor: PromptExecutor,
++    transferLog: TransferLog,
++    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
++): AIAgent<String, String> {
++    val toolRegistry = ToolRegistry {
++        tools(BankingTools(transferLog))
++    }
++
++    val config = AIAgentConfig(
++        prompt = prompt("money-transfer-agent") {
++            system(
++                """
++                You are a concise banking assistant.
++                Handle only two actions with tools:
++                - getBalance(userId: Int)
++                - sendMoney(senderId: Int, amount: Int, recipientId: Int, purpose: String)
++
++                Rules:
++                - Always use a banking tool before answering.
++                - For "my balance" with no explicit user ID, use userId 1.
++                - For transfers from the user with no explicit sender ID, use senderId 1.
++                - Known recipient dataset:
++                  - id 100 = Alice Smith, phone +1 415 555 1234
++                - If the user refers to Alice Smith or that phone number, use recipientId 100.
++                - Unknown recipient IDs such as 999 must go to sendMoney and the tool result will say Invalid recipient.
++                - Return a short natural-language answer that states the balance or the transfer result.
++                - Do not ask follow-up questions or request confirmation.
++                """.trimIndent()
++            )
++        },
++        model = OpenAIModels.Chat.GPT4oMini,
++        maxAgentIterations = 8,
++    )
++
++    return AIAgent(
++        promptExecutor = executor,
++        agentConfig = config,
++        strategy = chatAgentStrategy(),
++        toolRegistry = toolRegistry,
++        installFeatures = installExtraFeatures,
++    )
++}

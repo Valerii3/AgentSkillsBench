@@ -24,11 +24,17 @@ RUN curl -fsSL "https://services.gradle.org/distributions/gradle-${GRADLE_VERSIO
  && mv "/opt/gradle-${GRADLE_VERSION}" /opt/gradle \
  && rm /tmp/gradle.zip
 
-# Node + agent CLIs (Claude Code, OpenAI Codex)
+# Node + agent CLIs (Claude Code, OpenAI Codex) + koog-gen-cli pre-installed
+# so the koog skill can invoke `koog-gen-cli` directly without an `npx` install
+# prompt (which hangs in non-TTY exec) and without needing the npm registry at
+# run time (compatible with `--no-web`).
 RUN curl -fsSL "https://deb.nodesource.com/setup_${NODE_MAJOR}.x" | bash - \
  && apt-get install -y --no-install-recommends nodejs \
  && rm -rf /var/lib/apt/lists/* \
- && npm install -g @anthropic-ai/claude-code@${CLAUDE_CODE_VERSION} @openai/codex
+ && npm install -g @anthropic-ai/claude-code@${CLAUDE_CODE_VERSION} @openai/codex koog-gen-cli@latest
+
+# mini-swe-agent (LiteLLM-backed minimal SWE agent — provides the `mini` CLI)
+RUN pip3 install --no-cache-dir mini-swe-agent
 
 # Non-root dev user (matches old SWE-Skills-Bench convention)
 RUN useradd -m -u 1000 -s /bin/bash dev

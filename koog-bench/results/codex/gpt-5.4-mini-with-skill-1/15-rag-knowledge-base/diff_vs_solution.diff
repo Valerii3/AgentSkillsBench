@@ -1,0 +1,181 @@
+diff -ruN --label solution/15-rag-knowledge-base --label submission/15-rag-knowledge-base /Users/Valerii.Ovchinnikov/Documents/repo/Thesis/AgentSkillsBench/koog-bench/tasks/15-rag-knowledge-base/solution/src/main/kotlin/koogbench/task15/Agent.kt /Users/Valerii.Ovchinnikov/Documents/repo/Thesis/AgentSkillsBench/koog-bench/tasks/15-rag-knowledge-base/submission/src/main/kotlin/koogbench/task15/Agent.kt
+--- solution/15-rag-knowledge-base
++++ submission/15-rag-knowledge-base
+@@ -2,82 +2,122 @@
+ 
+ import ai.koog.agents.core.agent.AIAgent
+ import ai.koog.agents.core.agent.GraphAIAgent
+-import ai.koog.agents.core.tools.SimpleTool
+ import ai.koog.agents.core.tools.ToolRegistry
+ import ai.koog.agents.core.tools.annotations.LLMDescription
+-import ai.koog.embeddings.base.Vector
++import ai.koog.agents.core.tools.annotations.Tool
++import ai.koog.agents.core.tools.reflect.ToolSet
++import ai.koog.agents.core.tools.reflect.tools
++import ai.koog.agents.ext.agent.chatAgentStrategy
+ import ai.koog.prompt.executor.clients.openai.OpenAIModels
+ import ai.koog.prompt.executor.model.PromptExecutor
+-import ai.koog.rag.base.storage.search.SimilaritySearchRequest
+-import ai.koog.rag.vector.embedder.DocumentEmbedder
+-import ai.koog.rag.vector.storage.InMemoryDocumentEmbeddingStorage
+-import kotlinx.serialization.Serializable
++import kotlin.math.sqrt
+ 
+ data class KnowledgeDocument(val id: String, val text: String)
+ 
+-suspend fun buildAgent(
+-    executor: PromptExecutor,
+-    documents: List<KnowledgeDocument>,
+-    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
+-): AIAgent<String, String> {
+-    val storage = InMemoryDocumentEmbeddingStorage(KnowledgeDocumentEmbedder())
+-    storage.add(documents)
++private class InMemoryKnowledgeIndex(documents: List<KnowledgeDocument>) {
++    private val entries: List<EmbeddedDocument> = documents.map { document ->
++        EmbeddedDocument(
++            document = document,
++            vector = embed(document.text)
++        )
++    }
+ 
+-    val toolRegistry = ToolRegistry {
+-        tool(SearchKnowledgeBaseTool(storage))
++    fun search(query: String, count: Int): List<KnowledgeDocument> {
++        val queryVector = embed(query)
++        if (queryVector.isEmpty()) return emptyList()
++
++        return entries.asSequence()
++            .map { entry -> entry.document to cosineSimilarity(queryVector, entry.vector) }
++            .filter { (_, score) -> score > 0.0 }
++            .sortedWith(compareByDescending<Pair<KnowledgeDocument, Double>> { it.second }.thenBy { it.first.id })
++            .take(count.coerceAtLeast(1))
++            .map { it.first }
++            .toList()
+     }
+ 
+-    return AIAgent(
+-        promptExecutor = executor,
+-        llmModel = OpenAIModels.Chat.GPT4oMini,
+-        systemPrompt = "Answer only from the knowledge base. Use the search tool before answering.",
+-        temperature = 0.0,
+-        toolRegistry = toolRegistry,
+-    ) {
+-        installExtraFeatures()
++    private fun embed(text: String): Map<String, Double> {
++        val tokens = tokenize(text)
++        if (tokens.isEmpty()) return emptyMap()
++
++        val counts = linkedMapOf<String, Double>()
++        for (token in tokens) {
++            counts[token] = (counts[token] ?: 0.0) + 1.0
++        }
++        return counts
+     }
+-}
+ 
+-private class KnowledgeDocumentEmbedder : DocumentEmbedder<KnowledgeDocument> {
+-    override suspend fun embed(document: KnowledgeDocument): Vector = embed(document.text.lowercase())
++    private fun tokenize(text: String): List<String> =
++        TOKEN_REGEX.findAll(text.lowercase())
++            .map { it.value }
++            .toList()
+ 
+-    override suspend fun embed(text: String): Vector = Vector(text.lowercase().map { it.code.toDouble() })
++    private fun cosineSimilarity(left: Map<String, Double>, right: Map<String, Double>): Double {
++        if (left.isEmpty() || right.isEmpty()) return 0.0
+ 
+-    override fun diff(embedding1: Vector, embedding2: Vector): Double {
+-        val query = embedding1.values.map { it.toInt().toChar() }.joinToString("")
+-        val document = embedding2.values.map { it.toInt().toChar() }.joinToString("")
+-        return if (document.contains(query)) 0.0 else 1.0
++        var dot = 0.0
++        var leftNorm = 0.0
++        var rightNorm = 0.0
++
++        for ((token, value) in left) {
++            leftNorm += value * value
++            dot += value * (right[token] ?: 0.0)
++        }
++
++        for (value in right.values) {
++            rightNorm += value * value
++        }
++
++        val denominator = sqrt(leftNorm) * sqrt(rightNorm)
++        return if (denominator == 0.0) 0.0 else dot / denominator
+     }
+-}
+ 
+-private class SearchKnowledgeBaseTool(
+-    private val storage: InMemoryDocumentEmbeddingStorage<KnowledgeDocument>,
+-) : SimpleTool<SearchKnowledgeBaseTool.Args>(
+-    argsSerializer = Args.serializer(),
+-    name = "search_knowledge_base",
+-    description = "Search the local knowledge base",
+-) {
+-    @Serializable
+-    data class Args(
+-        @property:LLMDescription("Search query") val query: String,
+-        @property:LLMDescription("Maximum number of documents") val count: Int,
++    private data class EmbeddedDocument(
++        val document: KnowledgeDocument,
++        val vector: Map<String, Double>,
+     )
+ 
+-    override suspend fun execute(args: Args): String {
+-        val results = storage.search(
+-            SimilaritySearchRequest(
+-                queryText = args.query,
+-                limit = args.count,
+-                minScore = 0.5,
+-            )
+-        )
++    private companion object {
++        val TOKEN_REGEX = Regex("[A-Za-z0-9]+")
++    }
++}
+ 
+-        if (results.isEmpty()) {
+-            return "No relevant documents for: ${args.query}"
++@LLMDescription("Knowledge base search tools for the benchmark corpus")
++internal class KnowledgeBaseTools(
++    private val index: InMemoryKnowledgeIndex,
++) : ToolSet {
++    @Tool(customName = "search_knowledge_base")
++    @LLMDescription("Search the in-memory knowledge base for documents relevant to the query.")
++    fun searchKnowledgeBase(
++        @LLMDescription("Search query") query: String,
++        @LLMDescription("Maximum number of documents to return") count: Int,
++    ): String {
++        val matches = index.search(query = query, count = count)
++        if (matches.isEmpty()) {
++            return "No relevant documents"
+         }
+ 
+-        return results.joinToString(separator = "\n") { result ->
+-            "${result.document.id}: ${result.document.text}"
++        return matches.joinToString(separator = "\n\n") { document ->
++            "${document.id}: ${document.text}"
+         }
+     }
++}
++
++suspend fun buildAgent(
++    executor: PromptExecutor,
++    documents: List<KnowledgeDocument>,
++    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
++): AIAgent<String, String> {
++    val index = InMemoryKnowledgeIndex(documents)
++    val toolRegistry = ToolRegistry {
++        tools(KnowledgeBaseTools(index))
++    }
++
++    return AIAgent(
++        promptExecutor = executor,
++        llmModel = OpenAIModels.Chat.GPT4o,
++        strategy = chatAgentStrategy(),
++        toolRegistry = toolRegistry,
++        maxIterations = 4,
++        installFeatures = installExtraFeatures,
++    )
+ }

@@ -1,0 +1,176 @@
+diff -ruN --label solution/09-routing-via-graph --label submission/09-routing-via-graph /Users/Valerii.Ovchinnikov/Documents/repo/Thesis/AgentSkillsBench/koog-bench/tasks/09-routing-via-graph/solution/src/main/kotlin/koogbench/task09/Agent.kt /Users/Valerii.Ovchinnikov/Documents/repo/Thesis/AgentSkillsBench/koog-bench/tasks/09-routing-via-graph/submission/src/main/kotlin/koogbench/task09/Agent.kt
+--- solution/09-routing-via-graph
++++ submission/09-routing-via-graph
+@@ -1,84 +0,0 @@
+-package koogbench.task09
+-
+-import ai.koog.agents.core.agent.AIAgent
+-import ai.koog.agents.core.agent.GraphAIAgent
+-import ai.koog.agents.core.agent.config.AIAgentConfig
+-import ai.koog.agents.core.dsl.builder.forwardTo
+-import ai.koog.agents.core.dsl.builder.node
+-import ai.koog.agents.core.dsl.builder.strategy
+-import ai.koog.agents.core.dsl.builder.subgraph
+-import ai.koog.agents.core.dsl.extension.nodeLLMRequestStructured
+-import ai.koog.agents.core.tools.SimpleTool
+-import ai.koog.agents.core.tools.ToolRegistry
+-import ai.koog.agents.core.tools.annotations.LLMDescription
+-import ai.koog.prompt.dsl.prompt
+-import ai.koog.prompt.executor.clients.openai.OpenAIModels
+-import ai.koog.prompt.executor.model.PromptExecutor
+-import kotlinx.serialization.SerialName
+-import kotlinx.serialization.Serializable
+-
+-@Suppress("unused")
+-@SerialName("UserRequestType")
+-@Serializable
+-@LLMDescription("Type of user request: Transfer or Analytics")
+-enum class RequestType { Transfer, Analytics }
+-
+-@Serializable
+-@LLMDescription("Bank request classified by the agent.")
+-data class ClassifiedBankRequest(
+-    @property:LLMDescription("Type of request: Transfer or Analytics") val requestType: RequestType,
+-    @property:LLMDescription("Actual request") val userRequest: String,
+-)
+-
+-private object NoopTransferTool :
+-    SimpleTool<NoopTransferTool.Args>(Args.serializer(), name = "doTransfer", description = "noop") {
+-    @Serializable data class Args(@property:LLMDescription("a") val ack: String = "ok")
+-    override suspend fun execute(args: Args): String = "Transfer done"
+-}
+-
+-private object NoopAnalyticsTool :
+-    SimpleTool<NoopAnalyticsTool.Args>(Args.serializer(), name = "doAnalytics", description = "noop") {
+-    @Serializable data class Args(@property:LLMDescription("a") val ack: String = "ok")
+-    override suspend fun execute(args: Args): String = "Analytics done"
+-}
+-
+-fun buildAgent(
+-    executor: PromptExecutor,
+-    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
+-): AIAgent<String, String> {
+-    val toolRegistry = ToolRegistry {
+-        tool(NoopTransferTool)
+-        tool(NoopAnalyticsTool)
+-    }
+-
+-    val routerStrategy = strategy<String, String>("banking-router") {
+-        val classifyRequest by subgraph<String, ClassifiedBankRequest> {
+-            val classify by nodeLLMRequestStructured<ClassifiedBankRequest>()
+-            edge(nodeStart forwardTo classify)
+-            edge(classify forwardTo nodeFinish transformed { it.getOrThrow().data })
+-        }
+-
+-        val transferBranch by node<ClassifiedBankRequest, String> { _ -> "Transfer done" }
+-        val analyticsBranch by node<ClassifiedBankRequest, String> { _ -> "Analytics done" }
+-
+-        edge(nodeStart forwardTo classifyRequest)
+-        edge(classifyRequest forwardTo transferBranch onCondition { it.requestType == RequestType.Transfer })
+-        edge(classifyRequest forwardTo analyticsBranch onCondition { it.requestType == RequestType.Analytics })
+-        edge(transferBranch forwardTo nodeFinish)
+-        edge(analyticsBranch forwardTo nodeFinish)
+-    }
+-
+-    val cfg = AIAgentConfig(
+-        prompt = prompt("router") { system("You classify banking requests as Transfer or Analytics.") },
+-        model = OpenAIModels.Chat.GPT4oMini,
+-        maxAgentIterations = 20,
+-    )
+-    return AIAgent(
+-        promptExecutor = executor,
+-        strategy = routerStrategy,
+-        agentConfig = cfg,
+-        toolRegistry = toolRegistry,
+-    ) {
+-        installExtraFeatures()
+-    }
+-}
+diff -ruN --label solution/09-routing-via-graph --label submission/09-routing-via-graph /Users/Valerii.Ovchinnikov/Documents/repo/Thesis/AgentSkillsBench/koog-bench/tasks/09-routing-via-graph/solution/src/main/kotlin/koogbench/task09/BankingRouter.kt /Users/Valerii.Ovchinnikov/Documents/repo/Thesis/AgentSkillsBench/koog-bench/tasks/09-routing-via-graph/submission/src/main/kotlin/koogbench/task09/BankingRouter.kt
+--- solution/09-routing-via-graph
++++ submission/09-routing-via-graph
+@@ -0,0 +1,84 @@
++package koogbench.task09
++
++import ai.koog.agents.core.agent.AIAgent
++import ai.koog.agents.core.agent.GraphAIAgent
++import ai.koog.agents.core.dsl.builder.forwardTo
++import ai.koog.agents.core.dsl.builder.strategy
++import ai.koog.agents.core.dsl.extension.nodeLLMRequest
++import ai.koog.agents.core.dsl.extension.nodeLLMRequestStructured
++import ai.koog.agents.core.dsl.extension.onAssistantMessage
++import ai.koog.prompt.executor.clients.openai.OpenAIModels
++import ai.koog.prompt.executor.model.PromptExecutor
++import kotlinx.serialization.Serializable
++import kotlinx.serialization.json.Json
++
++@Serializable
++enum class RequestType {
++    Transfer,
++    Analytics,
++}
++
++@Serializable
++data class ClassifiedBankRequest(
++    val requestType: RequestType,
++    val userRequest: String,
++)
++
++private val classifiedRequestJson = Json {
++    ignoreUnknownKeys = true
++    isLenient = true
++}
++
++private fun extractAssistantText(value: Any?): String? {
++    if (value == null) return null
++    if (value is CharSequence) return value.toString()
++
++    val contentGetter = value.javaClass.methods.firstOrNull { method ->
++        method.parameterCount == 0 &&
++            (method.name == "getContent" || method.name == "getText" || method.name == "getMessage")
++    }
++
++    val reflectedText = runCatching { contentGetter?.invoke(value)?.toString() }.getOrNull()
++    return reflectedText ?: value.toString()
++}
++
++private fun extractClassification(value: Any?): ClassifiedBankRequest? {
++    if (value is ClassifiedBankRequest) return value
++
++    val rawText = extractAssistantText(value) ?: return null
++    return runCatching {
++        classifiedRequestJson.decodeFromString(ClassifiedBankRequest.serializer(), rawText)
++    }.getOrNull()
++}
++
++private fun routesToTransfer(value: Any?): Boolean =
++    extractClassification(value)?.requestType == RequestType.Transfer
++
++private fun routesToAnalytics(value: Any?): Boolean =
++    extractClassification(value)?.requestType == RequestType.Analytics
++
++fun buildAgent(
++    executor: PromptExecutor,
++    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
++): AIAgent<String, String> {
++    val routerStrategy = strategy<String, String>("banking router") {
++        // Classify the request first, then fan out to exactly one branch.
++        val classifyRequest by nodeLLMRequestStructured<ClassifiedBankRequest>()
++        val transferReply by nodeLLMRequest()
++        val analyticsReply by nodeLLMRequest()
++
++        edge(nodeStart forwardTo classifyRequest)
++        edge(classifyRequest forwardTo transferReply onAssistantMessage { routesToTransfer(it) })
++        edge(classifyRequest forwardTo analyticsReply onAssistantMessage { routesToAnalytics(it) })
++        edge(transferReply forwardTo nodeFinish onAssistantMessage { true })
++        edge(analyticsReply forwardTo nodeFinish onAssistantMessage { true })
++    }
++
++    return AIAgent<String, String>(
++        promptExecutor = executor,
++        llmModel = OpenAIModels.Chat.GPT4oMini,
++        strategy = routerStrategy,
++    ) {
++        installExtraFeatures()
++    }
++}

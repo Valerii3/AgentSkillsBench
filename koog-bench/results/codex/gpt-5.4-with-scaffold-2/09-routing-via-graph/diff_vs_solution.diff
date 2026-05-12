@@ -1,0 +1,138 @@
+diff -ruN --label solution/09-routing-via-graph --label submission/09-routing-via-graph /Users/Valerii.Ovchinnikov/Documents/repo/Thesis/AgentSkillsBench/koog-bench/tasks/09-routing-via-graph/solution/src/main/kotlin/koogbench/task09/Agent.kt /Users/Valerii.Ovchinnikov/Documents/repo/Thesis/AgentSkillsBench/koog-bench/tasks/09-routing-via-graph/submission/src/main/kotlin/koogbench/task09/Agent.kt
+--- solution/09-routing-via-graph
++++ submission/09-routing-via-graph
+@@ -2,83 +2,81 @@
+ 
+ import ai.koog.agents.core.agent.AIAgent
+ import ai.koog.agents.core.agent.GraphAIAgent
+-import ai.koog.agents.core.agent.config.AIAgentConfig
+ import ai.koog.agents.core.dsl.builder.forwardTo
+-import ai.koog.agents.core.dsl.builder.node
+ import ai.koog.agents.core.dsl.builder.strategy
+ import ai.koog.agents.core.dsl.builder.subgraph
++import ai.koog.agents.core.dsl.extension.node
+ import ai.koog.agents.core.dsl.extension.nodeLLMRequestStructured
+-import ai.koog.agents.core.tools.SimpleTool
+-import ai.koog.agents.core.tools.ToolRegistry
+-import ai.koog.agents.core.tools.annotations.LLMDescription
+-import ai.koog.prompt.dsl.prompt
++import ai.koog.agents.core.dsl.extension.onCondition
+ import ai.koog.prompt.executor.clients.openai.OpenAIModels
+ import ai.koog.prompt.executor.model.PromptExecutor
+-import kotlinx.serialization.SerialName
+ import kotlinx.serialization.Serializable
+ 
+-@Suppress("unused")
+-@SerialName("UserRequestType")
+ @Serializable
+-@LLMDescription("Type of user request: Transfer or Analytics")
+-enum class RequestType { Transfer, Analytics }
++enum class RequestType {
++    Transfer,
++    Analytics,
++}
+ 
+ @Serializable
+-@LLMDescription("Bank request classified by the agent.")
+ data class ClassifiedBankRequest(
+-    @property:LLMDescription("Type of request: Transfer or Analytics") val requestType: RequestType,
+-    @property:LLMDescription("Actual request") val userRequest: String,
++    val requestType: RequestType,
++    val userRequest: String,
+ )
+ 
+-private object NoopTransferTool :
+-    SimpleTool<NoopTransferTool.Args>(Args.serializer(), name = "doTransfer", description = "noop") {
+-    @Serializable data class Args(@property:LLMDescription("a") val ack: String = "ok")
+-    override suspend fun execute(args: Args): String = "Transfer done"
++private val classificationSubgraph = strategy<String, ClassifiedBankRequest>("bank-request-classification") {
++    val classifyRequest by nodeLLMRequestStructured<ClassifiedBankRequest>()
++
++    edge(nodeStart forwardTo classifyRequest)
++    edge(classifyRequest forwardTo nodeFinish)
+ }
+ 
+-private object NoopAnalyticsTool :
+-    SimpleTool<NoopAnalyticsTool.Args>(Args.serializer(), name = "doAnalytics", description = "noop") {
+-    @Serializable data class Args(@property:LLMDescription("a") val ack: String = "ok")
+-    override suspend fun execute(args: Args): String = "Analytics done"
++private val transferSubgraph = strategy<ClassifiedBankRequest, String>("transfer-branch") {
++    val transferResponse by node<ClassifiedBankRequest, String> { classifiedRequest ->
++        "Transfer branch handled: ${classifiedRequest.userRequest}"
++    }
++
++    edge(nodeStart forwardTo transferResponse)
++    edge(transferResponse forwardTo nodeFinish)
+ }
+ 
+-fun buildAgent(
+-    executor: PromptExecutor,
+-    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
+-): AIAgent<String, String> {
+-    val toolRegistry = ToolRegistry {
+-        tool(NoopTransferTool)
+-        tool(NoopAnalyticsTool)
++private val analyticsSubgraph = strategy<ClassifiedBankRequest, String>("analytics-branch") {
++    val analyticsResponse by node<ClassifiedBankRequest, String> { classifiedRequest ->
++        "Analytics branch handled: ${classifiedRequest.userRequest}"
+     }
+ 
+-    val routerStrategy = strategy<String, String>("banking-router") {
+-        val classifyRequest by subgraph<String, ClassifiedBankRequest> {
+-            val classify by nodeLLMRequestStructured<ClassifiedBankRequest>()
+-            edge(nodeStart forwardTo classify)
+-            edge(classify forwardTo nodeFinish transformed { it.getOrThrow().data })
+-        }
++    edge(nodeStart forwardTo analyticsResponse)
++    edge(analyticsResponse forwardTo nodeFinish)
++}
+ 
+-        val transferBranch by node<ClassifiedBankRequest, String> { _ -> "Transfer done" }
+-        val analyticsBranch by node<ClassifiedBankRequest, String> { _ -> "Analytics done" }
++private val routingStrategy = strategy<String, String>("bank-routing-graph") {
++    val classifyRequest by subgraph(classificationSubgraph)
++    val transferBranch by subgraph(transferSubgraph)
++    val analyticsBranch by subgraph(analyticsSubgraph)
+ 
+-        edge(nodeStart forwardTo classifyRequest)
+-        edge(classifyRequest forwardTo transferBranch onCondition { it.requestType == RequestType.Transfer })
+-        edge(classifyRequest forwardTo analyticsBranch onCondition { it.requestType == RequestType.Analytics })
+-        edge(transferBranch forwardTo nodeFinish)
+-        edge(analyticsBranch forwardTo nodeFinish)
+-    }
++    edge(nodeStart forwardTo classifyRequest)
++    edge(classifyRequest forwardTo transferBranch onCondition { it.requestType == RequestType.Transfer })
++    edge(classifyRequest forwardTo analyticsBranch onCondition { it.requestType == RequestType.Analytics })
++    edge(transferBranch forwardTo nodeFinish)
++    edge(analyticsBranch forwardTo nodeFinish)
++}
+ 
+-    val cfg = AIAgentConfig(
+-        prompt = prompt("router") { system("You classify banking requests as Transfer or Analytics.") },
+-        model = OpenAIModels.Chat.GPT4oMini,
+-        maxAgentIterations = 20,
+-    )
+-    return AIAgent(
++fun buildAgent(
++    executor: PromptExecutor,
++    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
++): AIAgent<String, String> =
++    AIAgent(
+         promptExecutor = executor,
+-        strategy = routerStrategy,
+-        agentConfig = cfg,
+-        toolRegistry = toolRegistry,
++        llmModel = OpenAIModels.Chat.GPT4oMini,
++        systemPrompt = """
++            You are a banking router.
++            Classify each incoming banking request into the provided structured schema.
++            Use Transfer for sending or moving money.
++            Use Analytics for analyzing spending, balances, or transaction history.
++            Always copy the full original request into userRequest.
++        """.trimIndent(),
++        maxIterations = 10,
++        strategy = routingStrategy,
+     ) {
+         installExtraFeatures()
+     }
+-}

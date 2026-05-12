@@ -1,0 +1,221 @@
+diff -ruN --label solution/05-functional-agent-tools --label submission/05-functional-agent-tools /Users/Valerii.Ovchinnikov/Documents/repo/Thesis/AgentSkillsBench/koog-bench/tasks/05-functional-agent-tools/solution/src/main/kotlin/koogbench/task05/Agent.kt /Users/Valerii.Ovchinnikov/Documents/repo/Thesis/AgentSkillsBench/koog-bench/tasks/05-functional-agent-tools/submission/src/main/kotlin/koogbench/task05/Agent.kt
+--- solution/05-functional-agent-tools
++++ submission/05-functional-agent-tools
+@@ -2,57 +2,85 @@
+ 
+ import ai.koog.agents.core.agent.AIAgent
+ import ai.koog.agents.core.agent.FunctionalAIAgent
++import ai.koog.agents.core.agent.config.AIAgentConfig
+ import ai.koog.agents.core.agent.functionalStrategy
++import ai.koog.agents.core.tools.SimpleTool
++import ai.koog.agents.core.tools.ToolArgs
+ import ai.koog.agents.core.tools.ToolRegistry
+-import ai.koog.agents.core.tools.annotations.LLMDescription
+-import ai.koog.agents.core.tools.annotations.Tool
+-import ai.koog.agents.core.tools.reflect.ToolSet
+ import ai.koog.prompt.executor.clients.openai.OpenAIModels
+ import ai.koog.prompt.executor.model.PromptExecutor
++import ai.koog.prompt.message.Message
++import ai.koog.serialization.typeToken
++import kotlinx.serialization.Serializable
+ 
+-class Notebook {
+-    private val notes = mutableListOf<String>()
++private const val SYSTEM_PROMPT = """
++You manage a notebook for the user.
+ 
+-    fun add(note: String) { notes += note }
+-    fun list(): List<String> = notes.toList()
+-    fun search(query: String): List<String> =
+-        notes.filter { it.contains(query, ignoreCase = true) }
+-    fun clear() { notes.clear() }
+-}
++Available tools:
++- addNote(content): append a note.
++- listNotes(): show all current notes.
++- searchNotes(query): find notes containing the query.
++- clearNotes(): remove every note.
+ 
+-@LLMDescription("Tools for managing the user's notebook")
+-class NotebookTools(private val notebook: Notebook) : ToolSet {
++Rules:
++- Use the tools for every notebook operation instead of inventing notebook state.
++- You may call multiple tools in sequence when the request requires it.
++- After tool use is complete, return a short natural language answer.
++- If the notebook is empty or a search has no matches, say so briefly.
++"""
+ 
+-    @Tool
+-    @LLMDescription("Append a note to the notebook")
+-    fun addNote(
+-        @LLMDescription("Content of the note to add") content: String,
+-    ): String {
+-        notebook.add(content)
+-        return "Added note: $content"
++@Serializable
++private data class AddNoteArgs(val content: String)
++
++@Serializable
++private data class SearchNotesArgs(val query: String)
++
++private class AddNoteTool(private val notebook: Notebook) :
++    SimpleTool<AddNoteArgs>(
++        argsType = typeToken<AddNoteArgs>(),
++        name = "addNote",
++        description = "Append a note to the notebook."
++    ) {
++    override suspend fun execute(args: AddNoteArgs): String {
++        notebook.add(args.content)
++        return "Added note."
+     }
++}
+ 
+-    @Tool
+-    @LLMDescription("List all notes currently stored in the notebook")
+-    fun listNotes(): String {
+-        val all = notebook.list()
+-        return if (all.isEmpty()) "Notebook is empty" else all.joinToString("\n")
++private class ListNotesTool(private val notebook: Notebook) :
++    SimpleTool<ToolArgs.Empty>(
++        argsType = typeToken<ToolArgs.Empty>(),
++        name = "listNotes",
++        description = "List all notebook notes."
++    ) {
++    override suspend fun execute(args: ToolArgs.Empty): String {
++        return renderNotes(notebook.list(), emptyMessage = "Notebook is empty.")
+     }
++}
+ 
+-    @Tool
+-    @LLMDescription("Return notes that contain the given query substring (case-insensitive)")
+-    fun searchNotes(
+-        @LLMDescription("Substring to look for in stored notes") query: String,
+-    ): String {
+-        val matches = notebook.search(query)
+-        return if (matches.isEmpty()) "No notes match '$query'" else matches.joinToString("\n")
++private class SearchNotesTool(private val notebook: Notebook) :
++    SimpleTool<SearchNotesArgs>(
++        argsType = typeToken<SearchNotesArgs>(),
++        name = "searchNotes",
++        description = "Find notes containing a query, case-insensitively."
++    ) {
++    override suspend fun execute(args: SearchNotesArgs): String {
++        return renderNotes(
++            notebook.search(args.query),
++            emptyMessage = "No matching notes found."
++        )
+     }
++}
+ 
+-    @Tool
+-    @LLMDescription("Remove all notes from the notebook")
+-    fun clearNotes(): String {
++private class ClearNotesTool(private val notebook: Notebook) :
++    SimpleTool<ToolArgs.Empty>(
++        argsType = typeToken<ToolArgs.Empty>(),
++        name = "clearNotes",
++        description = "Clear every note from the notebook."
++    ) {
++    override suspend fun execute(args: ToolArgs.Empty): String {
+         notebook.clear()
+-        return "Notebook cleared"
++        return "Cleared notebook."
+     }
+ }
+ 
+@@ -62,25 +90,58 @@
+     installExtraFeatures: FunctionalAIAgent.FeatureContext.() -> Unit = {},
+ ): AIAgent<String, String> {
+     val toolRegistry = ToolRegistry {
+-        tools(NotebookTools(notebook).asTools())
++        tool(AddNoteTool(notebook))
++        tool(ListNotesTool(notebook))
++        tool(SearchNotesTool(notebook))
++        tool(ClearNotesTool(notebook))
+     }
+ 
++    val config = AIAgentConfig.withSystemPrompt(
++        prompt = SYSTEM_PROMPT.trimIndent(),
++        llm = OpenAIModels.Chat.GPT4oMini,
++        id = "koogbench-task05",
++        maxAgentIterations = 12,
++    )
++
+     return AIAgent(
+         promptExecutor = executor,
+-        llmModel = OpenAIModels.Chat.GPT4oMini,
+-        systemPrompt = "Use notebook tools to manage the user's notes.",
+-        temperature = 0.0,
+-        toolRegistry = toolRegistry,
+-        strategy = functionalStrategy { input ->
++        agentConfig = config,
++        strategy = functionalStrategy("notebookFunctionalLoop") { input ->
+             var responses = requestLLMMultiple(input)
+-            while (responses.containsToolCalls()) {
+-                val calls = extractToolCalls(responses)
+-                val results = executeMultipleTools(calls)
+-                responses = sendMultipleToolResults(results)
++
++            repeat(config.maxAgentIterations) {
++                val toolCalls = extractToolCalls(responses)
++                if (toolCalls.isNotEmpty()) {
++                    val toolResults = executeMultipleTools(toolCalls, parallelTools = false)
++                    responses = sendMultipleToolResults(toolResults)
++                    return@repeat
++                }
++
++                val assistantMessages = responses.filterIsInstance<Message.Assistant>()
++                if (assistantMessages.isNotEmpty()) {
++                    return@functionalStrategy assistantMessages
++                        .joinToString(separator = "\n") { it.content.trim() }
++                        .trim()
++                        .ifEmpty { "Done." }
++                }
++
++                val fallback = responses.joinToString(separator = "\n") { it.content.trim() }.trim()
++                if (fallback.isNotEmpty()) {
++                    return@functionalStrategy fallback
++                }
+             }
+-            responses.single().asAssistantMessage().content
++
++            "I couldn't complete the notebook request."
+         },
+-    ) {
+-        installExtraFeatures()
++        toolRegistry = toolRegistry,
++        installFeatures = installExtraFeatures,
++    )
++}
++
++private fun renderNotes(notes: List<String>, emptyMessage: String): String {
++    if (notes.isEmpty()) {
++        return emptyMessage
+     }
++
++    return notes.mapIndexed { index, note -> "${index + 1}. $note" }.joinToString(separator = "\n")
+ }
+diff -ruN --label solution/05-functional-agent-tools --label submission/05-functional-agent-tools /Users/Valerii.Ovchinnikov/Documents/repo/Thesis/AgentSkillsBench/koog-bench/tasks/05-functional-agent-tools/solution/src/main/kotlin/koogbench/task05/Notebook.kt /Users/Valerii.Ovchinnikov/Documents/repo/Thesis/AgentSkillsBench/koog-bench/tasks/05-functional-agent-tools/submission/src/main/kotlin/koogbench/task05/Notebook.kt
+--- solution/05-functional-agent-tools
++++ submission/05-functional-agent-tools
+@@ -0,0 +1,20 @@
++package koogbench.task05
++
++class Notebook {
++    private val notes = mutableListOf<String>()
++
++    fun add(note: String) {
++        notes += note
++    }
++
++    fun list(): List<String> = notes.toList()
++
++    fun search(query: String): List<String> {
++        val needle = query.lowercase()
++        return notes.filter { it.lowercase().contains(needle) }
++    }
++
++    fun clear() {
++        notes.clear()
++    }
++}

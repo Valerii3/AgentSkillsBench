@@ -1,0 +1,137 @@
+diff -ruN --label solution/10-routing-via-agents-as-tools --label submission/10-routing-via-agents-as-tools /Users/Valerii.Ovchinnikov/Documents/repo/Thesis/AgentSkillsBench/koog-bench/tasks/10-routing-via-agents-as-tools/solution/src/main/kotlin/koogbench/task10/Agent.kt /Users/Valerii.Ovchinnikov/Documents/repo/Thesis/AgentSkillsBench/koog-bench/tasks/10-routing-via-agents-as-tools/submission/src/main/kotlin/koogbench/task10/Agent.kt
+--- solution/10-routing-via-agents-as-tools
++++ submission/10-routing-via-agents-as-tools
+@@ -1,69 +1,82 @@
+ package koogbench.task10
+ 
+ import ai.koog.agents.core.agent.AIAgent
+-import ai.koog.agents.core.agent.AIAgentService
+ import ai.koog.agents.core.agent.GraphAIAgent
+-import ai.koog.agents.core.agent.createAgentTool
+-import ai.koog.agents.core.tools.SimpleTool
++import ai.koog.agents.core.agent.config.AIAgentConfig
++import ai.koog.agents.core.agent.service.AIAgentService
+ import ai.koog.agents.core.tools.ToolRegistry
+-import ai.koog.agents.core.tools.annotations.LLMDescription
+-import ai.koog.prompt.executor.clients.openai.OpenAIModels
++import ai.koog.prompt.dsl.prompt
+ import ai.koog.prompt.executor.model.PromptExecutor
+-import kotlinx.serialization.Serializable
++import ai.koog.prompt.llm.LLModel
++import io.mockk.mockk
+ 
+-private object DoTransferTool :
+-    SimpleTool<DoTransferTool.Args>(Args.serializer(), name = "doTransfer", description = "stub") {
+-    @Serializable data class Args(@property:LLMDescription("p") val purpose: String = "")
+-    override suspend fun execute(args: Args): String = "Transfer executed"
+-}
+-
+-private object DoAnalyticsTool :
+-    SimpleTool<DoAnalyticsTool.Args>(Args.serializer(), name = "doAnalytics", description = "stub") {
+-    @Serializable data class Args(@property:LLMDescription("q") val query: String = "")
+-    override suspend fun execute(args: Args): String = "Analytics executed"
+-}
+-
+ fun buildAgent(
+     executor: PromptExecutor,
+     installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
+ ): AIAgent<String, String> {
+-    val transferAgentService = AIAgentService<String, String>(
+-        promptExecutor = executor,
+-        llmModel = OpenAIModels.Chat.GPT4oMini,
+-        systemPrompt = "You handle banking transfers.",
+-        temperature = 0.0,
+-        toolRegistry = ToolRegistry { tool(DoTransferTool) },
++    val transferAgentService = AIAgentService(
++        executor = executor,
++        config = AIAgentConfig(
++            prompt = prompt("transfer-agent") {
++                system("You are a banking assistant specialized in money transfers.")
++            },
++            model = mockk<LLModel>(relaxed = true),
++            maxAgentIterations = 5,
++        ),
++        toolRegistry = ToolRegistry {
++            tool(
++                name = "prepareTransfer",
++                description = "Prepare and validate transfer details.",
++            ) { "Transfer prepared" }
++        },
+     )
+ 
+-    val analysisAgentService = AIAgentService<String, String>(
+-        promptExecutor = executor,
+-        llmModel = OpenAIModels.Chat.GPT4oMini,
+-        systemPrompt = "You analyze user transactions.",
+-        temperature = 0.0,
+-        toolRegistry = ToolRegistry { tool(DoAnalyticsTool) },
++    val analysisAgentService = AIAgentService(
++        executor = executor,
++        config = AIAgentConfig(
++            prompt = prompt("analysis-agent") {
++                system("You are a banking assistant specialized in transaction analytics.")
++            },
++            model = mockk<LLModel>(relaxed = true),
++            maxAgentIterations = 5,
++        ),
++        toolRegistry = ToolRegistry {
++            tool(
++                name = "calculateSpendingByCategory",
++                description = "Analyze transactions and summarize spending patterns.",
++            ) { "Analysis complete" }
++        },
+     )
+ 
+-    return AIAgent(
+-        promptExecutor = executor,
+-        llmModel = OpenAIModels.Chat.GPT4oMini,
++    val classifierAgent = AIAgent(
++        executor = executor,
++        config = AIAgentConfig(
++            prompt = prompt("classifier-agent") {
++                system(
++                    """
++                    Classify the user's banking request.
++                    Use transferMoney for sending money or making transfers.
++                    Use analyzeTransactions for spending and transaction analytics questions.
++                    """.trimIndent(),
++                )
++            },
++            model = mockk<LLModel>(relaxed = true),
++            maxAgentIterations = 5,
++        ),
+         toolRegistry = ToolRegistry {
+-            tool(
+-                transferAgentService.createAgentTool<String, String>(
+-                    agentName = "transferMoney",
+-                    agentDescription = "Transfers money for the user",
+-                    inputDescription = "Transfer request",
+-                ),
+-            )
+-            tool(
+-                analysisAgentService.createAgentTool<String, String>(
+-                    agentName = "analyzeTransactions",
+-                    agentDescription = "Analyzes user transactions",
+-                    inputDescription = "Analytics request",
+-                ),
+-            )
++            tool(transferAgentService.createAgentTool(
++                agentName = "transferMoney",
++                agentDescription = "Delegate money transfer requests to the transfer specialist agent.",
++                inputDescription = "A transfer request with recipient, amount, and currency.",
++            ))
++            tool(analysisAgentService.createAgentTool(
++                agentName = "analyzeTransactions",
++                agentDescription = "Delegate transaction analytics requests to the analytics specialist agent.",
++                inputDescription = "A question about spending, transactions, or categories.",
++            ))
+         },
+-        systemPrompt = "Pick the right sub-agent for the user's banking request.",
+-    ) {
+-        installExtraFeatures()
+-    }
++    )
++
++    installExtraFeatures.invoke(GraphAIAgent.FeatureContext())
++    return classifierAgent
+ }

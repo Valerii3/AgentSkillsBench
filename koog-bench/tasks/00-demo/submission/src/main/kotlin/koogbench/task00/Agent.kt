@@ -2,7 +2,7 @@ package koogbench.task00
 
 import ai.koog.agents.core.agent.AIAgent
 import ai.koog.agents.core.agent.GraphAIAgent
-import ai.koog.prompt.executor.clients.openai.OpenAIModels
+import ai.koog.llm.openai.OpenAIModels
 import ai.koog.prompt.executor.model.PromptExecutor
 
 fun buildAgent(

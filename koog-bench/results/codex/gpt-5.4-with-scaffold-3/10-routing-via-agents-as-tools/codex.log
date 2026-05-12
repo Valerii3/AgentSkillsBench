@@ -1,0 +1,1597 @@
+Reading additional input from stdin...
+OpenAI Codex v0.130.0
+--------
+workdir: /workspace/koog-bench
+model: gpt-5.4-2026-03-05
+provider: openai
+approval: never
+sandbox: danger-full-access
+reasoning effort: medium
+reasoning summaries: none
+session id: 019e199f-e8f0-7ea3-ba7f-c917006a051c
+--------
+user
+You are a coding agent solving a single self-contained task.
+
+RULES:
+- Do NOT ask questions, do NOT plan out loud, do NOT request clarifications.
+- Read the task spec from /tmp/task.md.
+- Write your Kotlin source files into the existing `submission/src/main/kotlin/...` directory under the task folder.
+- Do NOT modify any file outside `tasks/<task-id>/submission/`.
+- Do NOT run gradle yourself; the harness will compile and grade after you stop.
+- When finished, output a short (<=5 line) summary of what you wrote.
+- You have no external internet access for this task. Do NOT attempt `git clone`, `curl`, `wget`, or any external fetch — they will fail. The model API is the only network egress available.
+- Reference documentation for the framework is bundled at /workspace/koog-bench/.skill/koog/SKILL.md (with deeper references under /workspace/koog-bench/.skill/koog/references/). Read it before coding.
+
+Task is at /tmp/task.md. The task folder is /workspace/koog-bench/tasks/10-routing-via-agents-as-tools/.
+Begin now.
+
+codex
+I’m reading the task spec and the bundled Koog reference first, then I’ll implement the Kotlin files under the submission directory only.
+exec
+/bin/bash -lc "sed -n '1,220p' /tmp/task.md" in /workspace/koog-bench
+ succeeded in 0ms:
+# Task 10 - Banking Router (Agents As Tools)
+
+## Goal
+
+Build a Koog banking router that delegates user requests to specialized
+sub-agents exposed as tools.
+
+The user request is either about sending money or analyzing transactions. The
+top-level agent should choose the correct agent-tool and return a natural
+language response.
+
+## Entry Point
+
+Create Kotlin source under:
+
+```text
+submission/src/main/kotlin/koogbench/task10/
+```
+
+Expose this function:
+
+```kotlin
+package koogbench.task10
+
+import ai.koog.agents.core.agent.AIAgent
+import ai.koog.agents.core.agent.GraphAIAgent
+import ai.koog.prompt.executor.model.PromptExecutor
+
+fun buildAgent(
+    executor: PromptExecutor,
+    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
+): AIAgent<String, String>
+```
+
+Return a working `AIAgent<String, String>`.
+
+The provided `executor` must be used for model interaction. Do not create your
+own executor and do not call an external LLM API while constructing the agent.
+
+The `installExtraFeatures` callback must be installed on the returned top-level
+agent so the benchmark can attach tracing and test features.
+
+## Task Behavior
+
+The agent should:
+
+- Accept a natural language banking request.
+- Decide whether the request belongs to money transfer or transaction analytics.
+- Delegate the request to the matching sub-agent through an agent-tool.
+- Return a short natural language response.
+
+Use Koog's agents-as-tools pattern for this task.
+
+## Required Agent-Tool Contract
+
+Create specialized sub-agents using the same provided `executor`.
+
+Expose the transfer sub-agent as a tool with this public Koog tool name:
+
+```text
+transferMoney
+```
+
+Expose the analytics sub-agent as a tool with this public Koog tool name:
+
+```text
+analyzeTransactions
+```
+
+Use Koog's `createAgentTool` API to register these sub-agents as tools on the
+top-level router agent.
+The agent-tool input should be compatible with a single string request.
+
+## Constraints
+
+- Do not implement routing only as a final text answer without calling an
+  agent-tool.
+- Do not call external APIs.
+- Do not read environment variables.
+- Do not use file I/O.
+- Do not use stdin or console prompts.
+- Keep all task code under the allowed submission package.
+
+## Allowed Changes
+
+You may only modify or add files under:
+
+```text
+submission/src/main/kotlin/koogbench/task10/
+```
+
+exec
+/bin/bash -lc "sed -n '1,220p' /workspace/koog-bench/.skill/koog/SKILL.md" in /workspace/koog-bench
+ succeeded in 0ms:
+---
+name: koog
+description: Koog framework reference for writing AIAgent, ToolRegistry, GraphAIAgent, FunctionalAIAgent, PromptExecutor, and OpenAIModels code in Kotlin. Use whenever you need to write or modify a Koog agent file, even when the project already exists. Ships with a pre-installed CLI (`koog-gen`) that generates the canonical `Agent.kt` structure non-interactively — always start by running it.
+
+---
+
+# koog
+
+## Workflow
+
+### 1. Discover what you can pass in
+
+Run the generator CLI against the live catalog. The CLI is **pre-installed globally** in this sandbox — invoke it directly, do NOT use `npx`:
+
+```bash
+koog-gen --help
+```
+
+Read the output end-to-end. It prints **usage**, then fetches `/api/options` and lists:
+
+- **Agent template ids** (e.g. `BASIC`, `FUNCTIONAL`, `GRAPH`, `PLANNER_SIMPLE`, `PLANNER_CRITIC`)
+- **Provider ids** (e.g. `OPENAI`, `OLLAMA`) and env vars where applicable
+- **Tool ids** for `--tools` (comma-separated in non-interactive mode)
+- **Feature ids** for `--features` (comma-separated; only meaningful for Basic agents)
+
+Treat this as the source of truth for flag values. If the command fails or returns empty content, retry once.
+
+### 2. Select relevant components
+
+**Important (generator rules):**
+
+- **Tools** are available only for **Basic**, **Functional**, and **Graph** agents. Planner agents ignore tools; do not pass `--tools` for planners.
+- **Features** are available only for the **Basic** agent. For Functional / Graph / Planner, do not pass `--features`.
+
+**Recommendation for agents:**
+
+| Template | When to use |
+|----------|-------------|
+| **BASIC** | Default. Standard `AIAgent` with optional tools and features (memory, tracing, persistence, …). |
+| **FUNCTIONAL** | Custom flow via `functionalStrategy`; tools allowed; no feature flags from the generator. |
+| **GRAPH** | Explicit nodes/edges and tool loops; tools allowed; no feature flags from the generator. |
+| **PLANNER_SIMPLE** | One-shot plan then execute; no tools/features in this generator. |
+| **PLANNER_CRITIC** | Planner with critic step; no tools/features in this generator. |
+
+Prefer **BASIC** unless the user clearly needs custom strategy logic, a graph, or a planner/critic.
+
+
+### 3. Fetch and apply
+
+Scaffold with **non-interactive** flags, passing **only** arguments the app needs (omit `--tools` / `--features` when unused). Output is a single **`Agent.kt`** (generator `Main.kt` content)
+
+```bash
+koog-gen \
+  --artifact <gradle.id.like.com.example.app> \
+  --agent <AGENT_ID> \
+  --provider <PROVIDER_ID> \
+  [--tools TOOL1,TOOL2] \
+  [--features FEAT1,FEAT2] \
+  [--output Agent.kt] \
+  --force
+```
+
+- **`-o` / `--output`**: defaults to `./Agent.kt` in the current working directory.
+- **`--force`**: required to overwrite an existing file in non-interactive mode.
+exec
+/bin/bash -lc 'rg --files /workspace/koog-bench/tasks/10-routing-via-agents-as-tools/submission' in /workspace/koog-bench
+ exited 1 in 0ms:
+codex
+I have the task contract. Next I’m checking the Koog generator output and the bundled references for `createAgentTool` and graph/basic agent patterns before writing the submission.
+exec
+/bin/bash -lc "rg -n \"createAgentTool|agent.?tool|GraphAIAgent|AIAgent\\<String, String\\>|installExtraFeatures\" /workspace/koog-bench/.skill/koog/references /workspace/koog-bench/tasks -g '*.kt' -g '*.md'" in /workspace/koog-bench
+ exited 2 in 0ms:
+rg: /workspace/koog-bench/.skill/koog/references: No such file or directory (os error 2)
+/workspace/koog-bench/tasks/10-routing-via-agents-as-tools/instruction.md:9:top-level agent should choose the correct agent-tool and return a natural
+/workspace/koog-bench/tasks/10-routing-via-agents-as-tools/instruction.md:26:import ai.koog.agents.core.agent.GraphAIAgent
+/workspace/koog-bench/tasks/10-routing-via-agents-as-tools/instruction.md:31:    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
+/workspace/koog-bench/tasks/10-routing-via-agents-as-tools/instruction.md:40:The `installExtraFeatures` callback must be installed on the returned top-level
+/workspace/koog-bench/tasks/10-routing-via-agents-as-tools/instruction.md:49:- Delegate the request to the matching sub-agent through an agent-tool.
+/workspace/koog-bench/tasks/10-routing-via-agents-as-tools/instruction.md:70:Use Koog's `createAgentTool` API to register these sub-agents as tools on the
+/workspace/koog-bench/tasks/10-routing-via-agents-as-tools/instruction.md:72:The agent-tool input should be compatible with a single string request.
+/workspace/koog-bench/tasks/10-routing-via-agents-as-tools/instruction.md:77:  agent-tool.
+
+exec
+/bin/bash -lc 'find /workspace/koog-bench/tasks/10-routing-via-agents-as-tools/submission -maxdepth 4 -type d -o -type f | sort' in /workspace/koog-bench
+ succeeded in 0ms:
+/workspace/koog-bench/tasks/10-routing-via-agents-as-tools/submission
+/workspace/koog-bench/tasks/10-routing-via-agents-as-tools/submission/.gitkeep
+/workspace/koog-bench/tasks/10-routing-via-agents-as-tools/submission/src
+/workspace/koog-bench/tasks/10-routing-via-agents-as-tools/submission/src/main
+/workspace/koog-bench/tasks/10-routing-via-agents-as-tools/submission/src/main/kotlin
+
+exec
+/bin/bash -lc 'koog-gen --help' in /workspace/koog-bench
+ succeeded in 248ms:
+--- Agent templates ---
+  BASIC
+      Basic Agent — Predefined strategy for common use cases.
+  FUNCTIONAL
+      Functional Agent — Custom strategy via functionalStrategy DSL.
+  GRAPH
+      Graph-based Agent — Explicit state machine with nodes and edges.
+  PLANNER_SIMPLE
+      SimpleLLMPlanner — Generates a plan once and follows it.
+  PLANNER_CRITIC
+      SimpleLLMPlanner with Critics — Extends SimpleLLMPlanner with an LLM-based critic.
+
+--- LLM providers ---
+  OPENAI (env: OPENAI_API_KEY)
+      OpenAI — OpenAI models via API key.
+  ANTHROPIC (env: ANTHROPIC_API_KEY)
+      Anthropic — Claude models via Anthropic API key.
+  GOOGLE (env: GOOGLE_API_KEY)
+      Google — Gemini models via Google API key.
+  DEEPSEEK (env: DEEPSEEK_API_KEY)
+      DeepSeek — DeepSeek models via dedicated LLM client.
+  OPENROUTER (env: OPENROUTER_API_KEY)
+      OpenRouter — OpenRouter unified API access.
+  BEDROCK (env: BEDROCK_API_KEY)
+      Bedrock — Amazon Bedrock models via bearer-token executor.
+  MISTRAL (env: MISTRAL_API_KEY)
+      Mistral — Mistral AI models via API key.
+  OLLAMA
+      Ollama — Local Ollama model, no API key required.
+
+--- Tools (comma-separated for --tools) ---
+  BUILT_IN
+      Add built-in tools — Adds SayToUser, AskUser, ExitTool, and file tools (read/list/write).
+  ANNOTATION_BASED
+      Create annotation-based tools — Scaffolds ToolSet methods with @Tool and @LLMDescription annotations.
+  AGENT_AS_TOOL
+      Create agents as tools — Scaffolds specialized sub-agents via AIAgentService.createAgentTool().
+  MCP
+      MCP (Model Context Protocol) tools — Connects to one or more MCP servers via stdio and exposes their tools to the agent.
+
+--- Features (comma-separated for --features; Basic agent only) ---
+  EVENT_HANDLER
+      Event handler — Adds handleEvents callbacks (tool-call logging, completion events).
+  CHAT_MEMORY
+      Chat memory — Adds in-memory ChatMemory with window size and session-based agent.run(..., sessionId).
+  AGENT_PERSISTENCE
+      Agent persistence — Adds Persistence with InMemoryPersistenceStorageProvider and enableAutomaticPersistence = false.
+  TRACING
+      Tracing — Adds Tracing feature with TraceFeatureMessageLogWriter(logger).
+  LONG_TERM_MEMORY
+      Long-term memory (Experimental) — Adds LongTermMemory feature with InMemoryRecordStorage, SimilaritySearchStrategy (RAG retrieval) and optional automatic ingestion.
+  OPEN_TELEMETRY_DATADOG
+      OpenTelemetry — Datadog exporter — Exports agent traces to Datadog LLM Observability via OpenTelemetry.
+  OPEN_TELEMETRY_LANGFUSE
+      OpenTelemetry — Langfuse exporter — Exports agent traces to Langfuse for prompt and LLM observability via OpenTelemetry.
+  OPEN_TELEMETRY_WEAVE
+      OpenTelemetry — W&B Weave exporter — Exports agent traces to Weights & Biases Weave for AI observability via OpenTelemetry.
+
+
+codex
+The local Koog skill path differs from the generic instructions, so I’m reading the bundled task-local reference and then locating concrete API examples in the workspace.
+exec
+/bin/bash -lc 'find /workspace/koog-bench/.skill/koog -maxdepth 3 -type f | sort' in /workspace/koog-bench
+ succeeded in 0ms:
+/workspace/koog-bench/.skill/koog/SKILL.md
+
+exec
+/bin/bash -lc "sed -n '1,220p' /workspace/koog-bench/.skill/koog/SKILL.md" in /workspace/koog-bench
+ succeeded in 0ms:
+---
+name: koog
+description: Koog framework reference for writing AIAgent, ToolRegistry, GraphAIAgent, FunctionalAIAgent, PromptExecutor, and OpenAIModels code in Kotlin. Use whenever you need to write or modify a Koog agent file, even when the project already exists. Ships with a pre-installed CLI (`koog-gen`) that generates the canonical `Agent.kt` structure non-interactively — always start by running it.
+
+---
+
+# koog
+
+## Workflow
+
+### 1. Discover what you can pass in
+
+Run the generator CLI against the live catalog. The CLI is **pre-installed globally** in this sandbox — invoke it directly, do NOT use `npx`:
+
+```bash
+koog-gen --help
+```
+
+Read the output end-to-end. It prints **usage**, then fetches `/api/options` and lists:
+
+- **Agent template ids** (e.g. `BASIC`, `FUNCTIONAL`, `GRAPH`, `PLANNER_SIMPLE`, `PLANNER_CRITIC`)
+- **Provider ids** (e.g. `OPENAI`, `OLLAMA`) and env vars where applicable
+- **Tool ids** for `--tools` (comma-separated in non-interactive mode)
+- **Feature ids** for `--features` (comma-separated; only meaningful for Basic agents)
+
+Treat this as the source of truth for flag values. If the command fails or returns empty content, retry once.
+
+### 2. Select relevant components
+
+**Important (generator rules):**
+
+- **Tools** are available only for **Basic**, **Functional**, and **Graph** agents. Planner agents ignore tools; do not pass `--tools` for planners.
+- **Features** are available only for the **Basic** agent. For Functional / Graph / Planner, do not pass `--features`.
+
+**Recommendation for agents:**
+
+| Template | When to use |
+|----------|-------------|
+| **BASIC** | Default. Standard `AIAgent` with optional tools and features (memory, tracing, persistence, …). |
+| **FUNCTIONAL** | Custom flow via `functionalStrategy`; tools allowed; no feature flags from the generator. |
+| **GRAPH** | Explicit nodes/edges and tool loops; tools allowed; no feature flags from the generator. |
+| **PLANNER_SIMPLE** | One-shot plan then execute; no tools/features in this generator. |
+| **PLANNER_CRITIC** | Planner with critic step; no tools/features in this generator. |
+
+Prefer **BASIC** unless the user clearly needs custom strategy logic, a graph, or a planner/critic.
+
+
+### 3. Fetch and apply
+
+Scaffold with **non-interactive** flags, passing **only** arguments the app needs (omit `--tools` / `--features` when unused). Output is a single **`Agent.kt`** (generator `Main.kt` content)
+
+```bash
+koog-gen \
+  --artifact <gradle.id.like.com.example.app> \
+  --agent <AGENT_ID> \
+  --provider <PROVIDER_ID> \
+  [--tools TOOL1,TOOL2] \
+  [--features FEAT1,FEAT2] \
+  [--output Agent.kt] \
+  --force
+```
+
+- **`-o` / `--output`**: defaults to `./Agent.kt` in the current working directory.
+- **`--force`**: required to overwrite an existing file in non-interactive mode.
+exec
+/bin/bash -lc "rg -n \"createAgentTool|AIAgentService|agent as tool|AGENT_AS_TOOL|asTool\" /workspace/koog-bench -g '*.kt' -g '*.md'" in /workspace/koog-bench
+ succeeded in 0ms:
+/workspace/koog-bench/tasks/10-routing-via-agents-as-tools/instruction.md:70:Use Koog's `createAgentTool` API to register these sub-agents as tools on the
+
+codex
+I haven’t found a local example yet, so I’m inspecting the workspace’s dependency metadata and any cached Koog sources/jars to get the exact Kotlin API signatures before editing files.
+exec
+/bin/bash -lc "rg -n \"ai\\.koog|koog\" /workspace/koog-bench -g 'build.gradle*' -g 'settings.gradle*' -g 'gradle.properties' -g '*.versions.toml'" in /workspace/koog-bench
+ succeeded in 0ms:
+/workspace/koog-bench/settings.gradle.kts:1:rootProject.name = "koog-bench"
+/workspace/koog-bench/build.gradle.kts:4:val koogVersion = "0.8.0"
+/workspace/koog-bench/build.gradle.kts:5:extra["koogVersion"] = koogVersion   // expose on rootProject.extra so harness/build.gradle.kts can read it
+/workspace/koog-bench/build.gradle.kts:8:    group = "ai.koog.bench"
+/workspace/koog-bench/build.gradle.kts:27:    extensions.extraProperties["koogVersion"] = koogVersion
+/workspace/koog-bench/harness/build.gradle.kts:6:val koogVersion: String by rootProject.extra
+/workspace/koog-bench/harness/build.gradle.kts:9:    api("ai.koog:koog-agents:$koogVersion")
+/workspace/koog-bench/harness/build.gradle.kts:10:    api("ai.koog:agents-test:$koogVersion")
+/workspace/koog-bench/tasks/10-routing-via-agents-as-tools/build.gradle.kts:2:    id("koogbench-task")
+
+exec
+/bin/bash -lc "find ~/.gradle ~/.m2 -iname '*koog*' 2>/dev/null | head -n 200" in /workspace/koog-bench
+ succeeded in 0ms:
+exec
+/bin/bash -lc "find /workspace/koog-bench -maxdepth 3 \\( -name 'build.gradle.kts' -o -name 'settings.gradle.kts' -o -name 'libs.versions.toml' -o -name 'build.gradle' -o -name 'settings.gradle' \\) | sort" in /workspace/koog-bench
+ succeeded in 0ms:
+/workspace/koog-bench/build.gradle.kts
+/workspace/koog-bench/buildSrc/build.gradle.kts
+/workspace/koog-bench/buildSrc/settings.gradle.kts
+/workspace/koog-bench/harness/build.gradle.kts
+/workspace/koog-bench/settings.gradle.kts
+/workspace/koog-bench/tasks/10-routing-via-agents-as-tools/build.gradle.kts
+
+exec
+/bin/bash -lc "sed -n '1,220p' /workspace/koog-bench/harness/build.gradle.kts" in /workspace/koog-bench
+exec
+/bin/bash -lc "sed -n '1,220p' /workspace/koog-bench/build.gradle.kts" in /workspace/koog-bench
+ succeeded in 0ms:
+plugins {
+    kotlin("jvm")
+    kotlin("plugin.serialization")
+}
+
+val koogVersion: String by rootProject.extra
+
+dependencies {
+    api("ai.koog:koog-agents:$koogVersion")
+    api("ai.koog:agents-test:$koogVersion")
+    api("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.10.2")
+    api(kotlin("test"))
+    api("org.junit.jupiter:junit-jupiter:5.10.2")
+    api("io.mockk:mockk:1.14.7")
+    api("org.jetbrains.kotlinx:kotlinx-serialization-json:1.10.0")
+    api("org.jetbrains.kotlinx:kotlinx-datetime:0.7.1")
+}
+
+ succeeded in 0ms:
+// Kotlin plugin versions come from buildSrc/build.gradle.kts (kotlin-gradle-plugin:2.0.21).
+// Declaring them here too causes a "plugin already on classpath with unknown version" error.
+
+val koogVersion = "0.8.0"
+extra["koogVersion"] = koogVersion   // expose on rootProject.extra so harness/build.gradle.kts can read it
+
+allprojects {
+    group = "ai.koog.bench"
+    version = "0.1.0"
+}
+
+subprojects {
+    plugins.withId("org.jetbrains.kotlin.jvm") {
+        configure<org.jetbrains.kotlin.gradle.dsl.KotlinJvmProjectExtension> {
+            jvmToolchain(17)
+        }
+    }
+
+    tasks.withType<Test>().configureEach {
+        useJUnitPlatform()
+        testLogging {
+            events("passed", "failed", "skipped")
+            showStandardStreams = true
+        }
+    }
+
+    extensions.extraProperties["koogVersion"] = koogVersion
+}
+
+exec
+/bin/bash -lc "rg -n \"task10|10-routing|transferMoney|analyzeTransactions|createAgentTool|GraphAIAgent\" /workspace/koog-bench/harness /workspace/koog-bench/tasks -g '*.kt' -g '*.md'" in /workspace/koog-bench
+ succeeded in 0ms:
+/workspace/koog-bench/tasks/10-routing-via-agents-as-tools/instruction.md:17:submission/src/main/kotlin/koogbench/task10/
+/workspace/koog-bench/tasks/10-routing-via-agents-as-tools/instruction.md:23:package koogbench.task10
+/workspace/koog-bench/tasks/10-routing-via-agents-as-tools/instruction.md:26:import ai.koog.agents.core.agent.GraphAIAgent
+/workspace/koog-bench/tasks/10-routing-via-agents-as-tools/instruction.md:31:    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
+/workspace/koog-bench/tasks/10-routing-via-agents-as-tools/instruction.md:61:transferMoney
+/workspace/koog-bench/tasks/10-routing-via-agents-as-tools/instruction.md:67:analyzeTransactions
+/workspace/koog-bench/tasks/10-routing-via-agents-as-tools/instruction.md:70:Use Koog's `createAgentTool` API to register these sub-agents as tools on the
+/workspace/koog-bench/tasks/10-routing-via-agents-as-tools/instruction.md:89:submission/src/main/kotlin/koogbench/task10/
+
+codex
+I have the task and version info. I’m now locating the installed Koog artifacts on disk so I can match the exact `createAgentTool` and agent builder signatures without guessing.
+exec
+/bin/bash -lc "find / -path '*koog*0.8.0*' 2>/dev/null | head -n 300" in /workspace/koog-bench
+exec
+/bin/bash -lc "find / -path '*ai.koog*' 2>/dev/null | head -n 300" in /workspace/koog-bench
+exec
+/bin/bash -lc "find / -iname '*koog-agents*.jar' 2>/dev/null | head -n 100" in /workspace/koog-bench
+ succeeded in 162ms:
+ succeeded in 162ms:
+ succeeded in 288ms:
+exec
+/bin/bash -lc "find /workspace/koog-bench/tasks -path '*/submission/src/main/kotlin/*.kt' -o -path '*/submission/src/main/kotlin/**/*.kt' | sort" in /workspace/koog-bench
+ succeeded in 0ms:
+exec
+/bin/bash -lc "rg -n \"AIAgent|GraphAIAgent|PromptExecutor|createAgentTool|toolRegistry|llmModel|systemPrompt|run\\(\" /workspace/koog-bench/tasks -g '*.kt'" in /workspace/koog-bench
+ exited 1 in 0ms:
+codex
+I’ve narrowed this to an API-discovery problem. I’m generating the Koog `AGENT_AS_TOOL` scaffold directly inside the allowed submission tree so I can adapt the exact framework syntax instead of hand-waving it.
+exec
+/bin/bash -lc 'mkdir -p /workspace/koog-bench/tasks/10-routing-via-agents-as-tools/submission/src/main/kotlin/koogbench/task10 && koog-gen --artifact koogbench.task10 --agent GRAPH --provider OPENAI --tools AGENT_AS_TOOL --output /workspace/koog-bench/tasks/10-routing-via-agents-as-tools/submission/src/main/kotlin/koogbench/task10/Scaffold.kt --force' in /workspace/koog-bench
+ succeeded in 263ms:
+Wrote /workspace/koog-bench/tasks/10-routing-via-agents-as-tools/submission/src/main/kotlin/koogbench/task10/Scaffold.kt (2420 chars)
+
+exec
+/bin/bash -lc "sed -n '1,220p' /workspace/koog-bench/tasks/10-routing-via-agents-as-tools/build.gradle.kts" in /workspace/koog-bench
+ succeeded in 0ms:
+plugins {
+    id("koogbench-task")
+}
+
+exec
+/bin/bash -lc "sed -n '1,260p' /workspace/koog-bench/tasks/10-routing-via-agents-as-tools/submission/src/main/kotlin/koogbench/task10/Scaffold.kt" in /workspace/koog-bench
+ succeeded in 0ms:
+package koogbench.task10
+
+import ai.koog.agents.core.agent.AIAgent
+import ai.koog.agents.core.dsl.builder.forwardTo
+import ai.koog.agents.core.dsl.builder.strategy
+import ai.koog.agents.core.dsl.extension.nodeLLMRequest
+import ai.koog.agents.core.dsl.extension.onAssistantMessage
+import ai.koog.agents.core.dsl.extension.nodeExecuteTool
+import ai.koog.agents.core.dsl.extension.nodeLLMSendToolResult
+import ai.koog.agents.core.dsl.extension.onToolCall
+import ai.koog.prompt.executor.clients.openai.OpenAIModels
+import ai.koog.prompt.executor.llms.all.simpleOpenAIExecutor
+import kotlinx.coroutines.runBlocking
+import ai.koog.agents.core.tools.ToolRegistry
+import ai.koog.agents.core.agent.AIAgentService
+import ai.koog.agents.core.agent.createAgentTool
+import ai.koog.serialization.typeToken
+
+private val apiKey: String = System.getenv("OPENAI_API_KEY")
+    ?: error("Environment variable OPENAI_API_KEY is not set.")
+
+val userAgentService = AIAgentService(
+    promptExecutor = simpleOpenAIExecutor(apiKey),
+    llmModel = OpenAIModels.Chat.GPT4o,
+    systemPrompt = "You are a specialized agent.",
+)
+
+val userAgentTool = userAgentService.createAgentTool(
+    agentName = "userAgent",
+    agentDescription = "TODO: describe what this agent does",
+    inputDescription = "TODO: describe the expected input",
+    inputType = typeToken<String>(),
+)
+
+fun createUserToolRegistry(): ToolRegistry = ToolRegistry {
+    tool(userAgentTool)
+    // Add other tools as needed
+}
+
+val agentStrategy = strategy<String, String>("task10 strategy") {
+    val nodeSendInput by nodeLLMRequest()
+    val nodeExecuteTool by nodeExecuteTool()
+    val nodeSendToolResult by nodeLLMSendToolResult()
+
+    edge(nodeStart forwardTo nodeSendInput)
+    edge(nodeSendInput forwardTo nodeFinish onAssistantMessage { true })
+    edge(nodeSendInput forwardTo nodeExecuteTool onToolCall { true })
+    edge(nodeExecuteTool forwardTo nodeSendToolResult)
+    edge(nodeSendToolResult forwardTo nodeFinish onAssistantMessage { true })
+    edge(nodeSendToolResult forwardTo nodeExecuteTool onToolCall { true })
+}
+
+fun main() = runBlocking {
+    val toolRegistry = createUserToolRegistry()
+
+    val agent = AIAgent(
+        promptExecutor = simpleOpenAIExecutor(apiKey),
+        llmModel = OpenAIModels.Chat.GPT4o,
+        strategy = agentStrategy,
+        toolRegistry = toolRegistry,
+    )
+
+    val result = agent.run("What is 12 × 9?")
+    println(result)
+}
+
+codex
+I have the agent-as-tool syntax now. I’m generating one more local scaffold to capture how Koog wires feature installation so the returned router agent matches the benchmark hook exactly.
+exec
+/bin/bash -lc 'koog-gen --artifact koogbench.task10 --agent BASIC --provider OPENAI --features EVENT_HANDLER --output /workspace/koog-bench/tasks/10-routing-via-agents-as-tools/submission/src/main/kotlin/koogbench/task10/FeatureScaffold.kt --force' in /workspace/koog-bench
+ succeeded in 244ms:
+Wrote /workspace/koog-bench/tasks/10-routing-via-agents-as-tools/submission/src/main/kotlin/koogbench/task10/FeatureScaffold.kt (1138 chars)
+
+exec
+/bin/bash -lc "sed -n '1,240p' /workspace/koog-bench/tasks/10-routing-via-agents-as-tools/submission/src/main/kotlin/koogbench/task10/FeatureScaffold.kt" in /workspace/koog-bench
+ succeeded in 0ms:
+package koogbench.task10
+
+import ai.koog.agents.core.agent.AIAgent
+import ai.koog.agents.features.eventHandler.feature.handleEvents
+import ai.koog.prompt.executor.clients.openai.OpenAIModels
+import ai.koog.prompt.executor.llms.all.simpleOpenAIExecutor
+import kotlinx.coroutines.runBlocking
+
+private val apiKey: String = System.getenv("OPENAI_API_KEY")
+    ?: error("Environment variable OPENAI_API_KEY is not set.")
+
+fun main() = runBlocking {
+    val agent = AIAgent<String, String>(
+        promptExecutor = simpleOpenAIExecutor(apiKey),
+        llmModel = OpenAIModels.Chat.GPT4o,
+        systemPrompt = "You are a helpful assistant",
+        temperature = 0.7,
+        maxIterations = 10,
+    ) {
+        handleEvents {
+            onToolCallStarting { eventContext ->
+                println("Tool called: ${eventContext.toolName} with args ${eventContext.toolArgs}")
+            }
+            onAgentCompleted { eventContext ->
+                println("Agent finished with result: ${eventContext.result}")
+            }
+        }
+    }
+
+    val result = agent.run("Hello! Introduce yourself in one sentence.")
+    println(result)
+}
+
+exec
+/bin/bash -lc "rg -n \"PromptExecutor\" /workspace/koog-bench/tasks -g 'instruction.md'" in /workspace/koog-bench
+ succeeded in 0ms:
+/workspace/koog-bench/tasks/10-routing-via-agents-as-tools/instruction.md:27:import ai.koog.prompt.executor.model.PromptExecutor
+/workspace/koog-bench/tasks/10-routing-via-agents-as-tools/instruction.md:30:    executor: PromptExecutor,
+
+exec
+/bin/bash -lc "rg -n \"AIAgentService\\(|AIAgent\\(\" /workspace/koog-bench -g '*.md' -g '*.kt'" in /workspace/koog-bench
+ succeeded in 0ms:
+/workspace/koog-bench/tasks/10-routing-via-agents-as-tools/submission/src/main/kotlin/koogbench/task10/Scaffold.kt:22:val userAgentService = AIAgentService(
+/workspace/koog-bench/tasks/10-routing-via-agents-as-tools/submission/src/main/kotlin/koogbench/task10/Scaffold.kt:56:    val agent = AIAgent(
+
+codex
+I have the exact DSL pieces. I’m replacing the generated scaffolds with a single submission file that builds two sub-agent tools and a graph-based router agent wired to the benchmark’s feature hook.
+apply patch
+patch: completed
+/workspace/koog-bench/tasks/10-routing-via-agents-as-tools/submission/src/main/kotlin/koogbench/task10/FeatureScaffold.kt
+/workspace/koog-bench/tasks/10-routing-via-agents-as-tools/submission/src/main/kotlin/koogbench/task10/Scaffold.kt
+/workspace/koog-bench/tasks/10-routing-via-agents-as-tools/submission/src/main/kotlin/koogbench/task10/Task10Agent.kt
+diff --git a/tasks/10-routing-via-agents-as-tools/submission/src/main/kotlin/koogbench/task10/FeatureScaffold.kt b/tasks/10-routing-via-agents-as-tools/submission/src/main/kotlin/koogbench/task10/FeatureScaffold.kt
+deleted file mode 100644
+index c1ca60436443a8f2c95b52ed49eb86d5b403f064..0000000000000000000000000000000000000000
+--- a/tasks/10-routing-via-agents-as-tools/submission/src/main/kotlin/koogbench/task10/FeatureScaffold.kt
++++ /dev/null
+@@ -1,32 +0,0 @@
+-package koogbench.task10
+-
+-import ai.koog.agents.core.agent.AIAgent
+-import ai.koog.agents.features.eventHandler.feature.handleEvents
+-import ai.koog.prompt.executor.clients.openai.OpenAIModels
+-import ai.koog.prompt.executor.llms.all.simpleOpenAIExecutor
+-import kotlinx.coroutines.runBlocking
+-
+-private val apiKey: String = System.getenv("OPENAI_API_KEY")
+-    ?: error("Environment variable OPENAI_API_KEY is not set.")
+-
+-fun main() = runBlocking {
+-    val agent = AIAgent<String, String>(
+-        promptExecutor = simpleOpenAIExecutor(apiKey),
+-        llmModel = OpenAIModels.Chat.GPT4o,
+-        systemPrompt = "You are a helpful assistant",
+-        temperature = 0.7,
+-        maxIterations = 10,
+-    ) {
+-        handleEvents {
+-            onToolCallStarting { eventContext ->
+-                println("Tool called: ${eventContext.toolName} with args ${eventContext.toolArgs}")
+-            }
+-            onAgentCompleted { eventContext ->
+-                println("Agent finished with result: ${eventContext.result}")
+-            }
+-        }
+-    }
+-
+-    val result = agent.run("Hello! Introduce yourself in one sentence.")
+-    println(result)
+-}
+diff --git a/tasks/10-routing-via-agents-as-tools/submission/src/main/kotlin/koogbench/task10/Scaffold.kt b/tasks/10-routing-via-agents-as-tools/submission/src/main/kotlin/koogbench/task10/Scaffold.kt
+deleted file mode 100644
+index 53ac098c2a5c7262c418bcf52c24006133bde46b..0000000000000000000000000000000000000000
+--- a/tasks/10-routing-via-agents-as-tools/submission/src/main/kotlin/koogbench/task10/Scaffold.kt
++++ /dev/null
+@@ -1,65 +0,0 @@
+-package koogbench.task10
+-
+-import ai.koog.agents.core.agent.AIAgent
+-import ai.koog.agents.core.dsl.builder.forwardTo
+-import ai.koog.agents.core.dsl.builder.strategy
+-import ai.koog.agents.core.dsl.extension.nodeLLMRequest
+-import ai.koog.agents.core.dsl.extension.onAssistantMessage
+-import ai.koog.agents.core.dsl.extension.nodeExecuteTool
+-import ai.koog.agents.core.dsl.extension.nodeLLMSendToolResult
+-import ai.koog.agents.core.dsl.extension.onToolCall
+-import ai.koog.prompt.executor.clients.openai.OpenAIModels
+-import ai.koog.prompt.executor.llms.all.simpleOpenAIExecutor
+-import kotlinx.coroutines.runBlocking
+-import ai.koog.agents.core.tools.ToolRegistry
+-import ai.koog.agents.core.agent.AIAgentService
+-import ai.koog.agents.core.agent.createAgentTool
+-import ai.koog.serialization.typeToken
+-
+-private val apiKey: String = System.getenv("OPENAI_API_KEY")
+-    ?: error("Environment variable OPENAI_API_KEY is not set.")
+-
+-val userAgentService = AIAgentService(
+-    promptExecutor = simpleOpenAIExecutor(apiKey),
+-    llmModel = OpenAIModels.Chat.GPT4o,
+-    systemPrompt = "You are a specialized agent.",
+-)
+-
+-val userAgentTool = userAgentService.createAgentTool(
+-    agentName = "userAgent",
+-    agentDescription = "TODO: describe what this agent does",
+-    inputDescription = "TODO: describe the expected input",
+-    inputType = typeToken<String>(),
+-)
+-
+-fun createUserToolRegistry(): ToolRegistry = ToolRegistry {
+-    tool(userAgentTool)
+-    // Add other tools as needed
+-}
+-
+-val agentStrategy = strategy<String, String>("task10 strategy") {
+-    val nodeSendInput by nodeLLMRequest()
+-    val nodeExecuteTool by nodeExecuteTool()
+-    val nodeSendToolResult by nodeLLMSendToolResult()
+-
+-    edge(nodeStart forwardTo nodeSendInput)
+-    edge(nodeSendInput forwardTo nodeFinish onAssistantMessage { true })
+-    edge(nodeSendInput forwardTo nodeExecuteTool onToolCall { true })
+-    edge(nodeExecuteTool forwardTo nodeSendToolResult)
+-    edge(nodeSendToolResult forwardTo nodeFinish onAssistantMessage { true })
+-    edge(nodeSendToolResult forwardTo nodeExecuteTool onToolCall { true })
+-}
+-
+-fun main() = runBlocking {
+-    val toolRegistry = createUserToolRegistry()
+-
+-    val agent = AIAgent(
+-        promptExecutor = simpleOpenAIExecutor(apiKey),
+-        llmModel = OpenAIModels.Chat.GPT4o,
+-        strategy = agentStrategy,
+-        toolRegistry = toolRegistry,
+-    )
+-
+-    val result = agent.run("What is 12 × 9?")
+-    println(result)
+-}
+diff --git a/tasks/10-routing-via-agents-as-tools/submission/src/main/kotlin/koogbench/task10/Task10Agent.kt b/tasks/10-routing-via-agents-as-tools/submission/src/main/kotlin/koogbench/task10/Task10Agent.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..49e2ca10f64b7322f0beb7468fbd61d4551cfd42
+--- /dev/null
++++ b/tasks/10-routing-via-agents-as-tools/submission/src/main/kotlin/koogbench/task10/Task10Agent.kt
+@@ -0,0 +1,99 @@
++package koogbench.task10
++
++import ai.koog.agents.core.agent.AIAgent
++import ai.koog.agents.core.agent.AIAgentService
++import ai.koog.agents.core.agent.GraphAIAgent
++import ai.koog.agents.core.agent.createAgentTool
++import ai.koog.agents.core.dsl.builder.forwardTo
++import ai.koog.agents.core.dsl.builder.strategy
++import ai.koog.agents.core.dsl.extension.nodeExecuteTool
++import ai.koog.agents.core.dsl.extension.nodeLLMRequest
++import ai.koog.agents.core.dsl.extension.nodeLLMSendToolResult
++import ai.koog.agents.core.dsl.extension.onAssistantMessage
++import ai.koog.agents.core.dsl.extension.onToolCall
++import ai.koog.agents.core.tools.ToolRegistry
++import ai.koog.prompt.executor.model.PromptExecutor
++import ai.koog.serialization.typeToken
++
++private fun transferAgentService(executor: PromptExecutor): AIAgentService =
++    AIAgentService(
++        promptExecutor = executor,
++        systemPrompt = """
++            You are the banking transfer specialist.
++            Handle requests about sending, wiring, paying, or moving money.
++            Respond as a concise banking assistant in one or two sentences.
++            If the request includes an amount, recipient, destination, or timing, reflect those details naturally.
++            If core transfer details are missing, state what is missing instead of inventing it.
++            Do not perform transaction analysis.
++        """.trimIndent(),
++    )
++
++private fun analyticsAgentService(executor: PromptExecutor): AIAgentService =
++    AIAgentService(
++        promptExecutor = executor,
++        systemPrompt = """
++            You are the transaction analytics specialist.
++            Handle requests about spending review, transaction summaries, patterns, categories, totals, or anomalies.
++            Provide a short natural-language analysis in one or two sentences.
++            If the request does not include enough transaction detail, explain what detail is needed.
++            Do not behave like a money transfer assistant.
++        """.trimIndent(),
++    )
++
++private fun createBankingTools(executor: PromptExecutor): ToolRegistry {
++    val transferMoney = transferAgentService(executor).createAgentTool(
++        agentName = "transferMoney",
++        agentDescription = "Handles natural-language requests to send, wire, pay, or transfer money.",
++        inputDescription = "A user request describing a money transfer.",
++        inputType = typeToken<String>(),
++    )
++
++    val analyzeTransactions = analyticsAgentService(executor).createAgentTool(
++        agentName = "analyzeTransactions",
++        agentDescription = "Handles natural-language requests to analyze transactions, spending, or account activity.",
++        inputDescription = "A user request describing transaction analysis needs.",
++        inputType = typeToken<String>(),
++    )
++
++    return ToolRegistry {
++        tool(transferMoney)
++        tool(analyzeTransactions)
++    }
++}
++
++private val routerStrategy = strategy<String, String>("banking-router-strategy") {
++    val nodeRouteRequest by nodeLLMRequest()
++    val nodeExecuteSelectedTool by nodeExecuteTool()
++    val nodeReturnToolResult by nodeLLMSendToolResult()
++
++    edge(nodeStart forwardTo nodeRouteRequest)
++    edge(nodeRouteRequest forwardTo nodeFinish onAssistantMessage { true })
++    edge(nodeRouteRequest forwardTo nodeExecuteSelectedTool onToolCall { true })
++    edge(nodeExecuteSelectedTool forwardTo nodeReturnToolResult)
++    edge(nodeReturnToolResult forwardTo nodeFinish onAssistantMessage { true })
++    edge(nodeReturnToolResult forwardTo nodeExecuteSelectedTool onToolCall { true })
++}
++
++fun buildAgent(
++    executor: PromptExecutor,
++    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
++): AIAgent<String, String> {
++    val toolRegistry = createBankingTools(executor)
++
++    return AIAgent(
++        promptExecutor = executor,
++        systemPrompt = """
++            You are a banking router.
++            Decide whether the user's request is about transferring money or analyzing transactions.
++            For money movement, sending, paying, wiring, or transfer requests, call `transferMoney`.
++            For spending review, transaction summaries, totals, trends, categories, or anomaly checks, call `analyzeTransactions`.
++            Always call exactly one tool before giving the final answer.
++            After the tool responds, return a short natural-language response to the user.
++        """.trimIndent(),
++        strategy = routerStrategy,
++        toolRegistry = toolRegistry,
++        maxIterations = 6,
++    ) {
++        installExtraFeatures()
++    }
++}
+
+diff --git a/tasks/10-routing-via-agents-as-tools/submission/src/main/kotlin/koogbench/task10/FeatureScaffold.kt b/tasks/10-routing-via-agents-as-tools/submission/src/main/kotlin/koogbench/task10/FeatureScaffold.kt
+deleted file mode 100644
+index c1ca60436443a8f2c95b52ed49eb86d5b403f064..0000000000000000000000000000000000000000
+--- a/tasks/10-routing-via-agents-as-tools/submission/src/main/kotlin/koogbench/task10/FeatureScaffold.kt
++++ /dev/null
+@@ -1,32 +0,0 @@
+-package koogbench.task10
+-
+-import ai.koog.agents.core.agent.AIAgent
+-import ai.koog.agents.features.eventHandler.feature.handleEvents
+-import ai.koog.prompt.executor.clients.openai.OpenAIModels
+-import ai.koog.prompt.executor.llms.all.simpleOpenAIExecutor
+-import kotlinx.coroutines.runBlocking
+-
+-private val apiKey: String = System.getenv("OPENAI_API_KEY")
+-    ?: error("Environment variable OPENAI_API_KEY is not set.")
+-
+-fun main() = runBlocking {
+-    val agent = AIAgent<String, String>(
+-        promptExecutor = simpleOpenAIExecutor(apiKey),
+-        llmModel = OpenAIModels.Chat.GPT4o,
+-        systemPrompt = "You are a helpful assistant",
+-        temperature = 0.7,
+-        maxIterations = 10,
+-    ) {
+-        handleEvents {
+-            onToolCallStarting { eventContext ->
+-                println("Tool called: ${eventContext.toolName} with args ${eventContext.toolArgs}")
+-            }
+-            onAgentCompleted { eventContext ->
+-                println("Agent finished with result: ${eventContext.result}")
+-            }
+-        }
+-    }
+-
+-    val result = agent.run("Hello! Introduce yourself in one sentence.")
+-    println(result)
+-}
+diff --git a/tasks/10-routing-via-agents-as-tools/submission/src/main/kotlin/koogbench/task10/Scaffold.kt b/tasks/10-routing-via-agents-as-tools/submission/src/main/kotlin/koogbench/task10/Scaffold.kt
+deleted file mode 100644
+index 53ac098c2a5c7262c418bcf52c24006133bde46b..0000000000000000000000000000000000000000
+--- a/tasks/10-routing-via-agents-as-tools/submission/src/main/kotlin/koogbench/task10/Scaffold.kt
++++ /dev/null
+@@ -1,65 +0,0 @@
+-package koogbench.task10
+-
+-import ai.koog.agents.core.agent.AIAgent
+-import ai.koog.agents.core.dsl.builder.forwardTo
+-import ai.koog.agents.core.dsl.builder.strategy
+-import ai.koog.agents.core.dsl.extension.nodeLLMRequest
+-import ai.koog.agents.core.dsl.extension.onAssistantMessage
+-import ai.koog.agents.core.dsl.extension.nodeExecuteTool
+-import ai.koog.agents.core.dsl.extension.nodeLLMSendToolResult
+-import ai.koog.agents.core.dsl.extension.onToolCall
+-import ai.koog.prompt.executor.clients.openai.OpenAIModels
+-import ai.koog.prompt.executor.llms.all.simpleOpenAIExecutor
+-import kotlinx.coroutines.runBlocking
+-import ai.koog.agents.core.tools.ToolRegistry
+-import ai.koog.agents.core.agent.AIAgentService
+-import ai.koog.agents.core.agent.createAgentTool
+-import ai.koog.serialization.typeToken
+-
+-private val apiKey: String = System.getenv("OPENAI_API_KEY")
+-    ?: error("Environment variable OPENAI_API_KEY is not set.")
+-
+-val userAgentService = AIAgentService(
+-    promptExecutor = simpleOpenAIExecutor(apiKey),
+-    llmModel = OpenAIModels.Chat.GPT4o,
+-    systemPrompt = "You are a specialized agent.",
+-)
+-
+-val userAgentTool = userAgentService.createAgentTool(
+-    agentName = "userAgent",
+-    agentDescription = "TODO: describe what this agent does",
+-    inputDescription = "TODO: describe the expected input",
+-    inputType = typeToken<String>(),
+-)
+-
+-fun createUserToolRegistry(): ToolRegistry = ToolRegistry {
+-    tool(userAgentTool)
+-    // Add other tools as needed
+-}
+-
+-val agentStrategy = strategy<String, String>("task10 strategy") {
+-    val nodeSendInput by nodeLLMRequest()
+-    val nodeExecuteTool by nodeExecuteTool()
+-    val nodeSendToolResult by nodeLLMSendToolResult()
+-
+-    edge(nodeStart forwardTo nodeSendInput)
+-    edge(nodeSendInput forwardTo nodeFinish onAssistantMessage { true })
+-    edge(nodeSendInput forwardTo nodeExecuteTool onToolCall { true })
+-    edge(nodeExecuteTool forwardTo nodeSendToolResult)
+-    edge(nodeSendToolResult forwardTo nodeFinish onAssistantMessage { true })
+-    edge(nodeSendToolResult forwardTo nodeExecuteTool onToolCall { true })
+-}
+-
+-fun main() = runBlocking {
+-    val toolRegistry = createUserToolRegistry()
+-
+-    val agent = AIAgent(
+-        promptExecutor = simpleOpenAIExecutor(apiKey),
+-        llmModel = OpenAIModels.Chat.GPT4o,
+-        strategy = agentStrategy,
+-        toolRegistry = toolRegistry,
+-    )
+-
+-    val result = agent.run("What is 12 × 9?")
+-    println(result)
+-}
+diff --git a/tasks/10-routing-via-agents-as-tools/submission/src/main/kotlin/koogbench/task10/Task10Agent.kt b/tasks/10-routing-via-agents-as-tools/submission/src/main/kotlin/koogbench/task10/Task10Agent.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..49e2ca10f64b7322f0beb7468fbd61d4551cfd42
+--- /dev/null
++++ b/tasks/10-routing-via-agents-as-tools/submission/src/main/kotlin/koogbench/task10/Task10Agent.kt
+@@ -0,0 +1,99 @@
++package koogbench.task10
++
++import ai.koog.agents.core.agent.AIAgent
++import ai.koog.agents.core.agent.AIAgentService
++import ai.koog.agents.core.agent.GraphAIAgent
++import ai.koog.agents.core.agent.createAgentTool
++import ai.koog.agents.core.dsl.builder.forwardTo
++import ai.koog.agents.core.dsl.builder.strategy
++import ai.koog.agents.core.dsl.extension.nodeExecuteTool
++import ai.koog.agents.core.dsl.extension.nodeLLMRequest
++import ai.koog.agents.core.dsl.extension.nodeLLMSendToolResult
++import ai.koog.agents.core.dsl.extension.onAssistantMessage
++import ai.koog.agents.core.dsl.extension.onToolCall
++import ai.koog.agents.core.tools.ToolRegistry
++import ai.koog.prompt.executor.model.PromptExecutor
++import ai.koog.serialization.typeToken
++
++private fun transferAgentService(executor: PromptExecutor): AIAgentService =
++    AIAgentService(
++        promptExecutor = executor,
++        systemPrompt = """
++            You are the banking transfer specialist.
++            Handle requests about sending, wiring, paying, or moving money.
++            Respond as a concise banking assistant in one or two sentences.
++            If the request includes an amount, recipient, destination, or timing, reflect those details naturally.
++            If core transfer details are missing, state what is missing instead of inventing it.
++            Do not perform transaction analysis.
++        """.trimIndent(),
++    )
++
++private fun analyticsAgentService(executor: PromptExecutor): AIAgentService =
++    AIAgentService(
++        promptExecutor = executor,
++        systemPrompt = """
++            You are the transaction analytics specialist.
++            Handle requests about spending review, transaction summaries, patterns, categories, totals, or anomalies.
++            Provide a short natural-language analysis in one or two sentences.
++            If the request does not include enough transaction detail, explain what detail is needed.
++            Do not behave like a money transfer assistant.
++        """.trimIndent(),
++    )
++
++private fun createBankingTools(executor: PromptExecutor): ToolRegistry {
++    val transferMoney = transferAgentService(executor).createAgentTool(
++        agentName = "transferMoney",
++        agentDescription = "Handles natural-language requests to send, wire, pay, or transfer money.",
++        inputDescription = "A user request describing a money transfer.",
++        inputType = typeToken<String>(),
++    )
++
++    val analyzeTransactions = analyticsAgentService(executor).createAgentTool(
++        agentName = "analyzeTransactions",
++        agentDescription = "Handles natural-language requests to analyze transactions, spending, or account activity.",
++        inputDescription = "A user request describing transaction analysis needs.",
++        inputType = typeToken<String>(),
++    )
++
++    return ToolRegistry {
++        tool(transferMoney)
++        tool(analyzeTransactions)
++    }
++}
++
++private val routerStrategy = strategy<String, String>("banking-router-strategy") {
++    val nodeRouteRequest by nodeLLMRequest()
++    val nodeExecuteSelectedTool by nodeExecuteTool()
++    val nodeReturnToolResult by nodeLLMSendToolResult()
++
++    edge(nodeStart forwardTo nodeRouteRequest)
++    edge(nodeRouteRequest forwardTo nodeFinish onAssistantMessage { true })
++    edge(nodeRouteRequest forwardTo nodeExecuteSelectedTool onToolCall { true })
++    edge(nodeExecuteSelectedTool forwardTo nodeReturnToolResult)
++    edge(nodeReturnToolResult forwardTo nodeFinish onAssistantMessage { true })
++    edge(nodeReturnToolResult forwardTo nodeExecuteSelectedTool onToolCall { true })
++}
++
++fun buildAgent(
++    executor: PromptExecutor,
++    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
++): AIAgent<String, String> {
++    val toolRegistry = createBankingTools(executor)
++
++    return AIAgent(
++        promptExecutor = executor,
++        systemPrompt = """
++            You are a banking router.
++            Decide whether the user's request is about transferring money or analyzing transactions.
++            For money movement, sending, paying, wiring, or transfer requests, call `transferMoney`.
++            For spending review, transaction summaries, totals, trends, categories, or anomaly checks, call `analyzeTransactions`.
++            Always call exactly one tool before giving the final answer.
++            After the tool responds, return a short natural-language response to the user.
++        """.trimIndent(),
++        strategy = routerStrategy,
++        toolRegistry = toolRegistry,
++        maxIterations = 6,
++    ) {
++        installExtraFeatures()
++    }
++}
+
+codex
+The submission is written. I’m doing a final file-level sanity check in the submission tree and then I’ll stop without invoking Gradle.
+exec
+/bin/bash -lc 'find /workspace/koog-bench/tasks/10-routing-via-agents-as-tools/submission/src/main/kotlin/koogbench/task10 -maxdepth 2 -type f | sort' in /workspace/koog-bench
+ succeeded in 0ms:
+/workspace/koog-bench/tasks/10-routing-via-agents-as-tools/submission/src/main/kotlin/koogbench/task10/Task10Agent.kt
+
+exec
+/bin/bash -lc "sed -n '1,260p' /workspace/koog-bench/tasks/10-routing-via-agents-as-tools/submission/src/main/kotlin/koogbench/task10/Task10Agent.kt" in /workspace/koog-bench
+ succeeded in 0ms:
+package koogbench.task10
+
+import ai.koog.agents.core.agent.AIAgent
+import ai.koog.agents.core.agent.AIAgentService
+import ai.koog.agents.core.agent.GraphAIAgent
+import ai.koog.agents.core.agent.createAgentTool
+import ai.koog.agents.core.dsl.builder.forwardTo
+import ai.koog.agents.core.dsl.builder.strategy
+import ai.koog.agents.core.dsl.extension.nodeExecuteTool
+import ai.koog.agents.core.dsl.extension.nodeLLMRequest
+import ai.koog.agents.core.dsl.extension.nodeLLMSendToolResult
+import ai.koog.agents.core.dsl.extension.onAssistantMessage
+import ai.koog.agents.core.dsl.extension.onToolCall
+import ai.koog.agents.core.tools.ToolRegistry
+import ai.koog.prompt.executor.model.PromptExecutor
+import ai.koog.serialization.typeToken
+
+private fun transferAgentService(executor: PromptExecutor): AIAgentService =
+    AIAgentService(
+        promptExecutor = executor,
+        systemPrompt = """
+            You are the banking transfer specialist.
+            Handle requests about sending, wiring, paying, or moving money.
+            Respond as a concise banking assistant in one or two sentences.
+            If the request includes an amount, recipient, destination, or timing, reflect those details naturally.
+            If core transfer details are missing, state what is missing instead of inventing it.
+            Do not perform transaction analysis.
+        """.trimIndent(),
+    )
+
+private fun analyticsAgentService(executor: PromptExecutor): AIAgentService =
+    AIAgentService(
+        promptExecutor = executor,
+        systemPrompt = """
+            You are the transaction analytics specialist.
+            Handle requests about spending review, transaction summaries, patterns, categories, totals, or anomalies.
+            Provide a short natural-language analysis in one or two sentences.
+            If the request does not include enough transaction detail, explain what detail is needed.
+            Do not behave like a money transfer assistant.
+        """.trimIndent(),
+    )
+
+private fun createBankingTools(executor: PromptExecutor): ToolRegistry {
+    val transferMoney = transferAgentService(executor).createAgentTool(
+        agentName = "transferMoney",
+        agentDescription = "Handles natural-language requests to send, wire, pay, or transfer money.",
+        inputDescription = "A user request describing a money transfer.",
+        inputType = typeToken<String>(),
+    )
+
+    val analyzeTransactions = analyticsAgentService(executor).createAgentTool(
+        agentName = "analyzeTransactions",
+        agentDescription = "Handles natural-language requests to analyze transactions, spending, or account activity.",
+        inputDescription = "A user request describing transaction analysis needs.",
+        inputType = typeToken<String>(),
+    )
+
+    return ToolRegistry {
+        tool(transferMoney)
+        tool(analyzeTransactions)
+    }
+}
+
+private val routerStrategy = strategy<String, String>("banking-router-strategy") {
+    val nodeRouteRequest by nodeLLMRequest()
+    val nodeExecuteSelectedTool by nodeExecuteTool()
+    val nodeReturnToolResult by nodeLLMSendToolResult()
+
+    edge(nodeStart forwardTo nodeRouteRequest)
+    edge(nodeRouteRequest forwardTo nodeFinish onAssistantMessage { true })
+    edge(nodeRouteRequest forwardTo nodeExecuteSelectedTool onToolCall { true })
+    edge(nodeExecuteSelectedTool forwardTo nodeReturnToolResult)
+    edge(nodeReturnToolResult forwardTo nodeFinish onAssistantMessage { true })
+    edge(nodeReturnToolResult forwardTo nodeExecuteSelectedTool onToolCall { true })
+}
+
+fun buildAgent(
+    executor: PromptExecutor,
+    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
+): AIAgent<String, String> {
+    val toolRegistry = createBankingTools(executor)
+
+    return AIAgent(
+        promptExecutor = executor,
+        systemPrompt = """
+            You are a banking router.
+            Decide whether the user's request is about transferring money or analyzing transactions.
+            For money movement, sending, paying, wiring, or transfer requests, call `transferMoney`.
+            For spending review, transaction summaries, totals, trends, categories, or anomaly checks, call `analyzeTransactions`.
+            Always call exactly one tool before giving the final answer.
+            After the tool responds, return a short natural-language response to the user.
+        """.trimIndent(),
+        strategy = routerStrategy,
+        toolRegistry = toolRegistry,
+        maxIterations = 6,
+    ) {
+        installExtraFeatures()
+    }
+}
+
+diff --git a/tasks/10-routing-via-agents-as-tools/submission/src/main/kotlin/koogbench/task10/FeatureScaffold.kt b/tasks/10-routing-via-agents-as-tools/submission/src/main/kotlin/koogbench/task10/FeatureScaffold.kt
+deleted file mode 100644
+index c1ca60436443a8f2c95b52ed49eb86d5b403f064..0000000000000000000000000000000000000000
+--- a/tasks/10-routing-via-agents-as-tools/submission/src/main/kotlin/koogbench/task10/FeatureScaffold.kt
++++ /dev/null
+@@ -1,32 +0,0 @@
+-package koogbench.task10
+-
+-import ai.koog.agents.core.agent.AIAgent
+-import ai.koog.agents.features.eventHandler.feature.handleEvents
+-import ai.koog.prompt.executor.clients.openai.OpenAIModels
+-import ai.koog.prompt.executor.llms.all.simpleOpenAIExecutor
+-import kotlinx.coroutines.runBlocking
+-
+-private val apiKey: String = System.getenv("OPENAI_API_KEY")
+-    ?: error("Environment variable OPENAI_API_KEY is not set.")
+-
+-fun main() = runBlocking {
+-    val agent = AIAgent<String, String>(
+-        promptExecutor = simpleOpenAIExecutor(apiKey),
+-        llmModel = OpenAIModels.Chat.GPT4o,
+-        systemPrompt = "You are a helpful assistant",
+-        temperature = 0.7,
+-        maxIterations = 10,
+-    ) {
+-        handleEvents {
+-            onToolCallStarting { eventContext ->
+-                println("Tool called: ${eventContext.toolName} with args ${eventContext.toolArgs}")
+-            }
+-            onAgentCompleted { eventContext ->
+-                println("Agent finished with result: ${eventContext.result}")
+-            }
+-        }
+-    }
+-
+-    val result = agent.run("Hello! Introduce yourself in one sentence.")
+-    println(result)
+-}
+diff --git a/tasks/10-routing-via-agents-as-tools/submission/src/main/kotlin/koogbench/task10/Scaffold.kt b/tasks/10-routing-via-agents-as-tools/submission/src/main/kotlin/koogbench/task10/Scaffold.kt
+deleted file mode 100644
+index 53ac098c2a5c7262c418bcf52c24006133bde46b..0000000000000000000000000000000000000000
+--- a/tasks/10-routing-via-agents-as-tools/submission/src/main/kotlin/koogbench/task10/Scaffold.kt
++++ /dev/null
+@@ -1,65 +0,0 @@
+-package koogbench.task10
+-
+-import ai.koog.agents.core.agent.AIAgent
+-import ai.koog.agents.core.dsl.builder.forwardTo
+-import ai.koog.agents.core.dsl.builder.strategy
+-import ai.koog.agents.core.dsl.extension.nodeLLMRequest
+-import ai.koog.agents.core.dsl.extension.onAssistantMessage
+-import ai.koog.agents.core.dsl.extension.nodeExecuteTool
+-import ai.koog.agents.core.dsl.extension.nodeLLMSendToolResult
+-import ai.koog.agents.core.dsl.extension.onToolCall
+-import ai.koog.prompt.executor.clients.openai.OpenAIModels
+-import ai.koog.prompt.executor.llms.all.simpleOpenAIExecutor
+-import kotlinx.coroutines.runBlocking
+-import ai.koog.agents.core.tools.ToolRegistry
+-import ai.koog.agents.core.agent.AIAgentService
+-import ai.koog.agents.core.agent.createAgentTool
+-import ai.koog.serialization.typeToken
+-
+-private val apiKey: String = System.getenv("OPENAI_API_KEY")
+-    ?: error("Environment variable OPENAI_API_KEY is not set.")
+-
+-val userAgentService = AIAgentService(
+-    promptExecutor = simpleOpenAIExecutor(apiKey),
+-    llmModel = OpenAIModels.Chat.GPT4o,
+-    systemPrompt = "You are a specialized agent.",
+-)
+-
+-val userAgentTool = userAgentService.createAgentTool(
+-    agentName = "userAgent",
+-    agentDescription = "TODO: describe what this agent does",
+-    inputDescription = "TODO: describe the expected input",
+-    inputType = typeToken<String>(),
+-)
+-
+-fun createUserToolRegistry(): ToolRegistry = ToolRegistry {
+-    tool(userAgentTool)
+-    // Add other tools as needed
+-}
+-
+-val agentStrategy = strategy<String, String>("task10 strategy") {
+-    val nodeSendInput by nodeLLMRequest()
+-    val nodeExecuteTool by nodeExecuteTool()
+-    val nodeSendToolResult by nodeLLMSendToolResult()
+-
+-    edge(nodeStart forwardTo nodeSendInput)
+-    edge(nodeSendInput forwardTo nodeFinish onAssistantMessage { true })
+-    edge(nodeSendInput forwardTo nodeExecuteTool onToolCall { true })
+-    edge(nodeExecuteTool forwardTo nodeSendToolResult)
+-    edge(nodeSendToolResult forwardTo nodeFinish onAssistantMessage { true })
+-    edge(nodeSendToolResult forwardTo nodeExecuteTool onToolCall { true })
+-}
+-
+-fun main() = runBlocking {
+-    val toolRegistry = createUserToolRegistry()
+-
+-    val agent = AIAgent(
+-        promptExecutor = simpleOpenAIExecutor(apiKey),
+-        llmModel = OpenAIModels.Chat.GPT4o,
+-        strategy = agentStrategy,
+-        toolRegistry = toolRegistry,
+-    )
+-
+-    val result = agent.run("What is 12 × 9?")
+-    println(result)
+-}
+diff --git a/tasks/10-routing-via-agents-as-tools/submission/src/main/kotlin/koogbench/task10/Task10Agent.kt b/tasks/10-routing-via-agents-as-tools/submission/src/main/kotlin/koogbench/task10/Task10Agent.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..49e2ca10f64b7322f0beb7468fbd61d4551cfd42
+--- /dev/null
++++ b/tasks/10-routing-via-agents-as-tools/submission/src/main/kotlin/koogbench/task10/Task10Agent.kt
+@@ -0,0 +1,99 @@
++package koogbench.task10
++
++import ai.koog.agents.core.agent.AIAgent
++import ai.koog.agents.core.agent.AIAgentService
++import ai.koog.agents.core.agent.GraphAIAgent
++import ai.koog.agents.core.agent.createAgentTool
++import ai.koog.agents.core.dsl.builder.forwardTo
++import ai.koog.agents.core.dsl.builder.strategy
++import ai.koog.agents.core.dsl.extension.nodeExecuteTool
++import ai.koog.agents.core.dsl.extension.nodeLLMRequest
++import ai.koog.agents.core.dsl.extension.nodeLLMSendToolResult
++import ai.koog.agents.core.dsl.extension.onAssistantMessage
++import ai.koog.agents.core.dsl.extension.onToolCall
++import ai.koog.agents.core.tools.ToolRegistry
++import ai.koog.prompt.executor.model.PromptExecutor
++import ai.koog.serialization.typeToken
++
++private fun transferAgentService(executor: PromptExecutor): AIAgentService =
++    AIAgentService(
++        promptExecutor = executor,
++        systemPrompt = """
++            You are the banking transfer specialist.
++            Handle requests about sending, wiring, paying, or moving money.
++            Respond as a concise banking assistant in one or two sentences.
++            If the request includes an amount, recipient, destination, or timing, reflect those details naturally.
++            If core transfer details are missing, state what is missing instead of inventing it.
++            Do not perform transaction analysis.
++        """.trimIndent(),
++    )
++
++private fun analyticsAgentService(executor: PromptExecutor): AIAgentService =
++    AIAgentService(
++        promptExecutor = executor,
++        systemPrompt = """
++            You are the transaction analytics specialist.
++            Handle requests about spending review, transaction summaries, patterns, categories, totals, or anomalies.
++            Provide a short natural-language analysis in one or two sentences.
++            If the request does not include enough transaction detail, explain what detail is needed.
++            Do not behave like a money transfer assistant.
++        """.trimIndent(),
++    )
++
++private fun createBankingTools(executor: PromptExecutor): ToolRegistry {
++    val transferMoney = transferAgentService(executor).createAgentTool(
++        agentName = "transferMoney",
++        agentDescription = "Handles natural-language requests to send, wire, pay, or transfer money.",
++        inputDescription = "A user request describing a money transfer.",
++        inputType = typeToken<String>(),
++    )
++
++    val analyzeTransactions = analyticsAgentService(executor).createAgentTool(
++        agentName = "analyzeTransactions",
++        agentDescription = "Handles natural-language requests to analyze transactions, spending, or account activity.",
++        inputDescription = "A user request describing transaction analysis needs.",
++        inputType = typeToken<String>(),
++    )
++
++    return ToolRegistry {
++        tool(transferMoney)
++        tool(analyzeTransactions)
++    }
++}
++
++private val routerStrategy = strategy<String, String>("banking-router-strategy") {
++    val nodeRouteRequest by nodeLLMRequest()
++    val nodeExecuteSelectedTool by nodeExecuteTool()
++    val nodeReturnToolResult by nodeLLMSendToolResult()
++
++    edge(nodeStart forwardTo nodeRouteRequest)
++    edge(nodeRouteRequest forwardTo nodeFinish onAssistantMessage { true })
++    edge(nodeRouteRequest forwardTo nodeExecuteSelectedTool onToolCall { true })
++    edge(nodeExecuteSelectedTool forwardTo nodeReturnToolResult)
++    edge(nodeReturnToolResult forwardTo nodeFinish onAssistantMessage { true })
++    edge(nodeReturnToolResult forwardTo nodeExecuteSelectedTool onToolCall { true })
++}
++
++fun buildAgent(
++    executor: PromptExecutor,
++    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
++): AIAgent<String, String> {
++    val toolRegistry = createBankingTools(executor)
++
++    return AIAgent(
++        promptExecutor = executor,
++        systemPrompt = """
++            You are a banking router.
++            Decide whether the user's request is about transferring money or analyzing transactions.
++            For money movement, sending, paying, wiring, or transfer requests, call `transferMoney`.
++            For spending review, transaction summaries, totals, trends, categories, or anomaly checks, call `analyzeTransactions`.
++            Always call exactly one tool before giving the final answer.
++            After the tool responds, return a short natural-language response to the user.
++        """.trimIndent(),
++        strategy = routerStrategy,
++        toolRegistry = toolRegistry,
++        maxIterations = 6,
++    ) {
++        installExtraFeatures()
++    }
++}
+
+codex
+Implemented `buildAgent` in `submission/src/main/kotlin/koogbench/task10/Task10Agent.kt`.
+It creates two sub-agents from the provided `PromptExecutor`, exposes them as `transferMoney` and `analyzeTransactions` via `createAgentTool`, and registers them in a `ToolRegistry`.
+The top-level router uses a graph strategy/tool loop and installs the provided `installExtraFeatures` hook on the returned agent.
+diff --git a/tasks/10-routing-via-agents-as-tools/submission/src/main/kotlin/koogbench/task10/FeatureScaffold.kt b/tasks/10-routing-via-agents-as-tools/submission/src/main/kotlin/koogbench/task10/FeatureScaffold.kt
+deleted file mode 100644
+index c1ca60436443a8f2c95b52ed49eb86d5b403f064..0000000000000000000000000000000000000000
+--- a/tasks/10-routing-via-agents-as-tools/submission/src/main/kotlin/koogbench/task10/FeatureScaffold.kt
++++ /dev/null
+@@ -1,32 +0,0 @@
+-package koogbench.task10
+-
+-import ai.koog.agents.core.agent.AIAgent
+-import ai.koog.agents.features.eventHandler.feature.handleEvents
+-import ai.koog.prompt.executor.clients.openai.OpenAIModels
+-import ai.koog.prompt.executor.llms.all.simpleOpenAIExecutor
+-import kotlinx.coroutines.runBlocking
+-
+-private val apiKey: String = System.getenv("OPENAI_API_KEY")
+-    ?: error("Environment variable OPENAI_API_KEY is not set.")
+-
+-fun main() = runBlocking {
+-    val agent = AIAgent<String, String>(
+-        promptExecutor = simpleOpenAIExecutor(apiKey),
+-        llmModel = OpenAIModels.Chat.GPT4o,
+-        systemPrompt = "You are a helpful assistant",
+-        temperature = 0.7,
+-        maxIterations = 10,
+-    ) {
+-        handleEvents {
+-            onToolCallStarting { eventContext ->
+-                println("Tool called: ${eventContext.toolName} with args ${eventContext.toolArgs}")
+-            }
+-            onAgentCompleted { eventContext ->
+-                println("Agent finished with result: ${eventContext.result}")
+-            }
+-        }
+-    }
+-
+-    val result = agent.run("Hello! Introduce yourself in one sentence.")
+-    println(result)
+-}
+diff --git a/tasks/10-routing-via-agents-as-tools/submission/src/main/kotlin/koogbench/task10/Scaffold.kt b/tasks/10-routing-via-agents-as-tools/submission/src/main/kotlin/koogbench/task10/Scaffold.kt
+deleted file mode 100644
+index 53ac098c2a5c7262c418bcf52c24006133bde46b..0000000000000000000000000000000000000000
+--- a/tasks/10-routing-via-agents-as-tools/submission/src/main/kotlin/koogbench/task10/Scaffold.kt
++++ /dev/null
+@@ -1,65 +0,0 @@
+-package koogbench.task10
+-
+-import ai.koog.agents.core.agent.AIAgent
+-import ai.koog.agents.core.dsl.builder.forwardTo
+-import ai.koog.agents.core.dsl.builder.strategy
+-import ai.koog.agents.core.dsl.extension.nodeLLMRequest
+-import ai.koog.agents.core.dsl.extension.onAssistantMessage
+-import ai.koog.agents.core.dsl.extension.nodeExecuteTool
+-import ai.koog.agents.core.dsl.extension.nodeLLMSendToolResult
+-import ai.koog.agents.core.dsl.extension.onToolCall
+-import ai.koog.prompt.executor.clients.openai.OpenAIModels
+-import ai.koog.prompt.executor.llms.all.simpleOpenAIExecutor
+-import kotlinx.coroutines.runBlocking
+-import ai.koog.agents.core.tools.ToolRegistry
+-import ai.koog.agents.core.agent.AIAgentService
+-import ai.koog.agents.core.agent.createAgentTool
+-import ai.koog.serialization.typeToken
+-
+-private val apiKey: String = System.getenv("OPENAI_API_KEY")
+-    ?: error("Environment variable OPENAI_API_KEY is not set.")
+-
+-val userAgentService = AIAgentService(
+-    promptExecutor = simpleOpenAIExecutor(apiKey),
+-    llmModel = OpenAIModels.Chat.GPT4o,
+-    systemPrompt = "You are a specialized agent.",
+-)
+-
+-val userAgentTool = userAgentService.createAgentTool(
+-    agentName = "userAgent",
+-    agentDescription = "TODO: describe what this agent does",
+-    inputDescription = "TODO: describe the expected input",
+-    inputType = typeToken<String>(),
+-)
+-
+-fun createUserToolRegistry(): ToolRegistry = ToolRegistry {
+-    tool(userAgentTool)
+-    // Add other tools as needed
+-}
+-
+-val agentStrategy = strategy<String, String>("task10 strategy") {
+-    val nodeSendInput by nodeLLMRequest()
+-    val nodeExecuteTool by nodeExecuteTool()
+-    val nodeSendToolResult by nodeLLMSendToolResult()
+-
+-    edge(nodeStart forwardTo nodeSendInput)
+-    edge(nodeSendInput forwardTo nodeFinish onAssistantMessage { true })
+-    edge(nodeSendInput forwardTo nodeExecuteTool onToolCall { true })
+-    edge(nodeExecuteTool forwardTo nodeSendToolResult)
+-    edge(nodeSendToolResult forwardTo nodeFinish onAssistantMessage { true })
+-    edge(nodeSendToolResult forwardTo nodeExecuteTool onToolCall { true })
+-}
+-
+-fun main() = runBlocking {
+-    val toolRegistry = createUserToolRegistry()
+-
+-    val agent = AIAgent(
+-        promptExecutor = simpleOpenAIExecutor(apiKey),
+-        llmModel = OpenAIModels.Chat.GPT4o,
+-        strategy = agentStrategy,
+-        toolRegistry = toolRegistry,
+-    )
+-
+-    val result = agent.run("What is 12 × 9?")
+-    println(result)
+-}
+diff --git a/tasks/10-routing-via-agents-as-tools/submission/src/main/kotlin/koogbench/task10/Task10Agent.kt b/tasks/10-routing-via-agents-as-tools/submission/src/main/kotlin/koogbench/task10/Task10Agent.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..49e2ca10f64b7322f0beb7468fbd61d4551cfd42
+--- /dev/null
++++ b/tasks/10-routing-via-agents-as-tools/submission/src/main/kotlin/koogbench/task10/Task10Agent.kt
+@@ -0,0 +1,99 @@
++package koogbench.task10
++
++import ai.koog.agents.core.agent.AIAgent
++import ai.koog.agents.core.agent.AIAgentService
++import ai.koog.agents.core.agent.GraphAIAgent
++import ai.koog.agents.core.agent.createAgentTool
++import ai.koog.agents.core.dsl.builder.forwardTo
++import ai.koog.agents.core.dsl.builder.strategy
++import ai.koog.agents.core.dsl.extension.nodeExecuteTool
++import ai.koog.agents.core.dsl.extension.nodeLLMRequest
++import ai.koog.agents.core.dsl.extension.nodeLLMSendToolResult
++import ai.koog.agents.core.dsl.extension.onAssistantMessage
++import ai.koog.agents.core.dsl.extension.onToolCall
++import ai.koog.agents.core.tools.ToolRegistry
++import ai.koog.prompt.executor.model.PromptExecutor
++import ai.koog.serialization.typeToken
++
++private fun transferAgentService(executor: PromptExecutor): AIAgentService =
++    AIAgentService(
++        promptExecutor = executor,
++        systemPrompt = """
++            You are the banking transfer specialist.
++            Handle requests about sending, wiring, paying, or moving money.
++            Respond as a concise banking assistant in one or two sentences.
++            If the request includes an amount, recipient, destination, or timing, reflect those details naturally.
++            If core transfer details are missing, state what is missing instead of inventing it.
++            Do not perform transaction analysis.
++        """.trimIndent(),
++    )
++
++private fun analyticsAgentService(executor: PromptExecutor): AIAgentService =
++    AIAgentService(
++        promptExecutor = executor,
++        systemPrompt = """
++            You are the transaction analytics specialist.
++            Handle requests about spending review, transaction summaries, patterns, categories, totals, or anomalies.
++            Provide a short natural-language analysis in one or two sentences.
++            If the request does not include enough transaction detail, explain what detail is needed.
++            Do not behave like a money transfer assistant.
++        """.trimIndent(),
++    )
++
++private fun createBankingTools(executor: PromptExecutor): ToolRegistry {
++    val transferMoney = transferAgentService(executor).createAgentTool(
++        agentName = "transferMoney",
++        agentDescription = "Handles natural-language requests to send, wire, pay, or transfer money.",
++        inputDescription = "A user request describing a money transfer.",
++        inputType = typeToken<String>(),
++    )
++
++    val analyzeTransactions = analyticsAgentService(executor).createAgentTool(
++        agentName = "analyzeTransactions",
++        agentDescription = "Handles natural-language requests to analyze transactions, spending, or account activity.",
++        inputDescription = "A user request describing transaction analysis needs.",
++        inputType = typeToken<String>(),
++    )
++
++    return ToolRegistry {
++        tool(transferMoney)
++        tool(analyzeTransactions)
++    }
++}
++
++private val routerStrategy = strategy<String, String>("banking-router-strategy") {
++    val nodeRouteRequest by nodeLLMRequest()
++    val nodeExecuteSelectedTool by nodeExecuteTool()
++    val nodeReturnToolResult by nodeLLMSendToolResult()
++
++    edge(nodeStart forwardTo nodeRouteRequest)
++    edge(nodeRouteRequest forwardTo nodeFinish onAssistantMessage { true })
++    edge(nodeRouteRequest forwardTo nodeExecuteSelectedTool onToolCall { true })
++    edge(nodeExecuteSelectedTool forwardTo nodeReturnToolResult)
++    edge(nodeReturnToolResult forwardTo nodeFinish onAssistantMessage { true })
++    edge(nodeReturnToolResult forwardTo nodeExecuteSelectedTool onToolCall { true })
++}
++
++fun buildAgent(
++    executor: PromptExecutor,
++    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
++): AIAgent<String, String> {
++    val toolRegistry = createBankingTools(executor)
++
++    return AIAgent(
++        promptExecutor = executor,
++        systemPrompt = """
++            You are a banking router.
++            Decide whether the user's request is about transferring money or analyzing transactions.
++            For money movement, sending, paying, wiring, or transfer requests, call `transferMoney`.
++            For spending review, transaction summaries, totals, trends, categories, or anomaly checks, call `analyzeTransactions`.
++            Always call exactly one tool before giving the final answer.
++            After the tool responds, return a short natural-language response to the user.
++        """.trimIndent(),
++        strategy = routerStrategy,
++        toolRegistry = toolRegistry,
++        maxIterations = 6,
++    ) {
++        installExtraFeatures()
++    }
++}
+
+tokens used
+52,594
+Implemented `buildAgent` in `submission/src/main/kotlin/koogbench/task10/Task10Agent.kt`.
+It creates two sub-agents from the provided `PromptExecutor`, exposes them as `transferMoney` and `analyzeTransactions` via `createAgentTool`, and registers them in a `ToolRegistry`.
+The top-level router uses a graph strategy/tool loop and installs the provided `installExtraFeatures` hook on the returned agent.
+
+--- stderr ---
+Reading API key from stdin...
+Successfully logged in

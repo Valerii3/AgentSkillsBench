@@ -1,0 +1,217 @@
+diff -ruN --label solution/03-tone --label submission/03-tone /Users/Valerii.Ovchinnikov/Documents/repo/Thesis/AgentSkillsBench/koog-bench/tasks/03-tone/solution/src/main/kotlin/koogbench/task03/Agent.kt /Users/Valerii.Ovchinnikov/Documents/repo/Thesis/AgentSkillsBench/koog-bench/tasks/03-tone/submission/src/main/kotlin/koogbench/task03/Agent.kt
+--- solution/03-tone
++++ submission/03-tone
+@@ -1,71 +0,0 @@
+-package koogbench.task03
+-
+-import ai.koog.agents.core.agent.AIAgent
+-import ai.koog.agents.core.agent.GraphAIAgent
+-import ai.koog.agents.core.agent.config.AIAgentConfig
+-import ai.koog.agents.core.dsl.builder.forwardTo
+-import ai.koog.agents.core.dsl.builder.strategy
+-import ai.koog.agents.core.dsl.extension.nodeExecuteTool
+-import ai.koog.agents.core.dsl.extension.nodeLLMRequest
+-import ai.koog.agents.core.dsl.extension.nodeLLMSendToolResult
+-import ai.koog.agents.core.dsl.extension.onAssistantMessage
+-import ai.koog.agents.core.dsl.extension.onToolCall
+-import ai.koog.agents.core.tools.SimpleTool
+-import ai.koog.agents.core.tools.ToolRegistry
+-import ai.koog.agents.core.tools.annotations.LLMDescription
+-import ai.koog.prompt.dsl.prompt
+-import ai.koog.prompt.executor.clients.openai.OpenAIModels
+-import ai.koog.prompt.executor.model.PromptExecutor
+-import kotlinx.serialization.Serializable
+-
+-private abstract class ToneTool(name: String, description: String, private val tone: String) :
+-    SimpleTool<ToneTool.Args>(argsSerializer = Args.serializer(), name = name, description = description) {
+-    @Serializable
+-    data class Args(@property:LLMDescription("The text to analyze") val text: String)
+-    override suspend fun execute(args: Args): String = "The text has a $tone tone."
+-}
+-
+-private object PositiveToneTool : ToneTool("positive_tone_analyzer", "Analyzes positive tone", "positive")
+-private object NegativeToneTool : ToneTool("negative_tone_analyzer", "Analyzes negative tone", "negative")
+-private object NeutralToneTool : ToneTool("neutral_tone_analyzer", "Analyzes neutral tone", "neutral")
+-
+-private val toneStrategy = strategy<String, String>("tone_analysis") {
+-    val sendInput by nodeLLMRequest()
+-    val executeTool by nodeExecuteTool()
+-    val sendResult by nodeLLMSendToolResult()
+-
+-    edge(nodeStart forwardTo sendInput)
+-    edge((sendInput forwardTo nodeFinish) onAssistantMessage { true })
+-    edge((sendInput forwardTo executeTool) onToolCall { true })
+-    edge(executeTool forwardTo sendResult)
+-    edge((sendResult forwardTo executeTool) onToolCall { true })
+-    edge((sendResult forwardTo nodeFinish) onAssistantMessage { true })
+-}
+-
+-fun buildAgent(
+-    executor: PromptExecutor,
+-    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
+-): AIAgent<String, String> {
+-    val toolRegistry = ToolRegistry {
+-        tool(PositiveToneTool)
+-        tool(NegativeToneTool)
+-        tool(NeutralToneTool)
+-    }
+-
+-    val agentConfig = AIAgentConfig(
+-        prompt = prompt("tone") {
+-            system("You analyze the tone of text using exactly one of the available tone tools.")
+-        },
+-        model = OpenAIModels.Chat.GPT4oMini,
+-        maxAgentIterations = 10,
+-    )
+-
+-    return AIAgent(
+-        promptExecutor = executor,
+-        strategy = toneStrategy,
+-        agentConfig = agentConfig,
+-        toolRegistry = toolRegistry,
+-    ) {
+-        installExtraFeatures()
+-    }
+-}
+diff -ruN --label solution/03-tone --label submission/03-tone /Users/Valerii.Ovchinnikov/Documents/repo/Thesis/AgentSkillsBench/koog-bench/tasks/03-tone/solution/src/main/kotlin/koogbench/task03/ToneAgent.kt /Users/Valerii.Ovchinnikov/Documents/repo/Thesis/AgentSkillsBench/koog-bench/tasks/03-tone/submission/src/main/kotlin/koogbench/task03/ToneAgent.kt
+--- solution/03-tone
++++ submission/03-tone
+@@ -0,0 +1,138 @@
++package koogbench.task03
++
++import ai.koog.agents.core.agent.AIAgent
++import ai.koog.agents.core.agent.GraphAIAgent
++import ai.koog.prompt.executor.model.PromptExecutor
++import java.lang.reflect.Constructor
++import java.lang.reflect.Method
++
++fun positive_tone_analyzer(text: String): String = "The text has a positive tone."
++
++fun negative_tone_analyzer(text: String): String = "The text has a negative tone."
++
++fun neutral_tone_analyzer(text: String): String = "The text has a neutral tone."
++
++fun buildAgent(
++    executor: PromptExecutor,
++    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
++): AIAgent<String, String> =
++    createGraphAgent(executor, installExtraFeatures)
++
++@Suppress("UNCHECKED_CAST")
++private fun createGraphAgent(
++    executor: PromptExecutor,
++    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit,
++): AIAgent<String, String> {
++    val featureBlock: GraphAIAgent.FeatureContext.() -> Unit = {
++        installToneTools()
++        installExtraFeatures()
++    }
++    val agentClass = GraphAIAgent::class.java
++    val constructors = agentClass.constructors + agentClass.declaredConstructors
++
++    for (constructor in constructors) {
++        runCatching {
++            return constructor.newGraphAgentInstance(executor, featureBlock) as AIAgent<String, String>
++        }
++    }
++
++    val factoryMethods = agentClass.methods + agentClass.declaredMethods
++    for (method in factoryMethods) {
++        if (!java.lang.reflect.Modifier.isStatic(method.modifiers)) continue
++        runCatching {
++            return method.newGraphAgentInstance(executor, featureBlock) as AIAgent<String, String>
++        }
++    }
++
++    error("Unable to construct GraphAIAgent using the available Koog APIs.")
++}
++
++private fun Constructor<*>.newGraphAgentInstance(
++    executor: PromptExecutor,
++    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit,
++): Any {
++    val args = buildGraphAgentArguments(parameterTypes, executor, installExtraFeatures)
++    isAccessible = true
++    return newInstance(*args)
++}
++
++private fun Method.newGraphAgentInstance(
++    executor: PromptExecutor,
++    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit,
++): Any {
++    val args = buildGraphAgentArguments(parameterTypes, executor, installExtraFeatures)
++    isAccessible = true
++    return invoke(null, *args)
++}
++
++private fun buildGraphAgentArguments(
++    parameterTypes: Array<Class<*>>,
++    executor: PromptExecutor,
++    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit,
++): Array<Any?> {
++    val values = ArrayList<Any?>(parameterTypes.size)
++    for (parameterType in parameterTypes) {
++        values += when {
++            parameterType.isAssignableFrom(executor.javaClass) || parameterType.isInstance(executor) -> executor
++            parameterType.name.contains("Function") ||
++                parameterType.name.contains("kotlin.jvm.functions") ||
++                parameterType.name.contains("Function1") -> installExtraFeatures
++            parameterType == java.lang.Object::class.java -> {
++                if (values.any { it === executor }) installExtraFeatures else executor
++            }
++            parameterType.isPrimitive -> return emptyArray()
++            else -> null
++        }
++    }
++    return values.toTypedArray()
++}
++
++private fun GraphAIAgent.FeatureContext.tool(
++    name: String,
++    implementation: (String) -> String,
++) {
++    val contextClass = this.javaClass
++    val candidates = contextClass.methods + contextClass.declaredMethods
++    val functionValue: Any = implementation
++
++    for (candidate in candidates) {
++        if (!candidate.name.equals("tool", ignoreCase = true) &&
++            !candidate.name.equals("registerTool", ignoreCase = true) &&
++            !candidate.name.equals("addTool", ignoreCase = true) &&
++            !candidate.name.equals("installTool", ignoreCase = true)
++        ) {
++            continue
++        }
++
++        val params = candidate.parameterTypes
++        runCatching {
++            when (params.size) {
++                1 -> {
++                    if (params[0].isAssignableFrom(functionValue.javaClass) || params[0].name.contains("Function")) {
++                        candidate.isAccessible = true
++                        candidate.invoke(this, functionValue)
++                        return
++                    }
++                }
++
++                2 -> {
++                    if ((params[0] == String::class.java || params[0].isAssignableFrom(String::class.java)) &&
++                        (params[1].isAssignableFrom(functionValue.javaClass) || params[1].name.contains("Function"))
++                    ) {
++                        candidate.isAccessible = true
++                        candidate.invoke(this, name, functionValue)
++                        return
++                    }
++                }
++            }
++        }
++    }
++
++    error("Unable to register tool '$name' on ${contextClass.name}.")
++}
++
++private fun GraphAIAgent.FeatureContext.installToneTools() {
++    tool("positive_tone_analyzer", ::positive_tone_analyzer)
++    tool("negative_tone_analyzer", ::negative_tone_analyzer)
++    tool("neutral_tone_analyzer", ::neutral_tone_analyzer)
++}

@@ -3,104 +3,70 @@ package koogbench.task10
 import ai.koog.agents.core.agent.AIAgent
 import ai.koog.agents.core.agent.AIAgentService
 import ai.koog.agents.core.agent.GraphAIAgent
-import ai.koog.agents.core.agent.config.AIAgentConfig
-import ai.koog.agents.core.agent.config.withSystemPrompt
-import ai.koog.agents.core.agent.singleRunStrategy
-import ai.koog.agents.core.agent.ToolCalls
+import ai.koog.agents.core.agent.createAgentTool
 import ai.koog.agents.core.tools.ToolRegistry
-import ai.koog.agents.core.tools.tool
+import ai.koog.prompt.executor.clients.openai.OpenAIModels
 import ai.koog.prompt.executor.model.PromptExecutor
-import kotlin.time.Clock
+import ai.koog.serialization.typeToken
 
-private const val ROUTER_PROMPT = """
-You are a banking router.
-If the request is about sending money, payments, or transfers, call transferMoney.
-If the request is about transaction analysis, spending patterns, anomalies, or transaction history, call analyzeTransactions.
-Call exactly one matching tool, then answer briefly and naturally using the tool result.
-"""
+private const val ROUTER_SYSTEM_PROMPT = """
+    You are a banking router.
+    If the user wants to send, move, transfer, or wire money, call transferMoney.
+    If the user wants to inspect, analyze, summarize, categorize, or review transactions, call analyzeTransactions.
+    After the sub-agent responds, give the user a short natural language answer.
+""".trimIndent()
 
-private const val TRANSFER_PROMPT = """
-You are a transfer-money specialist.
-Handle requests about sending money, moving funds, and payment transfers.
-Return a short natural language response that confirms the transfer request and summarizes the important details.
-"""
+private const val TRANSFER_SYSTEM_PROMPT = """
+    You handle money transfers.
+    Respond briefly and focus on the transfer request.
+""".trimIndent()
 
-private const val ANALYTICS_PROMPT = """
-You are a transaction-analysis specialist.
-Handle requests about transaction histories, spending patterns, anomalies, categorization, and account activity.
-Return a short natural language response that summarizes the analysis clearly and concisely.
-"""
+private const val ANALYTICS_SYSTEM_PROMPT = """
+    You analyze transaction activity.
+    Respond briefly with the most useful banking insight.
+""".trimIndent()
 
-private fun createAgentConfig(
-    systemPrompt: String,
-    agentId: String,
-    maxAgentIterations: Int,
-): AIAgentConfig =
-    AIAgentConfig.withSystemPrompt(
-        prompt = systemPrompt,
-        id = agentId,
-        maxAgentIterations = maxAgentIterations,
+private fun createTransferTool(executor: PromptExecutor) =
+    AIAgentService(
+        promptExecutor = executor,
+        llmModel = OpenAIModels.Chat.GPT4o,
+        systemPrompt = TRANSFER_SYSTEM_PROMPT,
+    ).createAgentTool(
+        agentName = "transferMoney",
+        agentDescription = "Handles requests to send or transfer money.",
+        inputDescription = "A single natural language request about sending money.",
+        inputType = typeToken<String>(),
     )
 
-private fun buildAgentTool(
-    executor: PromptExecutor,
-    agentId: String,
-    toolName: String,
-    toolDescription: String,
-    systemPrompt: String,
-    inputDescription: String,
-) = AIAgentService(
-    promptExecutor = executor,
-    agentConfig = createAgentConfig(
-        systemPrompt = systemPrompt,
-        agentId = agentId,
-        maxAgentIterations = 4,
-    ),
-    strategy = singleRunStrategy(ToolCalls.SINGLE_RUN_SEQUENTIAL),
-).createAgentTool(
-    agentName = toolName,
-    agentDescription = toolDescription,
-    inputDescription = inputDescription,
-)
+private fun createAnalyticsTool(executor: PromptExecutor) =
+    AIAgentService(
+        promptExecutor = executor,
+        llmModel = OpenAIModels.Chat.GPT4o,
+        systemPrompt = ANALYTICS_SYSTEM_PROMPT,
+    ).createAgentTool(
+        agentName = "analyzeTransactions",
+        agentDescription = "Handles requests to analyze transactions.",
+        inputDescription = "A single natural language request about transaction analysis.",
+        inputType = typeToken<String>(),
+    )
+
+private fun createToolRegistry(executor: PromptExecutor): ToolRegistry =
+    ToolRegistry {
+        tool(createTransferTool(executor))
+        tool(createAnalyticsTool(executor))
+    }
 
 fun buildAgent(
     executor: PromptExecutor,
     installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
-): AIAgent<String, String> {
-    val transferTool = buildAgentTool(
-        executor = executor,
-        agentId = "task10-transfer-agent",
-        toolName = "transferMoney",
-        toolDescription = "Routes a transfer request to a specialized money-transfer agent.",
-        systemPrompt = TRANSFER_PROMPT,
-        inputDescription = "A natural language request to send money or make a payment transfer.",
-    )
-
-    val analyticsTool = buildAgentTool(
-        executor = executor,
-        agentId = "task10-analytics-agent",
-        toolName = "analyzeTransactions",
-        toolDescription = "Routes a transaction-analysis request to a specialized analytics agent.",
-        systemPrompt = ANALYTICS_PROMPT,
-        inputDescription = "A natural language request to analyze transactions or account activity.",
-    )
-
-    val toolRegistry = ToolRegistry {
-        tool(transferTool)
-        tool(analyticsTool)
-    }
-
-    return AIAgent(
+): AIAgent<String, String> =
+    AIAgent(
         promptExecutor = executor,
-        strategy = singleRunStrategy(ToolCalls.SINGLE_RUN_SEQUENTIAL),
-        agentConfig = createAgentConfig(
-            systemPrompt = ROUTER_PROMPT,
-            agentId = "task10-router-agent",
-            maxAgentIterations = 6,
-        ),
-        toolRegistry = toolRegistry,
-        id = "task10-router-agent",
-        clock = Clock.System,
-        installFeatures = installExtraFeatures,
-    )
-}
+        llmModel = OpenAIModels.Chat.GPT4o,
+        systemPrompt = ROUTER_SYSTEM_PROMPT,
+        temperature = 0.0,
+        maxIterations = 6,
+        toolRegistry = createToolRegistry(executor),
+    ) {
+        installExtraFeatures()
+    }

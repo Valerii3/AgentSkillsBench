@@ -1,4 +1,4 @@
-build_run_cmd#!/usr/bin/env python3
+#!/usr/bin/env python3
 """
 End-to-end evaluation pipeline for koog-bench.
 
@@ -78,7 +78,7 @@ RULES:
 - Do NOT modify any file outside `tasks/<task-id>/submission/`.
 - Do NOT run gradle yourself; the harness will compile and grade after you stop.
 - When finished, output a short (<=5 line) summary of what you wrote.
-{network_hint}{skill_hint}
+{network_hint}{skill_hint}{docs_hint}
 Task is at /tmp/task.md. The task folder is /workspace/koog-bench/tasks/{task_id}/.
 Begin now.
 """
@@ -87,6 +87,12 @@ SKILL_HINT_TEMPLATE = (
     "- Reference documentation for the framework is bundled at "
     "{skill_path}/SKILL.md (with deeper references under {skill_path}/references/). "
     "Read it before coding.\n"
+)
+
+DOCS_HINT_TEMPLATE = (
+    "- Reference documentation is available at {docs_path}/. "
+    "Browse the files there before coding. There is no CLI tool — these are "
+    "read-only docs to apply by reading.\n"
 )
 
 NO_WEB_HINT = (
@@ -103,9 +109,11 @@ NO_WEB_HINT = (
 # Each entry tells the harness how to (a) authenticate, (b) invoke the CLI
 # non-interactively, and (c) collect transcripts for diagnostics.
 #
-# `build_run_cmd(quoted_instruction)` returns the inner shell pipeline that
-# runs inside `docker exec ... bash -lc ...`. Keep it side-effect free except
-# for piping output to /tmp/<agent>.out for snapshotting.
+# `build_run_cmd(quoted_instruction, reasoning_effort)` returns the inner shell
+# pipeline that runs inside `docker exec ... bash -lc ...`. Keep it side-effect
+# free except for piping output to /tmp/<agent>.out for snapshotting.
+# `reasoning_effort` is one of "low"/"medium"/"high"; agents that don't expose
+# a reasoning knob (claude-code, mini-swe-agent) ignore it.
 #
 # If a CLI changes flags between versions, edit the matching entry — that's the
 # only place per-agent invocation lives.
@@ -131,8 +139,10 @@ class AgentSpec:
     # auto-discovery mechanism (codex), and we fall back to mentioning the in-
     # workspace skill path in the instruction prefix.
     skill_install_path: str = ""
-    # Caller passes the already-quoted instruction string.
-    build_run_cmd: "Callable[[str], str]" = None  # type: ignore[assignment]
+    # Caller passes the already-quoted instruction string and the reasoning
+    # effort (low/medium/high). Agents without a reasoning knob ignore the
+    # second arg.
+    build_run_cmd: "Callable[[str, str], str]" = None  # type: ignore[assignment]
 
 
 AGENTS: dict[str, AgentSpec] = {
@@ -146,7 +156,7 @@ AGENTS: dict[str, AgentSpec] = {
         sessions_dir="/home/dev/.claude/projects",
         thinking_dirname="claude_thinking",
         skill_install_path="/home/dev/.claude/skills",
-        build_run_cmd=lambda quoted: (
+        build_run_cmd=lambda quoted, _reasoning: (
             f"cd {WORKSPACE_PATH} && CI=true claude {quoted} "
             f"--dangerously-skip-permissions --print --verbose "
             f"--output-format stream-json 2>&1 | tee /tmp/claude.out"
@@ -184,13 +194,62 @@ AGENTS: dict[str, AgentSpec] = {
         # gpt-5.2-codex rejects (only accepts `medium`). Other models accept
         # `medium` too, so this is a safe default. Adjust if you target a
         # model that only allows a different value.
-        build_run_cmd=lambda quoted: (
+        # `-c model_reasoning_effort=<effort>` is plumbed from --reasoning at
+        # CLI level (default medium). Lower values cut reasoning-output tokens
+        # ~3-4× per turn, which is the dominant cost driver for reasoning models.
+        build_run_cmd=lambda quoted, reasoning: (
             f'cd {WORKSPACE_PATH} && '
             f'printenv OPENAI_API_KEY | codex login --with-api-key && '
             f'CI=true codex exec --dangerously-bypass-approvals-and-sandbox '
             f'-c model_verbosity=medium '
+            f'-c model_reasoning_effort={reasoning} '
             f'${{OPENAI_MODEL:+--model "$OPENAI_MODEL"}} '
             f'{quoted} 2>&1 | tee /tmp/codex.out'
+        ),
+    ),
+    # Minimal SWE agent (https://github.com/SWE-agent/mini-swe-agent).
+    # ~100 lines of Python around a bash-only loop, model-agnostic via LiteLLM.
+    # Included as a no-skills baseline: no native skill auto-discovery, no
+    # config mounts, no host login flow — just the model API + bash.
+    #
+    # Auth: LiteLLM picks the provider from the model name. We require
+    # ANTHROPIC_API_KEY (this thesis is Anthropic-centric) but forward
+    # OPENAI_* too so a GPT model name works without further changes.
+    #
+    # Model: set `MSWEA_MODEL_NAME` on the host (mini's native env var, also
+    # what `mini-extra config setup` writes). Names need the provider prefix:
+    #   anthropic/claude-sonnet-4-5-20250929
+    #   openai/gpt-5-mini
+    #
+    # MSWEA_CONFIGURED=true is REQUIRED. mini's `configure_if_first_time()`
+    # unconditionally fires an interactive setup wizard when MSWEA_CONFIGURED
+    # is unset — it does NOT skip the wizard just because -m or MSWEA_MODEL_NAME
+    # are set. In a headless container the wizard's prompt EOFs and the run
+    # exits with no submission written, so we explicitly mark the agent as
+    # configured to bypass the wizard.
+    #
+    # `set -o pipefail` so a non-zero exit from mini propagates through the
+    # `| tee` pipe; otherwise tee swallows the failure and the run is wrongly
+    # reported as status=ok.
+    #
+    # `-y --exit-immediately` makes the run fully non-interactive: no command
+    # confirmations, no final "are you done?" prompt. The trajectory is saved
+    # to /tmp/mini-trajectory.json (collected by collect_thinking_jsonls).
+    "mini-swe-agent": AgentSpec(
+        name="mini-swe-agent",
+        api_key_env="ANTHROPIC_API_KEY",
+        forward_env_prefixes=("ANTHROPIC_", "OPENAI_", "MSWEA_"),
+        model_env="MSWEA_MODEL_NAME",
+        process_name="mini",
+        sessions_dir="",
+        thinking_dirname="mini_thinking",
+        skill_install_path="",
+        build_run_cmd=lambda quoted, _reasoning: (
+            f'set -o pipefail; cd {WORKSPACE_PATH} && '
+            f'MSWEA_CONFIGURED=true mini -y --exit-immediately '
+            f'-m "$MSWEA_MODEL_NAME" '
+            f'-o /tmp/mini-trajectory.json '
+            f'-t {quoted} 2>&1 | tee /tmp/mini.out'
         ),
     ),
 }
@@ -462,7 +521,8 @@ project(":tasks:{task_id}").projectDir = file("tasks/{task_id}")
 
 
 def build_agent_workspace(task_id: str, instruction_filename: str = "instruction.md",
-                          skill_src: Path | None = None) -> Path:
+                          skill_src: Path | None = None,
+                          docs_src: Path | None = None) -> Path:
     """Materialise a sandboxed copy of the repo containing only the bits the
     agent legitimately needs to solve `task_id`.
 
@@ -513,6 +573,14 @@ def build_agent_workspace(task_id: str, instruction_filename: str = "instruction
         skill_dst = workspace / ".skill" / skill_src.name
         shutil.copytree(skill_src, skill_dst, ignore=_ignore_dirty)
         log(f"copied skill into workspace: {skill_dst.relative_to(workspace)}")
+
+    if docs_src is not None:
+        # Plain docs: copy the whole folder verbatim into the workspace root
+        # using its own basename. No auto-discovery, no SKILL.md required —
+        # the agent finds it via the prompt hint only.
+        docs_dst = workspace / docs_src.name
+        shutil.copytree(docs_src, docs_dst, ignore=_ignore_dirty)
+        log(f"copied docs into workspace: {docs_dst.relative_to(workspace)}")
 
     log(f"built agent workspace: {workspace}")
     return workspace
@@ -664,7 +732,8 @@ def validate_task(task_id: str, instruction_filename: str = "instruction.md") ->
 
 
 def run_agent(cid: str, agent: AgentSpec, task_id: str, log_dir: Path, timeout_sec: int,
-              skill_src: Path | None = None, no_web: bool = False) -> bool:
+              skill_src: Path | None = None, no_web: bool = False,
+              reasoning: str = "medium", docs_src: Path | None = None) -> bool:
     """Invoke the configured coding-agent CLI inside the container with the task instruction.
 
     Writes the full CLI transcript to log_dir/<agent>.log and copies any
@@ -686,9 +755,15 @@ def run_agent(cid: str, agent: AgentSpec, task_id: str, log_dir: Path, timeout_s
         skill_hint = SKILL_HINT_TEMPLATE.format(
             skill_path=f"{WORKSPACE_PATH}/.skill/{skill_src.name}"
         )
+    docs_hint = ""
+    if docs_src is not None:
+        docs_hint = DOCS_HINT_TEMPLATE.format(
+            docs_path=f"{WORKSPACE_PATH}/{docs_src.name}"
+        )
     network_hint = NO_WEB_HINT if no_web else ""
     instruction_text = INSTRUCTION_PREFIX.format(
-        task_id=task_id, skill_hint=skill_hint, network_hint=network_hint,
+        task_id=task_id, skill_hint=skill_hint, docs_hint=docs_hint,
+        network_hint=network_hint,
     )
 
     # Copy instruction.md → /tmp/task.md inside container
@@ -699,7 +774,7 @@ def run_agent(cid: str, agent: AgentSpec, task_id: str, log_dir: Path, timeout_s
     log(f"running {agent.name} (timeout={timeout_sec}s); log → {log_path}")
 
     quoted = shlex.quote(instruction_text)
-    cmd = agent.build_run_cmd(quoted)
+    cmd = agent.build_run_cmd(quoted, reasoning)
 
     poller = StatusPoller(cid, agent)
     poller.start()
@@ -744,6 +819,16 @@ def collect_thinking_jsonls(cid: str, agent: AgentSpec, dst_dir: Path) -> None:
             docker_cp_from(cid, "/tmp/claude.out", dst_dir / "tmp_claude.out.jsonl")
             copied += 1
 
+    if agent.name == "mini-swe-agent":
+        # mini-swe-agent doesn't have a sessions dir; it writes a single
+        # trajectory file at the path passed via -o, plus the teed stdout.
+        for src in ("/tmp/mini-trajectory.json", "/tmp/mini.out"):
+            r = docker_exec(cid, f"test -s {src} && printf yes || true")
+            if r.stdout.strip() == "yes":
+                dst_dir.mkdir(parents=True, exist_ok=True)
+                docker_cp_from(cid, src, dst_dir / Path(src).name)
+                copied += 1
+
     files: list[str] = []
     if agent.sessions_dir:
         r = docker_exec(cid, f"find {agent.sessions_dir} -name '*.jsonl' 2>/dev/null")
@@ -767,8 +852,14 @@ def collect_thinking_jsonls(cid: str, agent: AgentSpec, dst_dir: Path) -> None:
 # ---------------------------------------------------------------------------
 
 def _gradle(cid: str, gradle_cmd: str, log_path: Path) -> subprocess.CompletedProcess:
-    """Run a gradle command in the container, write its combined log, return result."""
-    r = docker_exec(cid, f"gradle {gradle_cmd} --console=plain --no-daemon",
+    """Run a gradle command in the container, write its combined log, return result.
+
+    Uses the Gradle daemon (no `--no-daemon`) so the JVM stays warm across the
+    multiple gradle invocations a single task makes (build sanity check + each
+    rubric `gradle` check). Each task gets a fresh grader container, so daemon
+    state never bleeds between tasks. Saves ~30-60s/task.
+    """
+    r = docker_exec(cid, f"gradle {gradle_cmd} --console=plain",
                     timeout=GRADLE_TIMEOUT_SEC)
     _write_run_log(log_path, r)
     return r
@@ -910,6 +1001,11 @@ def run_one_task(task_id: str, agent: AgentSpec, args: argparse.Namespace) -> Ta
         skill_src = Path(args.with_skill).resolve()
         if not (skill_src / "SKILL.md").exists():
             raise SystemExit(f"--with-skill: {skill_src}/SKILL.md not found")
+    docs_src: Path | None = None
+    if args.with_docs:
+        docs_src = Path(args.with_docs).resolve()
+        if not docs_src.is_dir():
+            raise SystemExit(f"--with-docs: {docs_src} is not a directory")
     task_dir = validate_task(task_id, instruction_filename)
     started = time.time()
     results_root = agent_results_dir(agent.name, args.run_label)
@@ -933,7 +1029,7 @@ def run_one_task(task_id: str, agent: AgentSpec, args: argparse.Namespace) -> Ta
             if stale.exists():
                 shutil.rmtree(stale)
 
-            workspace = build_agent_workspace(task_id, instruction_filename, skill_src)
+            workspace = build_agent_workspace(task_id, instruction_filename, skill_src, docs_src)
             # Deliberately do NOT mount the gradle JAR cache into the agent
             # container. Otherwise the agent can `javap` / `jar tf` Koog's
             # compiled bytecode in ~/.gradle/caches/.../ai.koog/...jar and
@@ -953,7 +1049,9 @@ def run_one_task(task_id: str, agent: AgentSpec, args: argparse.Namespace) -> Ta
             try:
                 agent_ok = run_agent(agent_cid, agent, task_id, log_dir,
                                      args.agent_timeout, skill_src=skill_src,
-                                     no_web=args.no_web)
+                                     no_web=args.no_web,
+                                     reasoning=args.reasoning,
+                                     docs_src=docs_src)
             finally:
                 if not args.keep_container:
                     stop_container(agent_cid)
@@ -1051,6 +1149,19 @@ def main() -> int:
                          ".skill/<name>/ and bind-mounted at the agent's native skill "
                          "auto-discovery path (Claude: ~/.claude/skills/<name>/; codex: "
                          "~/.agents/skills/<name>/). Omit for the no-skill baseline.")
+    ap.add_argument("--with-docs", default=None, metavar="PATH",
+                    help="path to a plain docs folder to copy into the sandbox. Unlike "
+                         "--with-skill it requires no SKILL.md, performs no auto-discovery "
+                         "bind-mount, and provides no CLI — the folder is just copied "
+                         "into the workspace root under its own basename and a prompt "
+                         "hint tells the agent where to find it. Use this for a 'docs-only' "
+                         "comparison cell between the no-skill baseline and a full skill.")
+    ap.add_argument("--reasoning", default="medium", choices=("low", "medium", "high"),
+                    help="reasoning effort for agents that expose one (codex: "
+                         "model_reasoning_effort). Default 'medium' matches the "
+                         "OpenAI API default. 'low' cuts reasoning-output tokens "
+                         "~3-4× per turn — biggest single cost lever for codex. "
+                         "Ignored by claude-code and mini-swe-agent.")
     ap.add_argument("--new-instruction", action="store_true",
                     help="use instruction_new.md (richer/refactored variant) instead of "
                          "the default instruction.md. The chosen file is still copied into "
