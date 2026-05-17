@@ -1,0 +1,112 @@
+diff -ruN --label solution/01-payment-status --label submission/01-payment-status /Users/Valerii.Ovchinnikov/Documents/repo/Thesis/AgentSkillsBench/koog-bench/tasks/01-payment-status/solution/src/main/kotlin/koogbench/task01/Agent.kt /Users/Valerii.Ovchinnikov/Documents/repo/Thesis/AgentSkillsBench/koog-bench/tasks/01-payment-status/submission/src/main/kotlin/koogbench/task01/Agent.kt
+--- solution/01-payment-status
++++ submission/01-payment-status
+@@ -2,61 +2,81 @@
+ 
+ import ai.koog.agents.core.agent.AIAgent
+ import ai.koog.agents.core.agent.GraphAIAgent
++import ai.koog.agents.core.agent.entity.AIAgentGraphStrategy
++import ai.koog.agents.core.dsl.builder.node
++import ai.koog.agents.core.dsl.builder.strategy
+ import ai.koog.agents.core.tools.SimpleTool
+ import ai.koog.agents.core.tools.ToolRegistry
+ import ai.koog.agents.core.tools.annotations.LLMDescription
+ import ai.koog.prompt.executor.clients.openai.OpenAIModels
+ import ai.koog.prompt.executor.model.PromptExecutor
++import ai.koog.serialization.typeToken
+ import kotlinx.serialization.Serializable
+ 
+-private data class Payment(
++@Serializable
++@LLMDescription("Arguments for looking up a payment transaction by ID.")
++data class Args(
++    @property:LLMDescription("Transaction identifier such as T1001.")
+     val transactionId: String,
+-    val customerId: String,
+-    val paymentAmount: Double,
+-    val paymentDate: String,
+-    val paymentStatus: String,
+ )
+ 
+-private val payments = listOf(
+-    Payment("T1001", "C001", 125.50, "2021-10-05", "Paid"),
+-    Payment("T1002", "C002", 89.99, "2021-10-06", "Unpaid"),
+-    Payment("T1003", "C003", 120.00, "2021-10-07", "Paid"),
+-    Payment("T1004", "C002", 54.30, "2021-10-05", "Paid"),
+-    Payment("T1005", "C001", 210.20, "2021-10-08", "Pending"),
+-)
+-
+-object PaymentStatusTool : SimpleTool<PaymentStatusTool.Args>(
+-    argsSerializer = Args.serializer(),
++private class PaymentStatusTool : SimpleTool<Args>(
++    argsType = typeToken<Args>(),
+     name = "payment_status",
+-    description = "Get payment status of a transaction",
++    description = "Looks up a payment transaction and returns its current status.",
+ ) {
+-    @Serializable
+-    data class Args(
+-        @property:LLMDescription("The transaction id.")
+-        val transactionId: String,
++    private val statuses = mapOf(
++        "T1001" to "Paid",
++        "T1002" to "Unpaid",
++        "T1003" to "Paid",
++        "T1004" to "Paid",
++        "T1005" to "Pending",
+     )
+ 
+     override suspend fun execute(args: Args): String {
+-        val tx = payments.firstOrNull { it.transactionId == args.transactionId }
+-        return if (tx != null) {
+-            "Current state of the payment is: ${tx.paymentStatus}"
++        val status = statuses[args.transactionId]
++        return if (status != null) {
++            "Current state of the payment is: $status"
+         } else {
+-            "Cannot find a payment status for this transaction with id ${args.transactionId}"
++            "Cannot find payment with transaction ID ${args.transactionId}"
+         }
+     }
+ }
+ 
++private val transactionIdRegex = Regex("""\bT[0-9A-Za-z]+\b""")
++
++private fun extractTransactionId(input: String): String =
++    transactionIdRegex.find(input)?.value ?: input.trim()
++
++private fun paymentStatusStrategy(): AIAgentGraphStrategy<String, String> = strategy("payment_status_lookup") {
++    val lookupPaymentStatus by node<String, String>("lookup_payment_status") { input ->
++        val transactionId = extractTransactionId(input)
++
++        llm.writeSession {
++            val paymentStatusTool = findTool(PaymentStatusTool::class)
++            paymentStatusTool.execute(Args(transactionId), config.serializer).content
++        }
++    }
++
++    edge(nodeStart forwardTo lookupPaymentStatus)
++    edge(lookupPaymentStatus forwardTo nodeFinish)
++}
++
+ fun buildAgent(
+     executor: PromptExecutor,
+     installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
+ ): AIAgent<String, String> {
+-    val toolRegistry = ToolRegistry { tool(PaymentStatusTool) }
++    val toolRegistry = ToolRegistry {
++        tool(PaymentStatusTool())
++    }
++
+     return AIAgent(
+         promptExecutor = executor,
+         llmModel = OpenAIModels.Chat.GPT4oMini,
+-        systemPrompt = "You are a payment status assistant. Use the payment_status tool to look up transactions.",
+-        temperature = 0.0,
++        strategy = paymentStatusStrategy(),
+         toolRegistry = toolRegistry,
++        systemPrompt = "Use the payment_status tool to answer payment status questions.",
++        maxIterations = 3,
+     ) {
+         installExtraFeatures()
+     }

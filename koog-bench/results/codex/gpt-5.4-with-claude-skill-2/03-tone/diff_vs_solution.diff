@@ -1,0 +1,120 @@
+diff -ruN --label solution/03-tone --label submission/03-tone /Users/Valerii.Ovchinnikov/Documents/repo/Thesis/AgentSkillsBench/koog-bench/tasks/03-tone/solution/src/main/kotlin/koogbench/task03/Agent.kt /Users/Valerii.Ovchinnikov/Documents/repo/Thesis/AgentSkillsBench/koog-bench/tasks/03-tone/submission/src/main/kotlin/koogbench/task03/Agent.kt
+--- solution/03-tone
++++ submission/03-tone
+@@ -12,34 +12,42 @@
+ import ai.koog.agents.core.dsl.extension.onToolCall
+ import ai.koog.agents.core.tools.SimpleTool
+ import ai.koog.agents.core.tools.ToolRegistry
+-import ai.koog.agents.core.tools.annotations.LLMDescription
+-import ai.koog.prompt.dsl.prompt
+ import ai.koog.prompt.executor.clients.openai.OpenAIModels
+ import ai.koog.prompt.executor.model.PromptExecutor
++import ai.koog.serialization.typeToken
+ import kotlinx.serialization.Serializable
+ 
+-private abstract class ToneTool(name: String, description: String, private val tone: String) :
+-    SimpleTool<ToneTool.Args>(argsSerializer = Args.serializer(), name = name, description = description) {
++private object PositiveToneAnalyzer : SimpleTool<PositiveToneAnalyzer.Args>(
++    argsType = typeToken<Args>(),
++    name = "positive_tone_analyzer",
++    description = "Use this when the text is clearly positive, optimistic, praising, or happy.",
++) {
+     @Serializable
+-    data class Args(@property:LLMDescription("The text to analyze") val text: String)
+-    override suspend fun execute(args: Args): String = "The text has a $tone tone."
++    data class Args(val text: String)
++
++    override suspend fun execute(args: Args): String = "The text has a positive tone."
+ }
+ 
+-private object PositiveToneTool : ToneTool("positive_tone_analyzer", "Analyzes positive tone", "positive")
+-private object NegativeToneTool : ToneTool("negative_tone_analyzer", "Analyzes negative tone", "negative")
+-private object NeutralToneTool : ToneTool("neutral_tone_analyzer", "Analyzes neutral tone", "neutral")
++private object NegativeToneAnalyzer : SimpleTool<NegativeToneAnalyzer.Args>(
++    argsType = typeToken<Args>(),
++    name = "negative_tone_analyzer",
++    description = "Use this when the text is clearly negative, critical, upset, or pessimistic.",
++) {
++    @Serializable
++    data class Args(val text: String)
+ 
+-private val toneStrategy = strategy<String, String>("tone_analysis") {
+-    val sendInput by nodeLLMRequest()
+-    val executeTool by nodeExecuteTool()
+-    val sendResult by nodeLLMSendToolResult()
++    override suspend fun execute(args: Args): String = "The text has a negative tone."
++}
+ 
+-    edge(nodeStart forwardTo sendInput)
+-    edge((sendInput forwardTo nodeFinish) onAssistantMessage { true })
+-    edge((sendInput forwardTo executeTool) onToolCall { true })
+-    edge(executeTool forwardTo sendResult)
+-    edge((sendResult forwardTo executeTool) onToolCall { true })
+-    edge((sendResult forwardTo nodeFinish) onAssistantMessage { true })
++private object NeutralToneAnalyzer : SimpleTool<NeutralToneAnalyzer.Args>(
++    argsType = typeToken<Args>(),
++    name = "neutral_tone_analyzer",
++    description = "Use this when the text is factual, balanced, or does not lean positive or negative.",
++) {
++    @Serializable
++    data class Args(val text: String)
++
++    override suspend fun execute(args: Args): String = "The text has a neutral tone."
+ }
+ 
+ fun buildAgent(
+@@ -47,25 +55,41 @@
+     installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
+ ): AIAgent<String, String> {
+     val toolRegistry = ToolRegistry {
+-        tool(PositiveToneTool)
+-        tool(NegativeToneTool)
+-        tool(NeutralToneTool)
++        tool(PositiveToneAnalyzer)
++        tool(NegativeToneAnalyzer)
++        tool(NeutralToneAnalyzer)
+     }
+ 
+-    val agentConfig = AIAgentConfig(
+-        prompt = prompt("tone") {
+-            system("You analyze the tone of text using exactly one of the available tone tools.")
+-        },
+-        model = OpenAIModels.Chat.GPT4oMini,
++    val agentStrategy = strategy<String, String>("tone_analyzer_strategy") {
++        val nodeSendInput by nodeLLMRequest("send_input")
++        val nodeExecuteTool by nodeExecuteTool("execute_tool")
++        val nodeSendToolResult by nodeLLMSendToolResult("send_tool_result")
++
++        edge(nodeStart forwardTo nodeSendInput)
++        edge(nodeSendInput forwardTo nodeFinish onAssistantMessage { true })
++        edge(nodeSendInput forwardTo nodeExecuteTool onToolCall { true })
++        edge(nodeExecuteTool forwardTo nodeSendToolResult)
++        edge(nodeSendToolResult forwardTo nodeFinish onAssistantMessage { true })
++        edge(nodeSendToolResult forwardTo nodeExecuteTool onToolCall { true })
++    }
++
++    val config = AIAgentConfig.withSystemPrompt(
++        prompt =
++            """
++            You analyze the tone of exactly one input text.
++            You must call exactly one of these tools: positive_tone_analyzer, negative_tone_analyzer, neutral_tone_analyzer.
++            Pass the full user text as the tool argument field named text.
++            After the tool returns, respond with the tool result verbatim and nothing else.
++            """.trimIndent(),
++        llm = OpenAIModels.Chat.GPT4oMini,
+         maxAgentIterations = 10,
+     )
+ 
+     return AIAgent(
+         promptExecutor = executor,
+-        strategy = toneStrategy,
+-        agentConfig = agentConfig,
++        agentConfig = config,
++        strategy = agentStrategy,
+         toolRegistry = toolRegistry,
+-    ) {
+-        installExtraFeatures()
+-    }
++        installFeatures = installExtraFeatures,
++    )
+ }

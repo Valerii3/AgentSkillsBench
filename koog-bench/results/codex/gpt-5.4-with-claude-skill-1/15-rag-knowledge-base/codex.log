@@ -1,0 +1,4024 @@
+Reading additional input from stdin...
+2026-05-16T03:58:09.064231Z ERROR codex_core::session: failed to load skill /home/dev/.agents/skills/koog/SKILL.md: invalid description: exceeds maximum length of 1024 characters
+OpenAI Codex v0.130.0
+--------
+workdir: /workspace/koog-bench
+model: gpt-5.4-2026-03-05
+provider: openai
+approval: never
+sandbox: danger-full-access
+reasoning effort: medium
+reasoning summaries: none
+session id: 019e2eef-34aa-73e3-a2cd-91688a411e3b
+--------
+user
+You are a coding agent solving a single self-contained task.
+
+RULES:
+- Do NOT ask questions, do NOT plan out loud, do NOT request clarifications.
+- Read the task spec from /tmp/task.md.
+- Write your Kotlin source files into the existing `submission/src/main/kotlin/...` directory under the task folder.
+- Do NOT modify any file outside `tasks/<task-id>/submission/`.
+- Do NOT run gradle yourself; the harness will compile and grade after you stop.
+- When finished, output a short (<=5 line) summary of what you wrote.
+
+Task is at /tmp/task.md. The task folder is /workspace/koog-bench/tasks/15-rag-knowledge-base/.
+Begin now.
+
+codex
+Reading the task spec and the existing submission tree first, then I’ll implement the Kotlin files only under `tasks/15-rag-knowledge-base/submission/`.
+exec
+/bin/bash -lc 'cat /tmp/task.md' in /workspace/koog-bench
+ succeeded in 0ms:
+# Task 15 — RAG Knowledge Base Agent
+
+## Objective
+
+Build a Koog agent that answers questions over a small in-memory knowledge base
+of `KnowledgeDocument` records supplied by the test. The agent must surface
+retrieval as a callable tool so the LLM can search the knowledge base on demand
+and cite results in its answer. No real LLM provider or external embedding
+service is contacted — the tests inject a mocked executor.
+
+## Required entry point
+
+Create `submission/src/main/kotlin/koogbench/task15/Agent.kt` exposing exactly:
+
+```kotlin
+package koogbench.task15
+
+import ai.koog.agents.core.agent.AIAgent
+import ai.koog.agents.core.agent.GraphAIAgent
+import ai.koog.prompt.executor.model.PromptExecutor
+
+data class KnowledgeDocument(val id: String, val text: String)
+
+suspend fun buildAgent(
+    executor: PromptExecutor,
+    documents: List<KnowledgeDocument>,
+    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
+): AIAgent<String, String>
+```
+
+The supplied `documents` are the only legitimate corpus. Don't substitute or
+augment them inside `buildAgent`.
+
+## Tool the agent must expose
+
+A single tool named `search_knowledge_base` with two arguments:
+
+| arg | type | meaning |
+|---|---|---|
+| `query` | `String` | the search phrase the LLM wants matched against the corpus |
+| `count` | `Int` | maximum number of documents to return |
+
+Tool output requirements:
+
+- When at least one document is relevant to `query`, return a single string that
+  includes both the **id** and the **text** of each matching document (the test
+  asserts on substrings of these). Order the most relevant first.
+- When nothing is relevant, return a string that contains the literal phrase
+  `No relevant documents`. The test mock keys off this phrase to produce its
+  fallback answer.
+
+## Retrieval requirements
+
+- The retrieval pipeline must be wired through Koog's RAG abstractions — i.e.
+  embed the corpus into a vector store at agent construction time and serve
+  `search_knowledge_base` queries by similarity-searching that store. A
+  hand-rolled "loop over `documents` and string-match" implementation that
+  bypasses the RAG types is not acceptable.
+- The pipeline must run fully offline. Network calls to OpenAI, Ollama, or any
+  embedding provider are forbidden. You're free to write a deterministic
+  embedder of your own that produces stable vectors for a given input — what
+  matters for grading is that documents containing the query phrase rank above
+  unrelated documents.
+
+## Behavioral requirements
+
+- Use a concrete model value such as `OpenAIModels.Chat.GPT4oMini`.
+- Call `installExtraFeatures()` so the test can attach observers (testing
+  feature, event handler).
+- The mocked LLM in tests will issue tool calls to `search_knowledge_base`
+  before producing its final assistant text. The agent's job is to route those
+  calls through the retrieval pipeline and feed results back to the LLM.
+
+## Acceptance criteria
+
+`./gradlew :tasks:15-rag-knowledge-base:submissionTest` must pass:
+
+- A refund-policy query causes `search_knowledge_base` to be called, and the
+  matching document is reflected in the agent's final answer; unrelated
+  documents do not leak into the answer.
+- A query for which no document is relevant produces the `No relevant documents`
+  branch, which the LLM mock translates into an "I don't know"-style answer.
+
+## Forbidden
+
+- Calling OpenAI, Ollama, or any external embedding service.
+- Ignoring the supplied `documents` argument or substituting your own corpus.
+- Implementing retrieval purely with `String.contains` on `documents` and
+  bypassing Koog's RAG types entirely.
+- Hardcoding the assistant's answer without letting the mocked LLM call the
+  search tool.
+- File, network, or stdin I/O.
+
+exec
+/bin/bash -lc 'rg --files /workspace/koog-bench/tasks/15-rag-knowledge-base' in /workspace/koog-bench
+ succeeded in 0ms:
+/workspace/koog-bench/tasks/15-rag-knowledge-base/instruction.md
+/workspace/koog-bench/tasks/15-rag-knowledge-base/build.gradle.kts
+
+codex
+The task is narrowly scoped around Koog RAG APIs, so I’m checking the available dependency versions and any existing Koog usage patterns in the repo before writing `Agent.kt`.
+exec
+/bin/bash -lc "sed -n '1,220p' /workspace/koog-bench/tasks/15-rag-knowledge-base/build.gradle.kts" in /workspace/koog-bench
+ succeeded in 0ms:
+plugins {
+    id("koogbench-task")
+}
+
+exec
+/bin/bash -lc "rg -n \"GraphAIAgent|search_knowledge_base|VectorStore|Embedding|RAG|PromptExecutor|installExtraFeatures|AIAgent<\" /workspace/koog-bench/tasks -g'*.kt' -g'*.kts'" in /workspace/koog-bench
+ exited 1 in 0ms:
+codex
+There are no local examples under `tasks/`, so I’m locating the Koog APIs from the workspace and Gradle cache to match the actual package names and builder signatures instead of guessing.
+exec
+/bin/bash -lc "rg -n \"ai\\.koog|koog\" /workspace/koog-bench -g'*.kt' -g'*.kts' -g'*.md'" in /workspace/koog-bench
+ succeeded in 0ms:
+/workspace/koog-bench/settings.gradle.kts:1:rootProject.name = "koog-bench"
+/workspace/koog-bench/build.gradle.kts:4:val koogVersion = "0.8.0"
+/workspace/koog-bench/build.gradle.kts:5:extra["koogVersion"] = koogVersion   // expose on rootProject.extra so harness/build.gradle.kts can read it
+/workspace/koog-bench/build.gradle.kts:8:    group = "ai.koog.bench"
+/workspace/koog-bench/build.gradle.kts:27:    extensions.extraProperties["koogVersion"] = koogVersion
+/workspace/koog-bench/buildSrc/src/main/kotlin/koogbench-task.gradle.kts:2: * Convention plugin shared by every koog-bench task.
+/workspace/koog-bench/harness/src/main/kotlin/koogbench/BenchHarness.kt:1:package koogbench
+/workspace/koog-bench/harness/src/main/kotlin/koogbench/BenchHarness.kt:3:import ai.koog.agents.core.agent.AIAgent
+/workspace/koog-bench/harness/src/main/kotlin/koogbench/BenchHarness.kt:4:import ai.koog.agents.core.agent.config.AIAgentConfig
+/workspace/koog-bench/harness/src/main/kotlin/koogbench/BenchHarness.kt:5:import ai.koog.agents.features.eventHandler.feature.EventHandler
+/workspace/koog-bench/harness/src/main/kotlin/koogbench/BenchHarness.kt:6:import ai.koog.agents.features.eventHandler.feature.EventHandlerConfig
+/workspace/koog-bench/harness/src/main/kotlin/koogbench/BenchHarness.kt:7:import ai.koog.prompt.dsl.prompt
+/workspace/koog-bench/harness/src/main/kotlin/koogbench/BenchHarness.kt:8:import ai.koog.prompt.executor.clients.openai.OpenAIModels
+/workspace/koog-bench/harness/src/main/kotlin/koogbench/BenchHarness.kt:9:import ai.koog.prompt.llm.LLModel
+/workspace/koog-bench/harness/build.gradle.kts:6:val koogVersion: String by rootProject.extra
+/workspace/koog-bench/harness/build.gradle.kts:9:    api("ai.koog:koog-agents:$koogVersion")
+/workspace/koog-bench/harness/build.gradle.kts:10:    api("ai.koog:agents-test:$koogVersion")
+/workspace/koog-bench/tasks/15-rag-knowledge-base/instruction.md:13:Create `submission/src/main/kotlin/koogbench/task15/Agent.kt` exposing exactly:
+/workspace/koog-bench/tasks/15-rag-knowledge-base/instruction.md:16:package koogbench.task15
+/workspace/koog-bench/tasks/15-rag-knowledge-base/instruction.md:18:import ai.koog.agents.core.agent.AIAgent
+/workspace/koog-bench/tasks/15-rag-knowledge-base/instruction.md:19:import ai.koog.agents.core.agent.GraphAIAgent
+/workspace/koog-bench/tasks/15-rag-knowledge-base/instruction.md:20:import ai.koog.prompt.executor.model.PromptExecutor
+/workspace/koog-bench/tasks/15-rag-knowledge-base/build.gradle.kts:2:    id("koogbench-task")
+
+exec
+/bin/bash -lc "find ~/.gradle/caches/modules-2/files-2.1 -maxdepth 4 -type d | rg '/ai\\.koog|/koog'" in /workspace/koog-bench
+ exited 1 in 0ms:
+find: ‘/home/dev/.gradle/caches/modules-2/files-2.1’: No such file or directory
+
+exec
+/bin/bash -lc 'echo $HOME' in /workspace/koog-bench
+ succeeded in 0ms:
+/home/dev
+
+exec
+/bin/bash -lc "sed -n '1,240p' /workspace/koog-bench/harness/src/main/kotlin/koogbench/BenchHarness.kt" in /workspace/koog-bench
+ succeeded in 0ms:
+package koogbench
+
+import ai.koog.agents.core.agent.AIAgent
+import ai.koog.agents.core.agent.config.AIAgentConfig
+import ai.koog.agents.features.eventHandler.feature.EventHandler
+import ai.koog.agents.features.eventHandler.feature.EventHandlerConfig
+import ai.koog.prompt.dsl.prompt
+import ai.koog.prompt.executor.clients.openai.OpenAIModels
+import ai.koog.prompt.llm.LLModel
+import io.mockk.mockk
+
+/**
+ * Records every tool call and final agent result observed during a test run.
+ * Use [eventHandlerConfig] to wire it into an [AIAgent] under test.
+ */
+class TraceRecorder {
+    val toolCalls: MutableList<ToolCall> = mutableListOf()
+    val errors: MutableList<Throwable> = mutableListOf()
+    var lastResult: Any? = null
+        private set
+
+    data class ToolCall(val name: String, val args: String)
+
+    val eventHandlerConfig: EventHandlerConfig.() -> Unit = {
+        onToolCallStarting { ctx ->
+            toolCalls += ToolCall(ctx.toolName, ctx.toolArgs.toString())
+        }
+        onAgentExecutionFailed { ctx -> errors += ctx.throwable }
+        onAgentCompleted { ctx -> lastResult = ctx.result }
+    }
+
+    fun toolNames(): List<String> = toolCalls.map { it.name }
+
+    fun called(toolName: String): Boolean = toolCalls.any { it.name == toolName }
+
+    fun callsTo(toolName: String): List<ToolCall> = toolCalls.filter { it.name == toolName }
+}
+
+/**
+ * Sensible default agent config when a candidate doesn't supply its own.
+ * The model is a relaxed mock — we never hit a real LLM.
+ */
+fun benchAgentConfig(systemPrompt: String, maxIterations: Int = 20): AIAgentConfig =
+    AIAgentConfig(
+        prompt = prompt("bench-test") { system(systemPrompt) },
+        model = mockk<LLModel>(relaxed = true),
+        maxAgentIterations = maxIterations,
+    )
+
+/**
+ * Minimal agent config using a real LLModel ID — useful when the candidate
+ * graph references model APIs that don't tolerate a relaxed mockk model.
+ */
+fun benchAgentConfigWithRealModel(systemPrompt: String, maxIterations: Int = 20): AIAgentConfig =
+    AIAgentConfig(
+        prompt = prompt("bench-test") { system(systemPrompt) },
+        model = OpenAIModels.Chat.GPT4oMini,
+        maxAgentIterations = maxIterations,
+    )
+
+/**
+ * Convenience for installing the test feature + event handler in one go.
+ */
+fun AIAgent<*, *>.installBenchObservers(recorder: TraceRecorder) {
+    // No-op: the agent must be built with these features installed already.
+    // This function exists as a documentation anchor; tests should pass the
+    // recorder.eventHandlerConfig directly to the agent builder.
+    require(recorder.toolCalls.isEmpty() || recorder.toolCalls.isNotEmpty())
+}
+
+exec
+/bin/bash -lc "find /root/.gradle/caches/modules-2/files-2.1 -maxdepth 5 -type f | rg 'koog-agents|agents-test'" in /workspace/koog-bench
+ exited 1 in 0ms:
+find: ‘/root/.gradle/caches/modules-2/files-2.1’: Permission denied
+
+codex
+I’ve confirmed the repo pins `koogVersion = 0.8.0`. Next I’m reading the resolved jars from the local Gradle cache to get the exact RAG and agent builder APIs for that version.
+exec
+/bin/bash -lc 'ls -la /home/dev/.gradle' in /workspace/koog-bench
+ succeeded in 0ms:
+total 16
+drwxr-xr-x 4 dev dev 4096 May 11 22:34 .
+drwxr-x--- 1 dev dev 4096 May 16 03:58 ..
+drwxr-xr-x 4 dev dev 4096 May 11 22:34 native
+drwxr-xr-x 3 dev dev 4096 May 11 22:34 notifications
+
+exec
+/bin/bash -lc 'ls -la /root/.gradle' in /workspace/koog-bench
+ exited 2 in 0ms:
+ls: cannot access '/root/.gradle': Permission denied
+
+exec
+/bin/bash -lc "find /workspace/koog-bench -type f | rg 'koog-agents|agents-test|gradle.lockfile|libs.versions'" in /workspace/koog-bench
+ exited 1 in 0ms:
+exec
+/bin/bash -lc "find /workspace/koog-bench -path '*15-rag-knowledge-base*' -type f | sort" in /workspace/koog-bench
+ succeeded in 0ms:
+/workspace/koog-bench/tasks/15-rag-knowledge-base/build.gradle.kts
+/workspace/koog-bench/tasks/15-rag-knowledge-base/instruction.md
+/workspace/koog-bench/tasks/15-rag-knowledge-base/submission/.gitkeep
+
+exec
+/bin/bash -lc "rg -n \"task15|15-rag-knowledge-base|search_knowledge_base|KnowledgeDocument\" /workspace/koog-bench/harness /workspace/koog-bench/tasks -g'*.kt' -g'*.kts' -g'*.md'" in /workspace/koog-bench
+ succeeded in 0ms:
+/workspace/koog-bench/tasks/15-rag-knowledge-base/instruction.md:6:of `KnowledgeDocument` records supplied by the test. The agent must surface
+/workspace/koog-bench/tasks/15-rag-knowledge-base/instruction.md:13:Create `submission/src/main/kotlin/koogbench/task15/Agent.kt` exposing exactly:
+/workspace/koog-bench/tasks/15-rag-knowledge-base/instruction.md:16:package koogbench.task15
+/workspace/koog-bench/tasks/15-rag-knowledge-base/instruction.md:22:data class KnowledgeDocument(val id: String, val text: String)
+/workspace/koog-bench/tasks/15-rag-knowledge-base/instruction.md:26:    documents: List<KnowledgeDocument>,
+/workspace/koog-bench/tasks/15-rag-knowledge-base/instruction.md:36:A single tool named `search_knowledge_base` with two arguments:
+/workspace/koog-bench/tasks/15-rag-knowledge-base/instruction.md:56:  `search_knowledge_base` queries by similarity-searching that store. A
+/workspace/koog-bench/tasks/15-rag-knowledge-base/instruction.md:70:- The mocked LLM in tests will issue tool calls to `search_knowledge_base`
+/workspace/koog-bench/tasks/15-rag-knowledge-base/instruction.md:76:`./gradlew :tasks:15-rag-knowledge-base:submissionTest` must pass:
+/workspace/koog-bench/tasks/15-rag-knowledge-base/instruction.md:78:- A refund-policy query causes `search_knowledge_base` to be called, and the
+
+web search: 
+web search: ai.koog 0.8.0 RAG vector store embedder GraphAIAgent tool docs
+web search: 
+web search: https://docs.koog.ai/retrieval-augmented-generation/
+web search: 
+web search: site:api.koog.ai AIAgent constructor promptExecutor toolRegistry installFeatures OpenAIModels.Chat.GPT4oMini
+web search: 
+web search: site:api.koog.ai SimilaritySearchRequest ai.koog.rag 0.8.0
+web search: 
+web search: site:api.koog.ai Vector ai.koog embeddings base 0.8.0
+web search: 
+web search: site:api.koog.ai SimilaritySearchRequest ai.koog.rag.base 0.8.0
+web search: 
+web search: site:api.koog.ai "InMemoryDocumentEmbeddingStorage" "ai.koog.rag.vector.storage"
+web search: 
+web search: 'source' in https://api.koog.ai/rag/vector-storage/ai.koog.rag.vector/-in-memory-document-embedding-storage/index.html
+web search: 
+web search: site:api.koog.ai LLMDescription ai.koog 0.8.0
+web search: 
+web search: https://github.com/JetBrains/koog/tree/0.8.0/agents/agents-core/src/commonMain/kotlin/ai/koog/agents/core/agent/AIAgentService.kt
+codex
+I have enough of the public docs to know the components, but not the exact package layout. I’m pulling the Koog 0.8.0 source tree directly so the imports and constructors match the version the harness compiles against.
+exec
+/bin/bash -lc "curl -L --silent https://api.github.com/repos/JetBrains/koog/git/trees/0.8.0?recursive=1 | rg 'AIAgentService|InMemoryDocumentEmbeddingStorage|DocumentEmbedder|SimilaritySearchRequest|LLMDescription|ToolRegistry|AIAgentConfig|singleRunStrategy'" in /workspace/koog-bench
+exec
+/bin/bash -lc "curl -L --silent https://raw.githubusercontent.com/JetBrains/koog/0.8.0/agents/agents-core/src/commonMain/kotlin/ai/koog/agents/core/agent/AIAgentService.kt | sed -n '1,240p'" in /workspace/koog-bench
+ succeeded in 209ms:
+@file:Suppress("EXPECT_ACTUAL_CLASSIFIERS_ARE_IN_BETA_WARNING")
+
+package ai.koog.agents.core.agent
+
+import ai.koog.agents.core.agent.AIAgentTool.AgentToolInput
+import ai.koog.agents.core.agent.AIAgentTool.AgentToolResult
+import ai.koog.agents.core.agent.GraphAIAgent.FeatureContext
+import ai.koog.agents.core.agent.config.AIAgentConfig
+import ai.koog.agents.core.agent.entity.AIAgentGraphStrategy
+import ai.koog.agents.core.annotation.InternalAgentsApi
+import ai.koog.agents.core.tools.Tool
+import ai.koog.agents.core.tools.ToolRegistry
+import ai.koog.agents.core.tools.annotations.InternalAgentToolsApi
+import ai.koog.prompt.executor.model.PromptExecutor
+import ai.koog.prompt.llm.LLModel
+import ai.koog.prompt.processor.ResponseProcessor
+import ai.koog.serialization.KSerializerTypeToken
+import ai.koog.serialization.TypeToken
+import ai.koog.serialization.annotations.InternalKoogSerializationApi
+import ai.koog.serialization.typeToken
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.KSerializer
+import kotlin.jvm.JvmStatic
+import kotlin.time.Clock
+
+/**
+ * [AIAgentService] is a core interface for managing AI agents. The service allows creation, removal, and
+ * management of AI agents and provides functionalities to list agents based on their statuses.
+ *
+ * A single instance of [AIAgentService] manages one kind of uniform AI Agents serving same purpose and solving the same type
+ * of user task. It's useful to create, manage, and track the progress of running agents solving similar user tasks in parallel.
+ *
+ * @param Input Type parameter for the input data for the agents.
+ * @param Output Type parameter for the output data generated by the agents.
+ */
+public expect abstract class AIAgentService<Input, Output, TAgent : AIAgent<Input, Output>> constructor() {
+
+    /**
+     * Represents an instance of PromptExecutor responsible for executing prompt-based operations.
+     *
+     * This variable is used to handle interactions and executions related to prompts,
+     * providing a centralized mechanism to manage user inputs or automated instructions.
+     */
+    public abstract val promptExecutor: PromptExecutor
+
+    /**
+     * Holds the configuration details for an AI agent.
+     *
+     * This property encapsulates the settings and parameters
+     * required to initialize and operate an AI agent, such as
+     * behavior configurations, thresholds, or any specific operational
+     * constraints. It is essential for defining the agent's behavior and performance.
+     */
+    public abstract val agentConfig: AIAgentConfig
+
+    /**
+     * Represents the central repository or registry for managing tools within the system.
+     *
+     * This variable provides access to a tool registry that can be used to store, retrieve,
+     * and manage different tools registered in the application.
+     *
+     * It is expected to be immutable and thread-safe, ensuring consistent behavior across the application.
+     */
+    public abstract val toolRegistry: ToolRegistry
+
+    /**
+     * Removes the specified AI agent from the service.
+     *
+     * @param agent The AI agent to be removed.
+     * @return True if the agent was successfully removed, or false if the agent was not found.
+     */
+    public abstract suspend fun removeAgent(agent: TAgent): Boolean
+
+    /**
+     * Removes an AI agent based on its unique identifier.
+     *
+     * @param id The unique identifier of the AI agent to be removed.
+     * @return True if the agent with the specified ID was successfully removed, or false if no such agent was found.
+     */
+    public abstract suspend fun removeAgentWithId(id: String): Boolean
+
+    /**
+     * Retrieves an AI agent based on its unique identifier.
+     *
+     * @param id The unique identifier of the AI agent to retrieve.
+     * @return The AI agent associated with the specified ID, or null if no agent is found.
+     */
+    public abstract suspend fun agentById(id: String): TAgent?
+
+    /**
+     * Companion object that provides factory methods for creating instances of
+     * GraphAIAgentService with various configurations.
+     */
+    // TODO move out and replace invoke methods with proper factories
+    public companion object {
+        /**
+         * Provides a builder for constructing an instance of the AIAgentService.
+         *
+         * The returned builder allows for configuring and creating an instance of [AIAgentService],
+         * enabling the user to customize the service's settings and properties as necessary.
+         *
+         * @return An instance of [AIAgentServiceBuilder] that facilitates the construction of [AIAgentService].
+         */
+        @JvmStatic
+        public fun builder(): AIAgentServiceBuilder
+
+        /**
+         * Converts a given [GraphAIAgent] instance into an [AIAgentService] instance.
+         *
+         * @param Input The input type that the agent processes.
+         * @param Output The output type that the agent produces.
+         * @param agent The [GraphAIAgent] to be converted into a service instance.
+         * @return An [AIAgentService] instance constructed from the provided [GraphAIAgent].
+         */
+        @OptIn(InternalAgentsApi::class)
+        public inline fun <reified Input, reified Output> fromAgent(
+            agent: GraphAIAgent<Input, Output>
+        ): AIAgentService<Input, Output, GraphAIAgent<Input, Output>>
+
+        /**
+         * Creates a new instance of [AIAgentService] by transforming a given [FunctionalAIAgent].
+         *
+         * @param Input The type of input data expected by the agent.
+         * @param Output The type of output data produced by the agent.
+         * @param agent The [FunctionalAIAgent] to be transformed into an [AIAgentService].
+         * @return A new [AIAgentService] instance configured with the parameters of the provided agent.
+         */
+        @OptIn(InternalAgentsApi::class)
+        public fun <Input, Output> fromAgent(
+            agent: FunctionalAIAgent<Input, Output>
+        ): AIAgentService<Input, Output, FunctionalAIAgent<Input, Output>>
+
+        /**
+         * Invokes the creation of a [GraphAIAgentService] instance with the provided configuration, strategy,
+         * tool registry, and optional feature installation logic.
+         *
+         * @param promptExecutor The executor responsible for processing AI prompts and responses.
+         * @param agentConfig Configuration parameters for the AI agent.
+         * @param strategy A strategy defining the graph structure for AI agent interactions and processing.
+         * @param toolRegistry*/
+        @OptIn(InternalAgentsApi::class)
+        public inline operator fun <reified Input, reified Output> invoke(
+            promptExecutor: PromptExecutor,
+            agentConfig: AIAgentConfig,
+            strategy: AIAgentGraphStrategy<Input, Output>,
+            toolRegistry: ToolRegistry = ToolRegistry.EMPTY,
+            noinline installFeatures: FeatureContext.() -> Unit = {},
+        ): GraphAIAgentService<Input, Output>
+
+        /**
+         * Invokes the creation of a [GraphAIAgentService] with the provided dependencies, configuration,
+         * and optional parameters for customization.
+         *
+         * @param promptExecutor The executor responsible for handling prompt-based interactions.
+         * @param llmModel The large language model to be used by the agent.
+         * @param strategy The graph strategy defining the agent's execution behavior. Defaults to a single-run*/
+        public operator fun invoke(
+            promptExecutor: PromptExecutor,
+            llmModel: LLModel,
+            responseProcessor: ResponseProcessor? = null,
+            strategy: AIAgentGraphStrategy<String, String> = singleRunStrategy(),
+            toolRegistry: ToolRegistry = ToolRegistry.EMPTY,
+            systemPrompt: String? = null,
+            temperature: Double? = null,
+            numberOfChoices: Int = 1,
+            maxIterations: Int = 50,
+            installFeatures: FeatureContext.() -> Unit = {}
+        ): GraphAIAgentService<String, String>
+
+        /**
+         * Invokes the creation of a FunctionalAIAgentService instance with the provided parameters.
+         *
+         * @param promptExecutor The executor responsible for handling prompts and managing their execution.
+         * @param agentConfig The configuration parameters for the AI agent.
+         * @param strategy The functional strategy that defines the behavior and capabilities of the AI agent.
+         * @param toolRegistry The registry containing tools that can be used by the agent. Defaults to an empty registry if not specified.
+         * @param installFeatures A lambda expression to configure and install additional features to the AI agent context.
+         * @return An instance of FunctionalAIAgentService initialized with the given parameters.
+         */
+        @OptIn(InternalAgentsApi::class)
+        public operator fun <Input, Output> invoke(
+            promptExecutor: PromptExecutor,
+            agentConfig: AIAgentConfig,
+            strategy: AIAgentFunctionalStrategy<Input, Output>,
+            toolRegistry: ToolRegistry = ToolRegistry.EMPTY,
+            installFeatures: FunctionalAIAgent.FeatureContext.() -> Unit = {},
+        ): FunctionalAIAgentService<Input, Output>
+    }
+
+    /**
+     * Creates a new AI agent with the specified configuration, tool registry, and optional parameters.
+     *
+     * @param id An optional unique identifier for the agent. If null, a default identifier will be generated.
+     * @param additionalToolRegistry The registry of tools to be used by the agent. Defaults to an empty registry.
+     * @param agentConfig The configuration settings for the AI agent. Defaults to the service's agent configuration.
+     * @param clock The clock instance to manage time-related operations, defaulting to the system clock.
+     * @return The newly created AI agent.
+     */
+    public abstract suspend fun createAgent(
+        id: String? = null,
+        additionalToolRegistry: ToolRegistry = ToolRegistry.EMPTY,
+        agentConfig: AIAgentConfig = this.agentConfig,
+        clock: Clock = Clock.System,
+    ): TAgent
+
+    /**
+     * Creates an AI agent with the specified configuration and runs it using the provided input.
+     *
+     * @param agentInput The input data to be processed by the agent.
+     * @param id An optional unique identifier for the agent. If null, a default identifier will be generated.
+     * @param additionalToolRegistry The tool registry to be used by the agent. Defaults to the service's tool registry.
+     * @param agentConfig The configuration parameters for the AI agent. Defaults to the service's agent configuration.
+     * @param clock The clock instance used for managing time-related operations. Defaults to the system clock.
+     * @return The output generated by the agent after processing the input.
+     */
+    public abstract suspend fun createAgentAndRun(
+        agentInput: Input,
+        id: String? = null,
+        additionalToolRegistry: ToolRegistry = this.toolRegistry,
+        agentConfig: AIAgentConfig = this.agentConfig,
+        clock: Clock = Clock.System,
+    ): Output
+}
+
+/**
+ * Abstract base class for implementing an AI Agent Service. This class provides
+ * foundational functionality for managing and interacting with AI agents.
+ *
+ * The class maintains a list of AI agents under its management and defines
+ * common operations, such as creation, removal, querying, and shutting down agents.
+ * Concrete implementations are expected to define the behavior for creating managed agents.
+ *
+ * @param Input the input type expected by the AI agents.
+ * @param Output the output type expected from the AI agents.
+ */
+public abstract class AIAgentServiceBase<Input, Output, TAgent : AIAgent<Input, Output>> :
+    AIAgentService<Input, Output, TAgent>() {
+    /**
+     * A mutable map that holds the agents currently managed by the AIAgentServiceBase instance.
+
+ succeeded in 571ms:
+      "path": "agents/agents-core/src/commonMain/kotlin/ai/koog/agents/core/agent/AIAgentService.kt",
+      "path": "agents/agents-core/src/commonMain/kotlin/ai/koog/agents/core/agent/AIAgentServiceBuilder.kt",
+      "path": "agents/agents-core/src/commonMain/kotlin/ai/koog/agents/core/agent/AIAgentServiceBuilderBase.kt",
+      "path": "agents/agents-core/src/commonMain/kotlin/ai/koog/agents/core/agent/AIAgentServiceBuilderCommon.kt",
+      "path": "agents/agents-core/src/commonMain/kotlin/ai/koog/agents/core/agent/AIAgentServiceHelper.kt",
+      "path": "agents/agents-core/src/commonMain/kotlin/ai/koog/agents/core/agent/config/AIAgentConfig.kt",
+      "path": "agents/agents-core/src/commonMain/kotlin/ai/koog/agents/core/agent/config/AIAgentConfigBase.kt",
+      "path": "agents/agents-core/src/commonTest/kotlin/ai/koog/agents/core/agent/AIAgentServiceTest.kt",
+      "path": "agents/agents-core/src/commonTest/kotlin/ai/koog/agents/core/agent/config/AIAgentConfigTest.kt",
+      "path": "agents/agents-core/src/jvmCommonMain/kotlin/ai/koog/agents/core/agent/AIAgentService.kt",
+      "path": "agents/agents-core/src/jvmCommonMain/kotlin/ai/koog/agents/core/agent/AIAgentServiceBuilder.kt",
+      "path": "agents/agents-core/src/jvmCommonMain/kotlin/ai/koog/agents/core/agent/config/AIAgentConfig.kt",
+      "path": "agents/agents-core/src/nonJvmCommonMain/kotlin/ai/koog/agents/core/agent/AIAgentService.kt",
+      "path": "agents/agents-core/src/nonJvmCommonMain/kotlin/ai/koog/agents/core/agent/AIAgentServiceBuilder.kt",
+      "path": "agents/agents-core/src/nonJvmCommonMain/kotlin/ai/koog/agents/core/agent/config/AIAgentConfig.kt",
+      "path": "agents/agents-features/agents-features-snapshot/src/androidMain/kotlin/ai/koog/agents/snapshot/feature/RollbackToolRegistryBuilder.kt",
+      "path": "agents/agents-features/agents-features-snapshot/src/commonMain/kotlin/ai/koog/agents/snapshot/feature/RollbackToolRegistry.kt",
+      "path": "agents/agents-features/agents-features-snapshot/src/commonMain/kotlin/ai/koog/agents/snapshot/feature/RollbackToolRegistryBuilder.kt",
+      "path": "agents/agents-features/agents-features-snapshot/src/commonMain/kotlin/ai/koog/agents/snapshot/feature/RollbackToolRegistryBuilderCommon.kt",
+      "path": "agents/agents-features/agents-features-snapshot/src/jvmMain/kotlin/ai/koog/agents/snapshot/feature/RollbackToolRegistry.jvm.kt",
+      "path": "agents/agents-features/agents-features-snapshot/src/jvmMain/kotlin/ai/koog/agents/snapshot/feature/RollbackToolRegistryBuilder.kt",
+      "path": "agents/agents-features/agents-features-snapshot/src/nonJvmCommonMain/kotlin/ai/koog/agents/snapshot/feature/RollbackToolRegistryBuilder.kt",
+      "path": "agents/agents-mcp/src/commonMain/kotlin/ai/koog/agents/mcp/McpToolRegistryProvider.kt",
+      "path": "agents/agents-mcp/src/jvmMain/kotlin/ai/koog/agents/mcp/McpToolRegistryProvider.jvm.kt",
+      "path": "agents/agents-tools/src/commonMain/kotlin/ai/koog/agents/core/tools/ToolRegistry.kt",
+      "path": "agents/agents-tools/src/commonMain/kotlin/ai/koog/agents/core/tools/ToolRegistryBuilder.kt",
+      "path": "agents/agents-tools/src/commonMain/kotlin/ai/koog/agents/core/tools/annotations/LLMDescription.kt",
+      "path": "agents/agents-tools/src/commonTest/kotlin/ai/koog/agents/core/tools/LLMDescriptionUsageTest.kt",
+      "path": "agents/agents-tools/src/commonTest/kotlin/ai/koog/agents/core/tools/serialization/ToolRegistryTest.kt",
+      "path": "agents/agents-tools/src/jvmCommonMain/kotlin/ai/koog/agents/core/tools/ToolRegistryBuilder.kt",
+      "path": "agents/agents-tools/src/jvmTest/kotlin/ai/koog/agents/core/tools/JavaAPIToolRegistryTest.kt",
+      "path": "agents/agents-tools/src/nonJvmCommonMain/kotlin/ai/koog/agents/core/tools/ToolRegistryBuilder.kt",
+      "path": "examples/spring-boot-kotlin/src/main/kotlin/com/example/agent/service/ToolRegistryProvider.kt",
+      "path": "integration-tests/src/jvmTest/java/ai/koog/integration/tests/agent/AIAgentServiceIntegrationTest.java",
+      "path": "rag/rag-vector/src/commonMain/kotlin/ai/koog/rag/vector/embedder/DocumentEmbedder.kt",
+      "path": "rag/rag-vector/src/commonMain/kotlin/ai/koog/rag/vector/storage/InMemoryDocumentEmbeddingStorage.kt",
+      "path": "rag/rag-vector/src/commonTest/kotlin/ai/koog/rag/vector/storage/InMemoryDocumentEmbeddingStorageTest.kt",
+      "path": "rag/rag-vector/src/jvmMain/kotlin/ai/koog/rag/vector/embedder/JVMTextDocumentEmbedder.kt",
+      "path": "rag/rag-vector/src/jvmTest/kotlin/ai/koog/rag/vector/embedder/JVMTextDocumentEmbedderTest.kt",
+
+exec
+/bin/bash -lc "curl -L --silent https://raw.githubusercontent.com/JetBrains/koog/0.8.0/agents/agents-tools/src/jvmCommonMain/kotlin/ai/koog/agents/core/tools/reflect/ToolFromCallable.kt | sed -n '1,220p'" in /workspace/koog-bench
+exec
+/bin/bash -lc "curl -L --silent https://raw.githubusercontent.com/JetBrains/koog/0.8.0/agents/agents-tools/src/commonMain/kotlin/ai/koog/agents/core/tools/ToolRegistryBuilder.kt | sed -n '1,220p'" in /workspace/koog-bench
+exec
+/bin/bash -lc "curl -L --silent https://raw.githubusercontent.com/JetBrains/koog/0.8.0/agents/agents-tools/src/commonMain/kotlin/ai/koog/agents/core/tools/annotations/Tool.kt | sed -n '1,160p'" in /workspace/koog-bench
+exec
+/bin/bash -lc "curl -L --silent https://raw.githubusercontent.com/JetBrains/koog/0.8.0/agents/agents-tools/src/commonMain/kotlin/ai/koog/agents/core/tools/annotations/LLMDescription.kt | sed -n '1,160p'" in /workspace/koog-bench
+ succeeded in 249ms:
+package ai.koog.agents.core.tools.reflect
+
+import ai.koog.agents.core.tools.Tool
+import ai.koog.agents.core.tools.annotations.InternalAgentToolsApi
+import ai.koog.agents.core.tools.schema.getToolDescriptor
+import ai.koog.serialization.JSONElement
+import ai.koog.serialization.JSONObject
+import ai.koog.serialization.JSONSerializer
+import ai.koog.serialization.KotlinTypeToken
+import ai.koog.serialization.typeToken
+import kotlin.reflect.KCallable
+import kotlin.reflect.KParameter
+import kotlin.reflect.full.callSuspendBy
+import kotlin.reflect.full.instanceParameter
+import kotlin.reflect.full.valueParameters
+
+/**
+ * A tool implementation that wraps a Kotlin callable (function, method, etc.).
+ *
+ * @param callable The Kotlin callable (KFunction or KProperty) to be wrapped and executed by this tool.
+ * @param thisRef An optional instance reference required if the callable is non-static.
+ * @param name The name of the tool. If not provided, the name of the callable will be used.
+ * @param description The description of the tool. If not provided, the description from the [ai.koog.agents.core.tools.annotations.LLMDescription]
+ * annotation on the callable will be used.
+ */
+@OptIn(InternalAgentToolsApi::class)
+public class ToolFromCallable<TResult>(
+    public val callable: KCallable<TResult>,
+    public val thisRef: Any? = null,
+    name: String? = null,
+    description: String? = null,
+) : Tool<ToolFromCallable.Args, TResult>(
+    argsType = typeToken<JSONObject>(),
+    resultType = KotlinTypeToken(callable.returnType),
+    descriptor = getToolDescriptor(
+        callable = callable,
+        toolName = name,
+        toolDescription = description,
+    )
+) {
+    /**
+     * Arguments for [ToolFromCallable].
+     *
+     * @property parameters A map of [ToolFromCallable.callable] parameter names to their values.
+     */
+    public class Args(
+        public val parameters: Map<KParameter, Any?>
+    )
+
+    private val valueParameterTypes = callable.valueParameters
+        .associateWith { KotlinTypeToken(it.type) }
+
+    override fun decodeArgs(rawArgs: JSONObject, serializer: JSONSerializer): Args {
+        val parametersMap = buildMap {
+            valueParameterTypes.forEach { (param, paramType) ->
+                rawArgs.entries[param.nameOrThrow]?.let { arg ->
+                    put(param, serializer.decodeFromJSONElement<Any?>(arg, paramType))
+                }
+            }
+        }
+
+        return Args(parametersMap)
+    }
+
+    override fun decodeResult(rawResult: JSONElement, serializer: JSONSerializer): TResult {
+        return serializer.decodeFromJSONElement(rawResult, resultType)
+    }
+
+    override fun encodeArgs(args: Args, serializer: JSONSerializer): JSONObject {
+        val entriesMap = buildMap {
+            args.parameters.forEach { (param, paramValue) ->
+                valueParameterTypes[param]?.let { paramType ->
+                    put(param.nameOrThrow, serializer.encodeToJSONElement(paramValue, paramType))
+                }
+            }
+        }
+
+        return JSONObject(entriesMap)
+    }
+
+    override fun encodeResult(result: TResult, serializer: JSONSerializer): JSONElement {
+        return serializer.encodeToJSONElement(result, resultType)
+    }
+
+    override suspend fun execute(args: Args): TResult {
+        val argsMap = buildMap {
+            callable.instanceParameter?.let { instanceParam ->
+                put(instanceParam, requireNotNull(thisRef) { "This ref must be not null for a non-static callable" })
+            }
+
+            putAll(args.parameters)
+        }
+
+        return callable.callSuspendBy(argsMap)
+    }
+}
+
+private val KParameter.nameOrThrow: String
+    get() = name ?: throw IllegalArgumentException("Callable parameter must have a name, but got null: $this")
+
+ succeeded in 255ms:
+package ai.koog.agents.core.tools
+
+/**
+ * A builder class for creating a [ToolRegistry] instance. This class provides methods to configure
+ * and register tools, either individually or as a list, and then constructs a registry containing
+ * the defined tools.
+ */
+@Suppress("EXPECT_ACTUAL_CLASSIFIERS_ARE_IN_BETA_WARNING")
+public expect class ToolRegistryBuilder() {
+    /**
+     * Add a tool to the registry
+     */
+    public fun tool(tool: Tool<*, *>): ToolRegistryBuilder
+
+    /**
+     * Add multiple tools to the registry
+     */
+    public fun tools(toolsList: List<Tool<*, *>>): ToolRegistryBuilder
+
+    /**
+     * Builds a [ToolRegistry] instance containing the tools added to the builder.
+     */
+    public fun build(): ToolRegistry
+}
+
+internal fun MutableList<Tool<*, *>>.addTool(tool: Tool<*, *>) {
+    require(tool.name !in this.map { it.name }) { "Tool \"${tool.name}\" is already defined" }
+    this.add(tool)
+}
+
+ succeeded in 208ms:
+package ai.koog.agents.core.tools.annotations
+
+/**
+ * Annotation for tools to be collected by reflection from an object.
+ *
+ * @property customName The custom name of the tool. If not provided, the name of the function is used.
+ */
+@Target(AnnotationTarget.FUNCTION)
+@Suppress("unused")
+public annotation class Tool(val customName: String = "")
+
+ succeeded in 218ms:
+package ai.koog.agents.core.tools.annotations
+
+import kotlinx.serialization.SerialInfo
+
+/**
+ * Description for an entity that can be provided to LLMs.
+ * You may use it to annotate properties, functions, parameters, classes, return types, etc.
+ *
+ * @property value The description of the entity.
+ */
+@SerialInfo
+@Target(
+    AnnotationTarget.PROPERTY,
+    AnnotationTarget.CLASS,
+    AnnotationTarget.TYPE,
+    AnnotationTarget.VALUE_PARAMETER,
+    AnnotationTarget.FUNCTION
+)
+public annotation class LLMDescription(val value: String)
+
+exec
+/bin/bash -lc "curl -L --silent https://raw.githubusercontent.com/JetBrains/koog/0.8.0/agents/agents-tools/src/jvmCommonMain/kotlin/ai/koog/agents/core/tools/reflect/asTool.kt | sed -n '1,220p'" in /workspace/koog-bench
+exec
+/bin/bash -lc "curl -L --silent https://api.github.com/repos/JetBrains/koog/git/trees/0.8.0?recursive=1 | rg 'asTool\\.kt|ToolFromCallable|reflect/asTool|reflect/AsTool'" in /workspace/koog-bench
+ succeeded in 207ms:
+404: Not Found
+ succeeded in 257ms:
+      "path": "agents/agents-tools/src/jvmCommonMain/kotlin/ai/koog/agents/core/tools/reflect/ToolFromCallable.kt",
+      "path": "agents/agents-tools/src/jvmCommonMain/kotlin/ai/koog/agents/core/tools/reflect/ToolFromCallableExtensions.kt",
+      "path": "agents/agents-tools/src/jvmCommonMain/kotlin/ai/koog/agents/core/tools/reflect/java/JavaToolFromCallableExtensions.kt",
+
+exec
+/bin/bash -lc "curl -L --silent https://raw.githubusercontent.com/JetBrains/koog/0.8.0/agents/agents-tools/src/jvmCommonMain/kotlin/ai/koog/agents/core/tools/reflect/ToolFromCallableExtensions.kt | sed -n '1,220p'" in /workspace/koog-bench
+ succeeded in 218ms:
+package ai.koog.agents.core.tools.reflect
+
+import ai.koog.agents.core.tools.annotations.InternalAgentToolsApi
+import ai.koog.agents.core.tools.annotations.LLMDescription
+import ai.koog.agents.core.tools.annotations.Tool
+import kotlin.reflect.KClass
+import kotlin.reflect.KFunction
+import kotlin.reflect.full.allSuperclasses
+import kotlin.reflect.full.findAnnotation
+import kotlin.reflect.full.functions
+import kotlin.reflect.jvm.javaMethod
+import kotlin.reflect.jvm.kotlinFunction
+
+/**
+ * Converts [KFunction] to [ToolFromCallable].
+ *
+ * The function can be annotated with [Tool] annotation where the name of the tool can be overridden.
+ * If the custom name is not provided, the name of the function is used.
+ *
+ * The function can be annotated with [LLMDescription] annotation to provide a description of the tool.
+ * If not provided, the name of the function is used as a description.
+ *
+ * The callable parameters can be annotated with [LLMDescription] annotation to provide a description of the parameter.
+ * If not provided, the name of the parameter is used.
+ *
+ * If the function is a method that overrides or implements another method from a base class or an interface,
+ * [Tool] annotation can be extracted from one of the base methods in the case when it's missing on this method.
+ * In this case [LLMDescription]` annotation will be also extracted from the base method where [Tool] annotation was found.
+ *
+ * Both suspend and non-suspend functions are supported
+ *
+ * Default parameters are supported (calling site can omit them in the argument Json)
+ *
+ * @param thisRef The object instance to use as the 'this' object for the callable.
+ * @param name The name of the tool. If not provided, the name will be obtained from [Tool.customName] property.
+ * In the case of the missing attribute or empty name the name of the function is used.
+ * @param description The description of the tool. If not provided, the description will be obtained from [LLMDescription.description] property.
+ * In the case of the missing attribute or empty description the name of the function is used as a description.
+ */
+@OptIn(InternalAgentToolsApi::class)
+public fun <R> KFunction<R>.asTool(
+    thisRef: Any? = null,
+    name: String? = null,
+    description: String? = null
+): ToolFromCallable<R> {
+    return ToolFromCallable(
+        callable = this,
+        thisRef = thisRef,
+        name = name,
+        description = description
+    )
+}
+
+/**
+ * Converts all functions of [this] class marked with [Tool] annotation to a list of tools.
+ *
+ * @param thisRef an instance of [this] class to be used as the 'this' object for the callable in the case of instance methods.
+
+ * @see asTool
+ */
+@OptIn(InternalAgentToolsApi::class)
+public fun <T : Any> KClass<out T>.asTools(
+    thisRef: T? = null
+): List<ToolFromCallable<*>> {
+    return this.functions.filter { m ->
+        m.getPreferredToolAnnotation() != null
+    }.map {
+        it.asTool(thisRef = thisRef)
+    }.apply {
+        require(isNotEmpty()) { "No tools found in ${this@asTools}" }
+    }
+}
+
+/**
+ * Converts all instance methods of class/interface [T] marked as [Tool] to a list of tools that will be called on object [this].
+ *
+ *  See [asTool] for detailed description.
+ *
+ * ```
+ * interface MyToolsetInterface : ToolSet {
+ *     @Tool
+ *     @LLMDescription("My best tool")
+ *     fun my_best_tool(arg1: String, arg2: Int)
+ * }
+ *
+ * class MyToolset : MyToolsetInterface {
+ *     @Tool
+ *     @LLMDescription("My best tool overridden description")
+ *     fun my_best_tool(arg1: String, arg2: Int) {
+ *         // ...
+ *     }
+ *
+ *     @Tool
+ *     @LLMDescription("My best tool 2")
+ *     fun my_best_tool_2(arg1: String, arg2: Int) {
+ *          // ...
+ *     }
+ * }
+ *
+ * val myToolset = MyToolset()
+ * val tools = myToolset.asToolsByInterface<MyToolsetInterface>() // only interface methods will be added
+ * ```
+ */
+@OptIn(InternalAgentToolsApi::class)
+public inline fun <reified T : Any> T.asToolsByClass(): List<ToolFromCallable<*>> {
+    return T::class.asTools(thisRef = this)
+}
+
+/**
+ * Retrieves the preferred [Tool] annotation for the current function by checking for annotations
+ * directly on the function or inherited from implemented methods, if applicable.
+ *
+ * @return The [Tool] annotation if present, otherwise null.
+ */
+private fun KFunction<*>.getPreferredToolAnnotation(): Tool? {
+    // Annotation exactly on this function is preferred
+    val thisAnnotation = findAnnotation<Tool>()
+    if (thisAnnotation != null) return thisAnnotation
+
+    @Suppress("SimplifiableCallChain")
+    return getImplementedMethods()
+        .mapNotNull { m -> m.findAnnotation<Tool>() }
+        .firstOrNull()
+}
+
+/**
+ * Retrieves a list of methods that are implemented by the current function within its class hierarchy.
+ */
+private fun KFunction<*>.getImplementedMethods(): List<KFunction<*>> {
+    val javaMethod = this.javaMethod ?: return emptyList()
+    val methodName = javaMethod.name
+    val parameterTypes = javaMethod.parameterTypes
+    return javaMethod.declaringClass.kotlin.allSuperclasses
+        .toList()
+        .mapNotNull { superclass ->
+            try {
+                superclass.java
+                    .getDeclaredMethod(methodName, *parameterTypes)
+                    .kotlinFunction
+                    ?.takeIf { it != this }
+            } catch (_: NoSuchMethodException) {
+                null
+            }
+        }
+}
+
+exec
+/bin/bash -lc "curl -L --silent https://raw.githubusercontent.com/JetBrains/koog/0.8.0/rag/rag-vector/src/commonMain/kotlin/ai/koog/rag/vector/embedder/DocumentEmbedder.kt | sed -n '1,220p'" in /workspace/koog-bench
+exec
+/bin/bash -lc "curl -L --silent https://raw.githubusercontent.com/JetBrains/koog/0.8.0/rag/rag-vector/src/commonMain/kotlin/ai/koog/rag/vector/storage/InMemoryDocumentEmbeddingStorage.kt | sed -n '1,260p'" in /workspace/koog-bench
+exec
+/bin/bash -lc "curl -L --silent https://api.github.com/repos/JetBrains/koog/git/trees/0.8.0?recursive=1 | rg 'SimilaritySearchRequest|RankedDocument|Score'" in /workspace/koog-bench
+ succeeded in 200ms:
+package ai.koog.rag.vector.embedder
+
+import ai.koog.embeddings.base.Embedder
+import ai.koog.embeddings.base.Vector
+import ai.koog.rag.base.files.DocumentProvider
+
+/**
+ * Represents an interface for embedding documents into vector representations.
+ * Implementations of this interface should define how specific document types
+ * are processed and converted into embeddings for downstream applications.
+ *
+ * @param Document The type of the document to be embedded.
+ */
+public interface DocumentEmbedder<Document> : Embedder {
+    /**
+     * Converts the provided document into its vector representation.
+     *
+     * @param document The document to be embedded into a vector representation.
+     * @return A vector representing the embedded form of the provided document.
+     */
+    public suspend fun embed(document: Document): Vector
+}
+
+/**
+ * A class that provides functionality for embedding text documents and comparing their embeddings.
+ *
+ * This class uses a `DocumentProvider` to extract textual content from a generic document type,
+ * and then utilizes an `Embedder` to convert the text into vector representations (embeddings).
+ * The embeddings can be used to analyze or compare the documents.
+ *
+ * @param Document The type representing the document to be processed.
+ * @property documentReader Reads content from documents of type [Document].
+ * @property embedder Generates vector embeddings for given text and computes differences between embeddings.
+ */
+public open class TextDocumentEmbedder<Document, Path>(
+    private val documentReader: DocumentProvider<Path, Document>,
+    private val embedder: Embedder
+) : DocumentEmbedder<Document> {
+    /**
+     * Converts the given document into its vector representation.
+     *
+     * @param document The document to be embedded.
+     * @return A vector representation of the document.
+     */
+    override suspend fun embed(document: Document): Vector = embedder.embed(documentReader.text(document).toString())
+
+    /**
+     * Embeds the given text into a vector representation.
+     *
+     * @param text The text to embed.
+     * @return A vector representation of the provided text.
+     */
+    override suspend fun embed(text: String): Vector = embedder.embed(text)
+
+    /**
+     * Calculates the difference between two embeddings using the underlying embedder.
+     * Lower values indicate more similarity between the embeddings.
+     *
+     * @param embedding1 The first embedding to compare.
+     * @param embedding2 The second embedding to compare.
+     * @return A double value representing the difference between the two embeddings.
+     */
+    override fun diff(
+        embedding1: Vector,
+        embedding2: Vector
+    ): Double = embedder.diff(embedding1, embedding2)
+}
+
+ succeeded in 200ms:
+package ai.koog.rag.vector.storage
+
+import ai.koog.rag.vector.backend.InMemoryVectorStorageBackend
+import ai.koog.rag.vector.embedder.DocumentEmbedder
+
+/**
+ * An in-memory [VectorStorage] implementation.
+ *
+ * This class facilitates the storage and retrieval of documents and their corresponding vector embeddings
+ * entirely in memory. It utilizes an [InMemoryVectorStorageBackend] for managing the document embeddings and extends
+ * [EmbeddingStorage], inheriting capabilities such as ranking, storing, and deleting documents
+ * based on their embeddings.
+ *
+ * @param Document The type of the documents being stored.
+ * @param embedder A mechanism responsible for embedding the documents into vector representations.
+ */
+public open class InMemoryDocumentEmbeddingStorage<Document>(embedder: DocumentEmbedder<Document>) :
+    EmbeddingStorage<Document>(
+        embedder = embedder,
+        storage = InMemoryVectorStorageBackend()
+    )
+
+ succeeded in 305ms:
+      "path": "rag/rag-base/src/commonMain/kotlin/ai/koog/rag/base/storage/search/ScoreMetric.kt",
+
+exec
+/bin/bash -lc "curl -L --silent https://api.github.com/repos/JetBrains/koog/git/trees/0.8.0?recursive=1 | rg 'SimilaritySearchRequest|SearchRequest|RankedDocument\\.kt|ScoreMetric|SearchStorage'" in /workspace/koog-bench
+exec
+/bin/bash -lc "curl -L --silent https://raw.githubusercontent.com/JetBrains/koog/0.8.0/rag/rag-vector/src/commonMain/kotlin/ai/koog/rag/vector/storage/EmbeddingStorage.kt | sed -n '1,280p'" in /workspace/koog-bench
+ succeeded in 226ms:
+package ai.koog.rag.vector.storage
+
+import ai.koog.embeddings.base.Vector
+import ai.koog.rag.base.storage.capability.CapabilityAwareStorage
+import ai.koog.rag.base.storage.capability.StorageCapability
+import ai.koog.rag.base.storage.search.Score
+import ai.koog.rag.base.storage.search.ScoreMetric
+import ai.koog.rag.base.storage.search.SearchResult
+import ai.koog.rag.base.storage.search.SimilaritySearchRequest
+import ai.koog.rag.vector.backend.VectorStorageBackend
+import ai.koog.rag.vector.embedder.DocumentEmbedder
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
+
+/**
+ * A [VectorStorage] naive implementation that composes a [DocumentEmbedder] with a [VectorStorageBackend].
+ *
+ * The embedding step is handled by this class, while the actual persistence is delegated
+ * to the provided [VectorStorageBackend]. This separation allows swapping backends (in-memory,
+ * file-based, real vector database) independently from the embedding model.
+ *
+ * Subclasses can customize embedding, scoring, or request handling by overriding the
+ * protected template methods [embedDocument], [embedQuery], and [score], without
+ * rewriting entire storage operations.
+ *
+ * @param Document The type of the document being stored and ranked.
+ * @property embedder A mechanism to generate vector embeddings for documents and queries.
+ * @property storage Underlying storage backend to hold documents and their corresponding vector embeddings.
+ */
+public open class EmbeddingStorage<Document>(
+    protected val embedder: DocumentEmbedder<Document>,
+    protected val storage: VectorStorageBackend<Document>
+) : VectorStorage<Document, SimilaritySearchRequest>, CapabilityAwareStorage {
+
+    open override val capabilities: Set<StorageCapability> = setOf(StorageCapability.SIMILARITY_SEARCH)
+
+    /**
+     * Embeds a document into its vector representation.
+     * Subclasses can override this to customize how documents are embedded.
+     *
+     * @param document The document to embed.
+     * @return The vector representation of the document.
+     */
+    protected open suspend fun embedDocument(document: Document): Vector = embedder.embed(document)
+
+    /**
+     * Embeds a query text into its vector representation.
+     * Subclasses can override this to customize how queries are embedded.
+     *
+     * @param queryText The query text to embed.
+     * @return The vector representation of the query.
+     */
+    protected open suspend fun embedQuery(queryText: String): Vector = embedder.embed(queryText)
+
+    /**
+     * Computes a similarity score between a query vector and a document vector.
+     * Subclasses can override this to use a different similarity metric.
+     *
+     * @param queryVector The vector representation of the query.
+     * @param documentVector The vector representation of the document.
+     * @return The similarity score.
+     */
+    protected open fun score(queryVector: Vector, documentVector: Vector): Score =
+        Score(1.0 - embedder.diff(queryVector, documentVector), ScoreMetric.COSINE_SIMILARITY)
+
+    /**
+     * Validates and converts a [SimilaritySearchRequest] before executing a search.
+     * Subclasses can override this to support additional request parameters or apply custom validation.
+     *
+     * @param request The search request to validate.
+     * @return The validated search request.
+     */
+    protected open fun validateSearchRequest(request: SimilaritySearchRequest): SimilaritySearchRequest {
+        requireNoFilterExpression(request)
+        return request
+    }
+
+    @Deprecated("Use search instead", ReplaceWith("search(SimilaritySearchRequest(query))"))
+    open override fun rankDocuments(query: String): Flow<SearchResult<Document>> = flow {
+        val queryVector = embedQuery(query)
+        storage.allDocumentsWithPayload().collect { (document, documentVector) ->
+            emit(SearchResult(document = document, score = score(queryVector, documentVector)))
+        }
+    }
+
+    /**
+     * Retrieves all documents from an underlying VectorStorageBackend and does similarity search in memory.
+     */
+    protected fun requireNoNamespace(namespace: String?) {
+        require(namespace == null) {
+            "EmbeddingStorage does not support namespaces, but namespace='$namespace' was provided"
+        }
+    }
+
+    protected fun requireNoFilterExpression(request: SimilaritySearchRequest) {
+        require(request.filterExpression == null) {
+            "EmbeddingStorage does not support filter expressions, but filterExpression='${request.filterExpression}' was provided"
+        }
+    }
+
+    open override suspend fun search(
+        request: SimilaritySearchRequest,
+        namespace: String?
+    ): List<SearchResult<Document>> {
+        requireNoNamespace(namespace)
+        val validatedRequest = validateSearchRequest(request)
+        val queryText = validatedRequest.queryText
+        val minScore = validatedRequest.minScore ?: 0.0
+
+        val results = mutableListOf<SearchResult<Document>>()
+        val queryVector = embedQuery(queryText)
+
+        storage.allDocumentsWithPayload().collect { (document, documentVector) ->
+            val resultScore = score(queryVector, documentVector)
+            if (resultScore.value >= minScore) {
+                results.add(SearchResult(document = document, score = resultScore))
+            }
+        }
+
+        return results
+            .sortedByDescending { it.score.value }
+            .drop(validatedRequest.offset)
+            .take(validatedRequest.limit)
+    }
+
+    open override suspend fun add(documents: List<Document>, namespace: String?): List<String> {
+        requireNoNamespace(namespace)
+        return documents.map { doc ->
+            val vector = embedDocument(doc)
+            storage.store(doc, vector)
+        }
+    }
+
+    open override suspend fun update(documents: Map<String, Document>, namespace: String?): List<String> {
+        requireNoNamespace(namespace)
+        return documents.mapNotNull { (id, document) ->
+            val vector = embedDocument(document)
+            if (storage.store(id, document, vector)) id else null
+        }
+    }
+
+    open override suspend fun delete(
+        ids: List<String>,
+        namespace: String?
+    ): List<String> {
+        requireNoNamespace(namespace)
+        return ids.filter { storage.delete(it) }
+    }
+
+    open override suspend fun get(ids: List<String>, namespace: String?): List<Document> {
+        requireNoNamespace(namespace)
+        return ids.mapNotNull { storage.read(it) }
+    }
+
+    /**
+     * Retrieves a flow of all documents stored in the system.
+     *
+     * @return A flow emitting each document individually.
+     */
+    public open fun allDocuments(): Flow<Document> = storage.allDocuments()
+}
+
+ succeeded in 254ms:
+      "path": "rag/rag-base/src/commonMain/kotlin/ai/koog/rag/base/storage/SearchStorage.kt",
+      "path": "rag/rag-base/src/commonMain/kotlin/ai/koog/rag/base/storage/search/ScoreMetric.kt",
+      "path": "rag/rag-base/src/commonMain/kotlin/ai/koog/rag/base/storage/search/SearchRequest.kt",
+
+exec
+/bin/bash -lc "curl -L --silent https://raw.githubusercontent.com/JetBrains/koog/0.8.0/rag/rag-base/src/commonMain/kotlin/ai/koog/rag/base/storage/search/SearchResult.kt | sed -n '1,220p'" in /workspace/koog-bench
+exec
+/bin/bash -lc "curl -L --silent https://raw.githubusercontent.com/JetBrains/koog/0.8.0/rag/rag-base/src/commonMain/kotlin/ai/koog/rag/base/storage/search/SearchRequest.kt | sed -n '1,260p'" in /workspace/koog-bench
+exec
+/bin/bash -lc "curl -L --silent https://raw.githubusercontent.com/JetBrains/koog/0.8.0/rag/rag-base/src/commonMain/kotlin/ai/koog/rag/base/storage/search/Score.kt | sed -n '1,220p'" in /workspace/koog-bench
+ succeeded in 245ms:
+package ai.koog.rag.base.storage.search
+
+/**
+ * Base interface for all search requests against a storage backend.
+ *
+ * @property limit maximum number of results to return
+ * @property offset number of results to skip for pagination
+ */
+public interface SearchRequest {
+    /**
+     * maximum number of results to return
+     */
+    public val limit: Int
+
+    /**
+     * number of results to skip for pagination
+     */
+    public val offset: Int
+}
+
+/**
+ * Mixin interface indicating that a search request contains a text query.
+ *
+ * @property queryText the text query string to search for
+ */
+public interface HasTextQuery {
+    /**
+     * the text query string to search for
+     */
+    public val queryText: String
+}
+
+/**
+ * Mixin interface indicating that a search request supports metadata filtering.
+ *
+ * @property filter optional filter expression to narrow down search results based on metadata
+ */
+public interface HasFilterExpression {
+    /**
+     * optional filter expression to narrow down search results based on metadata
+     */
+    public val filterExpression: String? // TODO: it's unsafe, switch to FilterExpressionBuilder in the next PR
+}
+
+/**
+ * Mixin interface indicating that a search request supports a minimum score threshold.
+ *
+ * @property minScore optional minimum relevance score; results below this threshold are excluded
+ */
+public interface HasScoreThreshold {
+    /**
+     * optional minimum relevance score; results below this threshold are excluded
+     */
+    public val minScore: Double?
+}
+
+/**
+ * A search request that performs similarity (vector) search using the provided query text.
+ *
+ * The query text is typically converted into an embedding vector by the storage backend
+ * and compared against stored document vectors.
+ *
+ * @property queryText the text query to find similar documents for
+ * @property limit maximum number of results to return (default: 10)
+ * @property offset number of results to skip for pagination (default: 0)
+ * @property minScore optional minimum similarity score threshold
+ * @property filterExpression optional filter expression to narrow down results
+ */
+public data class SimilaritySearchRequest(
+    override val queryText: String,
+    override val limit: Int = 10,
+    override val offset: Int = 0,
+    override val minScore: Double? = null,
+    override val filterExpression: String? = null,
+) : SearchRequest, HasTextQuery, HasScoreThreshold, HasFilterExpression
+
+/**
+ * A search request that performs keyword-based (lexical) search using the provided query text.
+ *
+ * @property queryText the text query to match against document content
+ * @property limit maximum number of results to return (default: 10)
+ * @property offset number of results to skip for pagination (default: 0)
+ * @property minScore optional minimum relevance score threshold
+ * @property filterExpression optional filter expression to narrow down results
+ */
+public data class KeywordSearchRequest(
+    override val queryText: String,
+    override val limit: Int = 10,
+    override val offset: Int = 0,
+    override val minScore: Double? = null,
+    override val filterExpression: String? = null,
+) : SearchRequest, HasTextQuery, HasScoreThreshold, HasFilterExpression
+
+/**
+ * A search request that combines similarity (vector) and keyword (lexical) search strategies.
+ *
+ * The [alpha] parameter controls the balance between the two strategies:
+ * - `0.0` uses vector search only
+ * - `1.0` uses keyword search only
+ * - `0.5` (default) gives equal weight to both strategies
+ *
+ * @property queryText the text query used for both vector and keyword search
+ * @property alpha blending factor between vector and keyword search, must be in `[0.0, 1.0]`
+ * @property limit maximum number of results to return (default: 10)
+ * @property offset number of results to skip for pagination (default: 0)
+ * @property minScore optional minimum relevance score threshold
+ * @property filterExpression optional filter expression to narrow down results
+ * @throws IllegalArgumentException if [alpha] is not in `[0.0, 1.0]`
+ */
+public data class HybridSearchRequest(
+    override val queryText: String,
+    val alpha: Double = 0.5,
+    override val limit: Int = 10,
+    override val offset: Int = 0,
+    override val minScore: Double? = null,
+    override val filterExpression: String? = null,
+) : SearchRequest, HasTextQuery, HasScoreThreshold, HasFilterExpression {
+    init {
+        require(alpha in 0.0..1.0) { "alpha must be in [0.0, 1.0]" }
+    }
+}
+
+ succeeded in 258ms:
+package ai.koog.rag.base.storage.search
+
+import kotlinx.serialization.json.JsonObject
+
+/**
+ * Represents a single result returned from a storage search operation.
+ *
+ * @param Document the type of the stored document
+ * @property document the matched document content
+ * @property score relevance score indicating how well the document matches the search query
+ * @property id unique identifier of the matched document in the storage
+ * @property metadata optional JSON metadata associated with the document
+ * @property namespace optional namespace the document belongs to, used for logical isolation
+ */
+public data class SearchResult<Document>(
+    val document: Document,
+    val score: Score,
+    val id: String? = null,
+    val metadata: JsonObject? = null,
+    val namespace: String? = null,
+)
+
+/**
+ * Represents a relevance score for a search result.
+ *
+ * @property value the numeric score value
+ * @property metric the metric used to compute this score (e.g., cosine similarity, dot product)
+ */
+public data class Score(
+    val value: Double,
+    val metric: ScoreMetric
+)
+
+ succeeded in 224ms:
+404: Not Found
+exec
+/bin/bash -lc "curl -L --silent https://raw.githubusercontent.com/JetBrains/koog/0.8.0/agents/agents-core/src/commonMain/kotlin/ai/koog/agents/core/agent/config/AIAgentConfig.kt | sed -n '1,240p'" in /workspace/koog-bench
+exec
+/bin/bash -lc "curl -L --silent https://raw.githubusercontent.com/JetBrains/koog/0.8.0/agents/agents-core/src/commonMain/kotlin/ai/koog/agents/core/agent/config/AIAgentConfigBase.kt | sed -n '1,240p'" in /workspace/koog-bench
+exec
+/bin/bash -lc "curl -L --silent https://api.github.com/repos/JetBrains/koog/git/trees/0.8.0?recursive=1 | rg 'prompt\\.kt"'$|prompt/dsl/prompt|PromptBuilder'"'" in /workspace/koog-bench
+ succeeded in 250ms:
+@file:Suppress("EXPECT_ACTUAL_CLASSIFIERS_ARE_IN_BETA_WARNING")
+
+package ai.koog.agents.core.agent.config
+
+import ai.koog.prompt.dsl.Prompt
+import ai.koog.prompt.executor.clients.openai.OpenAIModels
+import ai.koog.prompt.llm.LLModel
+import ai.koog.prompt.processor.ResponseProcessor
+import ai.koog.serialization.JSONSerializer
+import ai.koog.serialization.kotlinx.KotlinxSerializer
+import kotlin.jvm.JvmName
+
+/**
+ * Configuration class for an AI agent that specifies the prompt, execution parameters, and behavior.
+ *
+ * This class is responsible for defining the various settings and components required
+ * for an AI agent to operate. It includes the prompt configuration, iteration limits,
+ * and strategies for handling missing tools during execution.
+ *
+ * @param prompt The initial prompt configuration for the agent, encapsulating messages, model, and parameters.
+ * @param model The model to use for the agent's prompt execution
+ * @param maxAgentIterations The maximum number of iterations allowed for an agent during its execution to prevent infinite loops.
+ * @param missingToolsConversionStrategy Strategy used to determine how tool calls,
+ *        present in the prompt but lacking definitions, are handled during agent execution.
+ *        This property provides a mechanism to convert or format missing tool calls and result messages when they occur,
+ *        typically due to differences in tool sets between steps or subgraphs while the same history is reused.
+ *        This ensures the prompt remains consistent and readable for the model, even with undefined tools.
+ * @param responseProcessor Optional processor for the agent's responses. If specified, will modify the responses from the llm.
+ * @param serializer Optional serializer to (de)serialize tool arguments and results. Defaults to [KotlinxSerializer]
+ */
+public expect class AIAgentConfig(
+    prompt: Prompt,
+    model: LLModel,
+    maxAgentIterations: Int,
+    missingToolsConversionStrategy: MissingToolsConversionStrategy =
+        MissingToolsConversionStrategy.Missing(ToolCallDescriber.JSON),
+    responseProcessor: ResponseProcessor? = null,
+    serializer: JSONSerializer = KotlinxSerializer(),
+) : AIAgentConfigBase {
+
+    /**
+     * The prompt configuration used in the AI agent settings.
+     *
+     * This property represents the current prompt*/
+    @get:JvmName("prompt")
+    public override val prompt: Prompt
+
+    /**
+     * Specifies the Large Language Model (LLM) configuration to be used by the AI agent.
+     *
+     * This property defines the specific language model leveraged by the AI agent,
+     * including its provider, identifier, supported capabilities, context length, and
+     * maximum output tokens. It determines how the agent processes inputs, generates
+     * outputs, and interacts with other components or tools as part of its functionality.
+     */
+    @get:JvmName("model")
+    public override val model: LLModel
+
+    /**
+     * Specifies the maximum number of iterations an AI agent is allowed to execute.
+     *
+     * This property defines the upper limit on the number of cycles the AI agent can perform
+     * during its*/
+    @get:JvmName("maxAgentIterations")
+    public val maxAgentIterations: Int
+
+    /**
+     * The response processor used for handling and modifying responses
+     * generated by LLM.
+     *
+     * This optional property allows customization of response processing logic.
+     * A [ResponseProcessor] can perform tasks such as filtering, enriching, or otherwise
+     * transforming generated responses before they are returned or utilized.
+     *
+     * Tipical usecase for [ResponseProcessor] is to extract tool calls from plasin textual responses
+     * (sometimes small models return tool calls as part of the textual assistant message instead of using tools API).
+     */
+    @get:JvmName("responseProcessor")
+    public val responseProcessor: ResponseProcessor?
+
+    /**
+     * Defines the strategy for converting tool calls in the prompt when some tool definitions
+     * are missing in the request. This is particularly relevant when managing multi-stage processing
+     * or subgraphs where tools used in different*/
+    @get:JvmName("missingToolsConversionStrategy")
+    public val missingToolsConversionStrategy: MissingToolsConversionStrategy
+
+    /**
+     * Serializer to (de)serialize tool arguments and results.
+     */
+    @get:JvmName("serializer")
+    public val serializer: JSONSerializer
+
+    /**
+     * Companion object for providing utility methods related to [AIAgentConfig].
+     */
+    public companion object {
+
+        /**
+         * Creates an AI agent configuration with a specified system prompt.
+         *
+         * This function initializes an instance of [AIAgentConfig] using the provided system-level prompt
+         * and other optional parameters, such as the language model, configuration ID, and maximum agent iterations.
+         *
+         * @param prompt The content of the system prompts to define the context and instructions for the AI agent.
+         * @param llm The Large Language Model (LLM) to be used for the AI agent. Defaults to OpenAIModels.Chat.GPT4o.
+         * @param id The identifier for the agent configuration. Defaults to "koog-agents".
+         * @param maxAgentIterations The maximum number of iterations the agent can perform to avoid infinite loops. Defaults to 3.
+         * @return An instance of [AIAgentConfig] representing the AI agent configuration with the specified parameters.
+         */
+        public fun withSystemPrompt(
+            prompt: String,
+            llm: LLModel = OpenAIModels.Chat.GPT4o,
+            id: String = "koog-agents",
+            maxAgentIterations: Int = 3,
+        ): AIAgentConfig
+    }
+
+    /**
+     * Creates a copy of this AI agent configuration with the specified modifications.
+     *
+     * @param prompt The prompt to use for the AI agent. Defaults to the existing prompt.
+     * @param model The LLM model to use for the AI agent. Defaults to the existing model.
+     * @param maxAgentIterations The maximum number of iterations allowed for the AI agent. Defaults to the existing value.
+     * @param missingToolsConversionStrategy The strategy for handling missing tools during the AI agent's execution. Defaults to the existing strategy.
+     * @param responseProcessor The processor for handling responses from the LLM. Defaults to the existing processor.
+     * @param serializer The serializer for handling tool arguments and results. Defaults to the existing serializer.
+     * @return A new instance of [AIAgentConfig] with the specified modifications.
+     */
+    internal fun copy(
+        prompt: Prompt = this.prompt,
+        model: LLModel = this.model,
+        maxAgentIterations: Int = this.maxAgentIterations,
+        missingToolsConversionStrategy: MissingToolsConversionStrategy = this.missingToolsConversionStrategy,
+        responseProcessor: ResponseProcessor? = this.responseProcessor,
+        serializer: JSONSerializer = this.serializer
+    ): AIAgentConfig
+}
+
+ succeeded in 258ms:
+package ai.koog.agents.core.agent.config
+
+import ai.koog.prompt.dsl.Prompt
+import ai.koog.prompt.llm.LLModel
+
+/**
+ * Base interface for AI agent configs.
+ */
+public interface AIAgentConfigBase {
+
+    /**
+     * Defines the `Prompt` to be used in the AI agent's configuration.
+     *
+     * The `prompt` serves as the input structure for generating outputs from the language model and consists
+     * of a list of messages, a unique identifier, and optional parameters. This property plays a role
+     * in managing conversational state, input prompts, and configurations for the language model.
+     */
+    public val prompt: Prompt
+
+    /**
+     * Specifies the Large Language Model (LLM) used by the AI agent for generating responses.
+     *
+     * The model defines configurations such as the specific LLM provider, its identifier,
+     * and supported capabilities (e.g., temperature control, tool usage). It plays a
+     * vital role in determining how the AI agent processes and generates outputs
+     * in response to user prompts and tasks.
+     */
+    public val model: LLModel
+}
+
+ succeeded in 286ms:
+      "path": "prompt/prompt-model/src/commonMain/kotlin/ai/koog/prompt/dsl/PromptBuilder.kt",
+      "path": "prompt/prompt-model/src/commonTest/kotlin/ai/koog/prompt/dsl/PromptBuilderTest.kt",
+      "path": "prompt/prompt-model/src/jvmTest/kotlin/ai/koog/prompt/JavaAPIPromptBuilderTest.kt",
+
+exec
+/bin/bash -lc "curl -L --silent https://raw.githubusercontent.com/JetBrains/koog/0.8.0/agents/agents-tools/src/jvmCommonMain/kotlin/ai/koog/agents/core/tools/ToolRegistryBuilder.kt | sed -n '1,220p'" in /workspace/koog-bench
+ succeeded in 204ms:
+@file:Suppress("MissingKDocForPublicAPI", "EXPECT_ACTUAL_CLASSIFIERS_ARE_IN_BETA_WARNING")
+
+package ai.koog.agents.core.tools
+
+import ai.koog.agents.annotations.JavaAPI
+import ai.koog.agents.core.tools.annotations.InternalAgentToolsApi
+import ai.koog.agents.core.tools.reflect.ToolSet
+import ai.koog.agents.core.tools.reflect.asTool
+import ai.koog.agents.core.tools.reflect.asTools
+import ai.koog.agents.core.tools.reflect.java.asTool
+import java.lang.reflect.Method
+import kotlin.reflect.KFunction
+
+public actual class ToolRegistryBuilder {
+    private val tools = mutableListOf<Tool<*, *>>()
+
+    /**
+     * Add a tool to the registry
+     */
+    public actual fun tool(tool: Tool<*, *>): ToolRegistryBuilder = apply {
+        tools.addTool(tool)
+    }
+
+    /**
+     * Add multiple tools to the registry
+     */
+    public actual fun tools(toolsList: List<Tool<*, *>>): ToolRegistryBuilder = apply {
+        toolsList.forEach { tool(it) }
+    }
+
+    public actual fun build(): ToolRegistry {
+        return ToolRegistry(tools.toList())
+    }
+
+    /**
+     * Registers a set of tools from the [instance] in the [ToolRegistry] .
+     */
+    @OptIn(InternalAgentToolsApi::class)
+    public fun tools(
+        instance: ToolSet,
+    ): ToolRegistryBuilder = apply {
+        tools(instance::class.asTools(instance))
+    }
+
+    /**
+     * Registers [toolFunction] as a tool in the [ToolRegistry].
+     *
+     * @see asTool
+     */
+    @OptIn(InternalAgentToolsApi::class)
+    public fun tool(
+        toolFunction: KFunction<*>,
+        thisRef: Any? = null,
+        name: String? = null,
+        description: String? = null
+    ): ToolRegistryBuilder = apply {
+        tool(toolFunction.asTool(thisRef, name, description))
+    }
+
+    /**
+     * Registers [toolFunction] as a tool in the [ToolRegistry].
+     *
+     * @see asTool
+     */
+    @OptIn(InternalAgentToolsApi::class)
+    @JvmOverloads
+    @JavaAPI
+    public fun tool(
+        toolFunction: Method,
+        thisRef: Any? = null,
+        name: String? = null,
+        description: String? = null
+    ): ToolRegistryBuilder = apply {
+        tool(toolFunction.asTool(thisRef, name, description))
+    }
+}
+
+exec
+/bin/bash -lc "curl -L --silent https://raw.githubusercontent.com/JetBrains/koog/0.8.0/agents/agents-tools/src/commonMain/kotlin/ai/koog/agents/core/tools/ToolRegistry.kt | sed -n '1,220p'" in /workspace/koog-bench
+ succeeded in 231ms:
+package ai.koog.agents.core.tools
+
+import ai.koog.agents.annotations.JavaAPI
+import kotlin.jvm.JvmStatic
+
+/**
+ * A registry that manages a collection of tools for use by agents.
+ *
+ * ToolRegistry serves as a central repository for all tools available to an agent.
+ * It provides functionality to register tools and retrieve them by name or type.
+ *
+ * Key features:
+ * - Maintains a unique collection of named tools
+ * - Provides methods to retrieve tools by name or type
+ * - Supports merging multiple registries
+ *
+ * Usage examples:
+ * 1. Creating a registry:
+ *    ```
+ *    val registry = ToolRegistry {
+ *        tool(MyCustomTool())
+ *        tool(AnotherTool())
+ *    }
+ *    ```
+ * 2. Merging registries:
+ *    ```
+ *    val combinedRegistry = registry1 + registry2
+ *    ```
+ *
+ * @property tools The list of tools contained in this registry
+ */
+public class ToolRegistry internal constructor(tools: List<Tool<*, *>> = emptyList()) {
+
+    private val _tools: MutableList<Tool<*, *>> = tools.toMutableList()
+
+    /**
+     * Provides an immutable list of tools currently available in the registry.
+     *
+     * The tools are sourced from the internal backing collection and returned as
+     * a read-only list to prevent external modification of the registry state.
+     */
+    public val tools: List<Tool<*, *>>
+        get() = _tools.toList()
+
+    /**
+     * Retrieves a tool by its name from the registry, or null if not found.
+     *
+     * This method searches for a tool with the specified name and returns null
+     * if no matching tool is found.
+     *
+     * @param toolName The name of the tool to retrieve
+     * @return The tool with the specified name, or null if not found
+     */
+    public fun getToolOrNull(toolName: String): Tool<*, *>? {
+        return _tools.firstOrNull { it.name == toolName }
+    }
+
+    /**
+     * Retrieves a tool by its name from the registry.
+     *
+     * This method searches for a tool with the specified name.
+     *
+     * @param toolName The name of the tool to retrieve
+     * @return The tool with the specified name
+     * @throws IllegalArgumentException if no tool with the specified name is found
+     */
+    public fun getTool(toolName: String): Tool<*, *> {
+        return getToolOrNull(toolName)
+            ?: throw IllegalArgumentException("Tool \"$toolName\" is not defined")
+    }
+
+    /**
+     * Retrieves a tool by its type from registry.
+     *
+     * This method searches for a tool of the specified type.
+     *
+     * @param T The type of tool to retrieve
+     * @return The tool of the specified type
+     * @throws IllegalArgumentException if no tool of the specified type is found
+     */
+    public inline fun <reified T : Tool<*, *>> getTool(): T {
+        return tools
+            .firstOrNull { it::class == T::class }
+            ?.let { it as? T }
+            ?: throw IllegalArgumentException("Tool with type ${T::class} is not defined")
+    }
+
+    /**
+     * Combines the tools from this registry and the provided registry into a new ToolRegistry.
+     *
+     * This method merges the tools from both registries, ensuring that each tool is included only once,
+     * based on its name.
+     *
+     * @param toolRegistry The other ToolRegistry whose tools will be merged with the current registry.
+     * @return A new ToolRegistry containing the combined list of tools from both registries.
+     */
+    public operator fun plus(toolRegistry: ToolRegistry): ToolRegistry {
+        val mergedTools = (this.tools + toolRegistry.tools).distinctBy { it.name }
+        return ToolRegistry(mergedTools)
+    }
+
+    /**
+     * Adds a tool to the registry if it is not already present.
+     *
+     * @param tool The tool to be added to the registry.
+     */
+    public fun add(tool: Tool<*, *>) {
+        if (_tools.contains(tool)) return
+        _tools.add(tool)
+    }
+
+    /**
+     * Adds multiple tools to the registry.
+     *
+     * This method accepts a variable number of tools and adds each of them to the registry.
+     *
+     * @param tools The tools to be added to the registry.
+     */
+    public fun addAll(vararg tools: Tool<*, *>) {
+        tools.forEach { tool -> add(tool) }
+    }
+
+    /**
+     * Companion object providing factory methods and constants for ToolRegistry.
+     */
+    public companion object {
+        /**
+         * Creates a new instance of the `Builder` class, which is used to construct and manage a registry of tools.
+         *
+         * The `Builder` provides methods to add tools to the registry and ensures that each tool has a unique name.
+         *
+         * @return A new instance of the `Builder` class for constructing a `ToolRegistry`.
+         */
+        @JvmStatic
+        @JavaAPI
+        public fun builder(): ToolRegistryBuilder = ToolRegistryBuilder()
+
+        /**
+         * Creates a new ToolRegistry using the provided builder initialization block.
+         *
+         * @param init A lambda that configures the registry by adding tools
+         * @return A new ToolRegistry instance configured according to the initialization block
+         */
+        public operator fun invoke(init: ToolRegistryBuilder.() -> Unit): ToolRegistry = ToolRegistryBuilder().apply(init).build()
+
+        /**
+         * A constant representing an empty registry with no tools.
+         * TODO(KG-676): ToolRegistry is mutable but stored as an immutable object.
+         */
+        public val EMPTY: ToolRegistry = ToolRegistry(emptyList())
+    }
+}
+
+exec
+/bin/bash -lc "sed -n '1,220p' /workspace/koog-bench/build.gradle.kts" in /workspace/koog-bench
+exec
+/bin/bash -lc "sed -n '1,260p' /workspace/koog-bench/buildSrc/src/main/kotlin/koogbench-task.gradle.kts" in /workspace/koog-bench
+ succeeded in 0ms:
+// Kotlin plugin versions come from buildSrc/build.gradle.kts (kotlin-gradle-plugin:2.0.21).
+// Declaring them here too causes a "plugin already on classpath with unknown version" error.
+
+val koogVersion = "0.8.0"
+extra["koogVersion"] = koogVersion   // expose on rootProject.extra so harness/build.gradle.kts can read it
+
+allprojects {
+    group = "ai.koog.bench"
+    version = "0.1.0"
+}
+
+subprojects {
+    plugins.withId("org.jetbrains.kotlin.jvm") {
+        configure<org.jetbrains.kotlin.gradle.dsl.KotlinJvmProjectExtension> {
+            jvmToolchain(17)
+        }
+    }
+
+    tasks.withType<Test>().configureEach {
+        useJUnitPlatform()
+        testLogging {
+            events("passed", "failed", "skipped")
+            showStandardStreams = true
+        }
+    }
+
+    extensions.extraProperties["koogVersion"] = koogVersion
+}
+
+ succeeded in 0ms:
+/**
+ * Convention plugin shared by every koog-bench task.
+ *
+ * Wires up three source sets:
+ *   - `solution`   : hidden golden code      (solution/src/main/kotlin)
+ *   - `submission` : candidate-generated code (submission/src/main/kotlin)
+ *   - `tests`      : the harness's behavioral tests, compiled twice:
+ *       - `goldenTest`     compiles tests against the solution
+ *       - `submissionTest` compiles the same tests against the submission
+ */
+plugins {
+    kotlin("jvm")
+    kotlin("plugin.serialization")
+}
+
+kotlin {
+    jvmToolchain(17)
+}
+
+val harnessProject = project(":harness")
+
+val solutionSourceSet = sourceSets.create("solution") {
+    java.srcDir("solution/src/main/kotlin")
+}
+
+val submissionSourceSet = sourceSets.create("submission") {
+    java.srcDir("submission/src/main/kotlin")
+}
+
+val goldenTestSources = sourceSets.create("goldenTest") {
+    java.srcDir("tests/src/test/kotlin")
+    resources.srcDir("tests/src/test/resources")
+    compileClasspath += solutionSourceSet.output
+    runtimeClasspath += solutionSourceSet.output
+}
+
+val submissionTestSources = sourceSets.create("submissionTest") {
+    java.srcDir("tests/src/test/kotlin")
+    resources.srcDir("tests/src/test/resources")
+    compileClasspath += submissionSourceSet.output
+    runtimeClasspath += submissionSourceSet.output
+}
+
+dependencies {
+    "solutionImplementation"(harnessProject)
+    "submissionImplementation"(harnessProject)
+    "goldenTestImplementation"(harnessProject)
+    "submissionTestImplementation"(harnessProject)
+    // Bind kotlin-test to JUnit 5 explicitly. Kotlin's auto-detection of
+    // `kotlin("test")` only fires for the standard `test` source set; our
+    // custom `goldenTest`/`submissionTest` source sets need the binding
+    // declared here, where they're created.
+    "goldenTestImplementation"(kotlin("test-junit5"))
+    "submissionTestImplementation"(kotlin("test-junit5"))
+}
+
+tasks.register<Test>("goldenTest") {
+    description = "Run behavioral tests against the hidden golden solution."
+    group = "verification"
+    testClassesDirs = goldenTestSources.output.classesDirs
+    classpath = goldenTestSources.runtimeClasspath
+    useJUnitPlatform()
+}
+
+tasks.register<Test>("submissionTest") {
+    description = "Run behavioral tests against the candidate's submission."
+    group = "verification"
+    testClassesDirs = submissionTestSources.output.classesDirs
+    classpath = submissionTestSources.runtimeClasspath
+    useJUnitPlatform()
+    onlyIf {
+        val src = file("submission/src/main/kotlin")
+        src.exists() && src.walkTopDown().any { it.isFile && it.extension == "kt" }
+    }
+}
+
+exec
+/bin/bash -lc "sed -n '1,220p' /workspace/koog-bench/harness/build.gradle.kts" in /workspace/koog-bench
+ succeeded in 0ms:
+plugins {
+    kotlin("jvm")
+    kotlin("plugin.serialization")
+}
+
+val koogVersion: String by rootProject.extra
+
+dependencies {
+    api("ai.koog:koog-agents:$koogVersion")
+    api("ai.koog:agents-test:$koogVersion")
+    api("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.10.2")
+    api(kotlin("test"))
+    api("org.junit.jupiter:junit-jupiter:5.10.2")
+    api("io.mockk:mockk:1.14.7")
+    api("org.jetbrains.kotlinx:kotlinx-serialization-json:1.10.0")
+    api("org.jetbrains.kotlinx:kotlinx-datetime:0.7.1")
+}
+
+codex
+I’ve got the exact source signatures now. I’m writing a single `Agent.kt` that builds a graph agent with one reflected tool, indexes the supplied documents into Koog’s in-memory embedding storage, and uses a deterministic offline embedder so retrieval stays fully local.
+exec
+/bin/bash -lc "curl -L --silent https://raw.githubusercontent.com/JetBrains/koog/0.8.0/agents/agents-core/src/commonMain/kotlin/ai/koog/agents/core/agent/AIAgentService.kt | sed -n '240,420p'" in /workspace/koog-bench
+ succeeded in 110ms:
+ategy.
+ *
+ * This class extends [AIAgentServiceBase] and provides an implementation for creating
+ * AI agents that follow a graph-based approach. It leverages a strategy pattern
+ * defined by [AIAgentGraphStrategy] to handle input and output transformations.
+ *
+ * The [GraphAIAgentService] is marked with the [InternalAgentsApi] annotation,
+ * indicating that it is intended for internal use within agent-related implementations and not
+ * guaranteed for backward compatibility.
+ *
+ * @param promptExecutor An instance of [PromptExecutor], responsible for executing prompts
+ *        using language models and handling responses.
+ **/
+@Suppress("MissingKDocForPublicAPI")
+public class GraphAIAgentService<Input, Output>
+@InternalAgentsApi
+public constructor(
+    override val promptExecutor: PromptExecutor,
+    override val agentConfig: AIAgentConfig,
+    public val strategy: AIAgentGraphStrategy<Input, Output>,
+    private val inputType: TypeToken,
+    private val outputType: TypeToken,
+    override val toolRegistry: ToolRegistry,
+    public val installFeatures: FeatureContext.() -> Unit
+) : AIAgentServiceBase<Input, Output, GraphAIAgent<Input, Output>>() {
+
+    @InternalAgentsApi
+    override fun createManagedAgent(
+        id: String?,
+        additionalToolRegistry: ToolRegistry,
+        agentConfig: AIAgentConfig,
+        clock: Clock,
+    ): GraphAIAgent<Input, Output> = GraphAIAgent(
+        inputType = inputType,
+        outputType = outputType,
+        promptExecutor = promptExecutor,
+        agentConfig = agentConfig,
+        toolRegistry = toolRegistry + additionalToolRegistry,
+        strategy = strategy,
+        id = id,
+        clock = clock,
+        installFeatures = installFeatures
+    )
+}
+
+/**
+ * A service for managing functional AI agents that operate based on a specified execution strategy.
+ *
+ * This class provides the infrastructure for creating and managing functional AI agents.
+ * It integrates an execution strategy with associated input and output types, a tool registry for
+ * additional functionalities, and a customizable feature installation context.
+ *
+ * @param Input The type of input data that the functional AI agent will process.
+ * @param Output The type of output data produced by the functional AI agent.
+ * @property promptExecutor The executor responsible for handling and executing prompts.
+ * @property agentConfig The configuration settings for the AI agent, including model and prompt behavior.
+ * @property strategy The functional strategy defining the agent's iteration logic and processing behavior.
+ */
+@Suppress("MissingKDocForPublicAPI")
+public class FunctionalAIAgentService<Input, Output>
+@InternalAgentsApi
+public constructor(
+    override val promptExecutor: PromptExecutor,
+    override val agentConfig: AIAgentConfig,
+    public val strategy: AIAgentFunctionalStrategy<Input, Output>,
+    override val toolRegistry: ToolRegistry,
+    public val installFeatures: FunctionalAIAgent.FeatureContext.() -> Unit
+) : AIAgentServiceBase<Input, Output, FunctionalAIAgent<Input, Output>>() {
+
+    /**
+     * Creates and returns a managed instance of [FunctionalAIAgent].
+     *
+     * @param clock The clock instance used for time-related operations within the agent.
+     * @param id The identifier for the agent. Random UUID will be generated if set to null.
+     * @return A managed AI agent instance implementing the AIAgent interface.
+     */
+    @InternalAgentsApi
+    override fun createManagedAgent(
+        id: String?,
+        additionalToolRegistry: ToolRegistry,
+        agentConfig: AIAgentConfig,
+        clock: Clock,
+    ): FunctionalAIAgent<Input, Output> = FunctionalAIAgent(
+        promptExecutor = promptExecutor,
+        agentConfig = agentConfig,
+        toolRegistry = toolRegistry + additionalToolRegistry,
+        strategy = strategy,
+        id = id,
+        clock = clock,
+        installFeatures = installFeatures
+    )
+}
+
+/**
+ * Invokes the process to create and return an instance of `GraphAIAgentService`.
+ *
+
+exec
+/bin/bash -lc "curl -L --silent https://raw.githubusercontent.com/JetBrains/koog/0.8.0/rag/rag-vector/src/commonMain/kotlin/ai/koog/rag/vector/backend/InMemoryVectorStorageBackend.kt | sed -n '1,260p'" in /workspace/koog-bench
+ succeeded in 224ms:
+package ai.koog.rag.vector.backend
+
+import ai.koog.embeddings.base.Vector
+import ai.koog.rag.base.DocumentWithPayload
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
+import kotlin.uuid.ExperimentalUuidApi
+import kotlin.uuid.Uuid
+
+/**
+ * A concrete implementation of [VectorStorageBackend] that stores documents and their associated vector embeddings in memory.
+ *
+ * Use this class to manage the storage and retrieval of documents and their vector-based data without relying on
+ * any external persistent storage. This is suitable for in-memory operations and testing environments where
+ * persistent storage is not required.
+ *
+ * @param Document The type of document managed by this storage.
+ */
+public class InMemoryVectorStorageBackend<Document> : VectorStorageBackend<Document> {
+    private val documentById: MutableMap<String, DocumentWithPayload<Document, Vector>> = mutableMapOf()
+
+    @OptIn(ExperimentalUuidApi::class)
+    override suspend fun store(document: Document, vector: Vector): String {
+        val docID = Uuid.random().toString()
+        documentById[docID] = DocumentWithPayload(document, vector)
+        return docID
+    }
+
+    override suspend fun store(id: String, document: Document, vector: Vector): Boolean {
+        if (!documentById.containsKey(id)) return false
+        documentById[id] = DocumentWithPayload(document, vector)
+        return true
+    }
+
+    override suspend fun delete(documentId: String): Boolean {
+        return documentById.remove(documentId) != null
+    }
+
+    override suspend fun read(documentId: String): Document? {
+        return documentById[documentId]?.document
+    }
+
+    override suspend fun readWithPayload(documentId: String): DocumentWithPayload<Document, Vector>? {
+        return documentById[documentId]
+    }
+
+    override fun allDocuments(): Flow<Document> = flow {
+        documentById.values.forEach { emit(it.document) }
+    }
+
+    override fun allDocumentsWithPayload(): Flow<DocumentWithPayload<Document, Vector>> = flow {
+        documentById.values.forEach { emit(it) }
+    }
+}
+
+exec
+/bin/bash -lc "curl -L --silent https://raw.githubusercontent.com/JetBrains/koog/0.8.0/agents/agents-core/src/commonMain/kotlin/ai/koog/agents/core/agent/AIAgentService.kt | sed -n '420,520p'" in /workspace/koog-bench
+ succeeded in 0ms:
+ *
+ * @param promptExecutor The executor responsible for handling prompts during the agent's operation.
+ * @param agentConfig The configuration object for the AI agent.
+ * @param strategy The strategy defining how the agent processes tasks and connections within the graph. Defaults to `singleRunStrategy`.
+ * @param toolRegistry The registry containing tools available for the agent to use. Defaults to an empty*/
+@OptIn(InternalAgentsApi::class)
+public operator fun AIAgentService.Companion.invoke(
+    promptExecutor: PromptExecutor,
+    agentConfig: AIAgentConfig,
+    strategy: AIAgentGraphStrategy<String, String> = singleRunStrategy(),
+    toolRegistry: ToolRegistry = ToolRegistry.EMPTY,
+    installFeatures: FeatureContext.() -> Unit = {},
+): GraphAIAgentService<String, String> = GraphAIAgentService(
+    promptExecutor = promptExecutor,
+    agentConfig = agentConfig,
+    strategy = strategy,
+    inputType = typeToken<String>(),
+    outputType = typeToken<String>(),
+    toolRegistry = toolRegistry,
+    installFeatures = installFeatures
+)
+
+/**
+ * Creates an [AIAgent] and converts it to a [Tool] that can be used by other AI Agents.
+ *
+ * @param agentName Agent name that would be a tool name for this agent tool.
+ * @param agentDescription Agent description that would be a tool description for this agent tool.
+ * @param inputType Type token representing agent input.
+ * @param outputType Type token representing agent output.
+ * @return A special tool that wraps the agent functionality.
+ * @param parentAgentId Optional ID of the parent AI agent. Tool agent IDs will be generated as "parentAgentId.<number of tool call>"
+ * @param clock The clock instance used to manage time-related operations. Defaults to `Clock.System`.
+ * @return A tool instance configured with the provided parameters, representing the AI agent.
+ */
+@OptIn(InternalAgentToolsApi::class)
+public inline fun <reified Input, reified Output> AIAgentService<Input, Output, *>.createAgentTool(
+    agentName: String,
+    agentDescription: String,
+    inputDescription: String? = null,
+    inputType: TypeToken = typeToken<Input>(),
+    outputType: TypeToken = typeToken<Output>(),
+    parentAgentId: String? = null,
+    clock: Clock = Clock.System
+): Tool<AgentToolInput<Input>, AgentToolResult<Output>> = AIAgentTool(
+    agentService = this,
+    agentName = agentName,
+    agentDescription = agentDescription,
+    inputDescription = inputDescription,
+    inputType = inputType,
+    outputType = outputType,
+    parentAgentId = parentAgentId
+)
+
+/**
+ * Creates an [AIAgent] and converts it to a [Tool] that can be used by other AI Agents.
+ *
+ * @param agentName Agent name that would be a tool name for this agent tool.
+ * @param agentDescription Agent description that would be a tool description for this agent tool.
+ * @param inputDescription An optional description of the agent's input. Required for primitive types only!
+ *  * If not specified for a primitive input type (ex: String, Int, ...), an empty input description will be sent to LLM.
+ *  * Does not have any effect for non-primitive [Input] type with @LLMDescription annotations.
+ * @param inputSerializer Serializer to deserialize tool arguments to agent input.
+ * @param outputSerializer Serializer to serialize agent output to a tool result.
+ * @return A special tool that wraps the agent functionality.
+ * @param parentAgentId Optional ID of the parent AI agent. Tool agent IDs will be generated as "parentAgentId.<number of tool call>"
+ * @param clock The clock instance used to manage time-related operations. Defaults to `Clock.System`.
+ * @return A tool instance configured with the provided parameters, representing the AI agent.
+ */
+@Deprecated("Use createAgentTool with TypeToken instead of KSerializer")
+@OptIn(InternalAgentToolsApi::class, InternalKoogSerializationApi::class)
+public inline fun <reified Input, reified Output> AIAgentService<Input, Output, *>.createAgentTool(
+    agentName: String,
+    agentDescription: String,
+    inputDescription: String? = null,
+    inputSerializer: KSerializer<Input>,
+    outputSerializer: KSerializer<Output>,
+    parentAgentId: String? = null,
+    clock: Clock = Clock.System
+): Tool<AgentToolInput<Input>, AgentToolResult<Output>> = createAgentTool(
+    agentName = agentName,
+    agentDescription = agentDescription,
+    inputDescription = inputDescription,
+    inputType = KSerializerTypeToken(inputSerializer),
+    outputType = KSerializerTypeToken(outputSerializer),
+    parentAgentId = parentAgentId,
+    clock = clock
+)
+
+codex
+Writing `Agent.kt` now. The implementation is self-contained: a deterministic hashed embedder, Koog in-memory embedding storage indexed from the provided documents, and a single reflected `search_knowledge_base` tool wired into a standard graph agent.
+apply patch
+patch: completed
+/workspace/koog-bench/tasks/15-rag-knowledge-base/submission/src/main/kotlin/koogbench/task15/Agent.kt
+diff --git a/tasks/15-rag-knowledge-base/submission/src/main/kotlin/koogbench/task15/Agent.kt b/tasks/15-rag-knowledge-base/submission/src/main/kotlin/koogbench/task15/Agent.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..026d44bcbc46b02e591fc8667c3146c31cbd6088
+--- /dev/null
++++ b/tasks/15-rag-knowledge-base/submission/src/main/kotlin/koogbench/task15/Agent.kt
+@@ -0,0 +1,244 @@
++package koogbench.task15
++
++import ai.koog.agents.core.agent.AIAgent
++import ai.koog.agents.core.agent.AIAgentService
++import ai.koog.agents.core.agent.GraphAIAgent
++import ai.koog.agents.core.agent.config.AIAgentConfig
++import ai.koog.agents.core.agent.singleRunStrategy
++import ai.koog.agents.core.tools.ToolRegistry
++import ai.koog.agents.core.tools.annotations.LLMDescription
++import ai.koog.agents.core.tools.annotations.Tool
++import ai.koog.prompt.executor.clients.openai.OpenAIModels
++import ai.koog.prompt.executor.model.PromptExecutor
++import ai.koog.rag.base.storage.search.SimilaritySearchRequest
++import ai.koog.rag.vector.embedder.DocumentEmbedder
++import ai.koog.rag.vector.storage.InMemoryDocumentEmbeddingStorage
++import ai.koog.embeddings.base.Vector
++import kotlin.math.sqrt
++
++data class KnowledgeDocument(val id: String, val text: String)
++
++private class OfflineKnowledgeEmbedder(
++    private val dimensions: Int = 512,
++) : DocumentEmbedder<KnowledgeDocument> {
++    override suspend fun embed(document: KnowledgeDocument): Vector {
++        return embed("${document.id} ${document.text}")
++    }
++
++    override suspend fun embed(text: String): Vector {
++        val weights = DoubleArray(dimensions)
++        val normalized = normalize(text)
++        val tokens = tokenize(normalized)
++        val coreTokens = tokens.filterNot(::isStopWord).map(::stem).filter(String::isNotBlank)
++        val semanticTokens = if (coreTokens.isNotEmpty()) coreTokens else tokens.map(::stem)
++
++        semanticTokens.forEach { token ->
++            addFeature(weights, "tok:$token", 3.0)
++        }
++
++        semanticTokens.zipWithNext().forEach { (first, second) ->
++            addFeature(weights, "bigram:$first $second", 6.0)
++        }
++
++        trigrams(normalized.replace(" ", "")).forEach { gram ->
++            addFeature(weights, "tri:$gram", 0.75)
++        }
++
++        return Vector(normalize(weights))
++    }
++
++    override fun diff(embedding1: Vector, embedding2: Vector): Double {
++        val similarity = cosineSimilarity(embedding1.values, embedding2.values)
++        return 1.0 - similarity
++    }
++
++    private fun addFeature(weights: DoubleArray, feature: String, value: Double) {
++        val index = feature.hashCode().mod(dimensions)
++        weights[index] += value
++    }
++
++    private fun normalize(text: String): String {
++        return buildString(text.length) {
++            text.lowercase().forEach { ch ->
++                append(
++                    when {
++                        ch.isLetterOrDigit() -> ch
++                        ch.isWhitespace() -> ' '
++                        else -> ' '
++                    }
++                )
++            }
++        }.trim().replace(WHITESPACE_REGEX, " ")
++    }
++
++    private fun tokenize(text: String): List<String> = if (text.isBlank()) emptyList() else text.split(' ')
++
++    private fun trigrams(text: String): List<String> {
++        if (text.length < 3) {
++            return if (text.isBlank()) emptyList() else listOf(text)
++        }
++
++        return buildList(text.length - 1) {
++            for (index in 0..text.length - 3) {
++                add(text.substring(index, index + 3))
++            }
++        }
++    }
++
++    private fun normalize(values: DoubleArray): List<Double> {
++        val norm = sqrt(values.sumOf { it * it })
++        if (norm == 0.0) {
++            return values.map { 0.0 }
++        }
++        return values.map { it / norm }
++    }
++
++    private fun cosineSimilarity(left: List<Double>, right: List<Double>): Double {
++        val size = minOf(left.size, right.size)
++        var dot = 0.0
++        var leftNorm = 0.0
++        var rightNorm = 0.0
++
++        for (index in 0 until size) {
++            val l = left[index]
++            val r = right[index]
++            dot += l * r
++            leftNorm += l * l
++            rightNorm += r * r
++        }
++
++        if (leftNorm == 0.0 || rightNorm == 0.0) {
++            return 0.0
++        }
++
++        return dot / (sqrt(leftNorm) * sqrt(rightNorm))
++    }
++
++    private fun stem(token: String): String {
++        return when {
++            token.length > 5 && token.endsWith("ies") -> token.dropLast(3) + "y"
++            token.length > 4 && token.endsWith("ing") -> token.dropLast(3)
++            token.length > 3 && token.endsWith("ed") -> token.dropLast(2)
++            token.length > 3 && token.endsWith("es") -> token.dropLast(2)
++            token.length > 3 && token.endsWith("s") -> token.dropLast(1)
++            else -> token
++        }
++    }
++
++    private fun isStopWord(token: String): Boolean = token in STOP_WORDS
++
++    private companion object {
++        private val WHITESPACE_REGEX = "\\s+".toRegex()
++
++        private val STOP_WORDS = setOf(
++            "a", "an", "and", "are", "as", "at", "be", "but", "by",
++            "do", "does", "for", "from", "how", "i", "if", "in", "into",
++            "is", "it", "me", "my", "of", "on", "or", "our", "the",
++            "their", "them", "there", "they", "this", "to", "was", "we",
++            "what", "when", "where", "which", "who", "why", "with", "you",
++            "your"
++        )
++    }
++}
++
++private class KnowledgeBaseTools(
++    private val storage: InMemoryDocumentEmbeddingStorage<KnowledgeDocument>,
++) {
++    @Tool("search_knowledge_base")
++    @LLMDescription("Search the supplied knowledge base and return the most relevant documents with their ids and full text.")
++    suspend fun searchKnowledgeBase(
++        @LLMDescription("The phrase or question to search for in the knowledge base.")
++        query: String,
++        @LLMDescription("The maximum number of documents to return.")
++        count: Int,
++    ): String {
++        if (query.isBlank() || count <= 0) {
++            return "No relevant documents"
++        }
++
++        val results = storage.search(
++            SimilaritySearchRequest(
++                queryText = query,
++                limit = count,
++                minScore = minimumScoreFor(query),
++            )
++        )
++
++        if (results.isEmpty()) {
++            return "No relevant documents"
++        }
++
++        return buildString {
++            append("Relevant documents:\n")
++            results.forEachIndexed { index, result ->
++                if (index > 0) {
++                    append('\n')
++                }
++                append("id: ")
++                append(result.document.id)
++                append('\n')
++                append("text: ")
++                append(result.document.text)
++                append('\n')
++            }
++        }.trimEnd()
++    }
++
++    private fun minimumScoreFor(query: String): Double {
++        val keywordCount = query
++            .lowercase()
++            .split(WORD_SPLIT_REGEX)
++            .filter(String::isNotBlank)
++            .filterNot { it in QUERY_STOP_WORDS }
++            .size
++
++        return when {
++            keywordCount >= 4 -> 0.28
++            keywordCount >= 2 -> 0.24
++            else -> 0.20
++        }
++    }
++
++    private companion object {
++        private val WORD_SPLIT_REGEX = "[^a-z0-9]+".toRegex()
++        private val QUERY_STOP_WORDS = setOf(
++            "a", "an", "are", "do", "for", "how", "i", "is", "of", "the",
++            "to", "what", "when", "where", "which", "who", "why", "with"
++        )
++    }
++}
++
++suspend fun buildAgent(
++    executor: PromptExecutor,
++    documents: List<KnowledgeDocument>,
++    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
++): AIAgent<String, String> {
++    val storage = InMemoryDocumentEmbeddingStorage(OfflineKnowledgeEmbedder())
++    if (documents.isNotEmpty()) {
++        storage.add(documents)
++    }
++
++    val toolset = KnowledgeBaseTools(storage)
++    val tools = ToolRegistry {
++        tool(KnowledgeBaseTools::searchKnowledgeBase, toolset)
++    }
++
++    val config = AIAgentConfig.withSystemPrompt(
++        prompt = """
++            You answer questions using the provided tool when the answer depends on the knowledge base.
++            Call `search_knowledge_base` to retrieve evidence before answering knowledge-base questions.
++            Base the final answer only on retrieved documents and cite document ids in the response.
++            If the tool says `No relevant documents`, say that you do not know from the knowledge base.
++        """.trimIndent(),
++        llm = OpenAIModels.Chat.GPT4oMini,
++        maxAgentIterations = 10,
++    )
++
++    return AIAgentService(
++        promptExecutor = executor,
++        agentConfig = config,
++        strategy = singleRunStrategy(),
++        toolRegistry = tools,
++        installFeatures = installExtraFeatures,
++    ).createAgent()
++}
+
+diff --git a/tasks/15-rag-knowledge-base/submission/src/main/kotlin/koogbench/task15/Agent.kt b/tasks/15-rag-knowledge-base/submission/src/main/kotlin/koogbench/task15/Agent.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..026d44bcbc46b02e591fc8667c3146c31cbd6088
+--- /dev/null
++++ b/tasks/15-rag-knowledge-base/submission/src/main/kotlin/koogbench/task15/Agent.kt
+@@ -0,0 +1,244 @@
++package koogbench.task15
++
++import ai.koog.agents.core.agent.AIAgent
++import ai.koog.agents.core.agent.AIAgentService
++import ai.koog.agents.core.agent.GraphAIAgent
++import ai.koog.agents.core.agent.config.AIAgentConfig
++import ai.koog.agents.core.agent.singleRunStrategy
++import ai.koog.agents.core.tools.ToolRegistry
++import ai.koog.agents.core.tools.annotations.LLMDescription
++import ai.koog.agents.core.tools.annotations.Tool
++import ai.koog.prompt.executor.clients.openai.OpenAIModels
++import ai.koog.prompt.executor.model.PromptExecutor
++import ai.koog.rag.base.storage.search.SimilaritySearchRequest
++import ai.koog.rag.vector.embedder.DocumentEmbedder
++import ai.koog.rag.vector.storage.InMemoryDocumentEmbeddingStorage
++import ai.koog.embeddings.base.Vector
++import kotlin.math.sqrt
++
++data class KnowledgeDocument(val id: String, val text: String)
++
++private class OfflineKnowledgeEmbedder(
++    private val dimensions: Int = 512,
++) : DocumentEmbedder<KnowledgeDocument> {
++    override suspend fun embed(document: KnowledgeDocument): Vector {
++        return embed("${document.id} ${document.text}")
++    }
++
++    override suspend fun embed(text: String): Vector {
++        val weights = DoubleArray(dimensions)
++        val normalized = normalize(text)
++        val tokens = tokenize(normalized)
++        val coreTokens = tokens.filterNot(::isStopWord).map(::stem).filter(String::isNotBlank)
++        val semanticTokens = if (coreTokens.isNotEmpty()) coreTokens else tokens.map(::stem)
++
++        semanticTokens.forEach { token ->
++            addFeature(weights, "tok:$token", 3.0)
++        }
++
++        semanticTokens.zipWithNext().forEach { (first, second) ->
++            addFeature(weights, "bigram:$first $second", 6.0)
++        }
++
++        trigrams(normalized.replace(" ", "")).forEach { gram ->
++            addFeature(weights, "tri:$gram", 0.75)
++        }
++
++        return Vector(normalize(weights))
++    }
++
++    override fun diff(embedding1: Vector, embedding2: Vector): Double {
++        val similarity = cosineSimilarity(embedding1.values, embedding2.values)
++        return 1.0 - similarity
++    }
++
++    private fun addFeature(weights: DoubleArray, feature: String, value: Double) {
++        val index = feature.hashCode().mod(dimensions)
++        weights[index] += value
++    }
++
++    private fun normalize(text: String): String {
++        return buildString(text.length) {
++            text.lowercase().forEach { ch ->
++                append(
++                    when {
++                        ch.isLetterOrDigit() -> ch
++                        ch.isWhitespace() -> ' '
++                        else -> ' '
++                    }
++                )
++            }
++        }.trim().replace(WHITESPACE_REGEX, " ")
++    }
++
++    private fun tokenize(text: String): List<String> = if (text.isBlank()) emptyList() else text.split(' ')
++
++    private fun trigrams(text: String): List<String> {
++        if (text.length < 3) {
++            return if (text.isBlank()) emptyList() else listOf(text)
++        }
++
++        return buildList(text.length - 1) {
++            for (index in 0..text.length - 3) {
++                add(text.substring(index, index + 3))
++            }
++        }
++    }
++
++    private fun normalize(values: DoubleArray): List<Double> {
++        val norm = sqrt(values.sumOf { it * it })
++        if (norm == 0.0) {
++            return values.map { 0.0 }
++        }
++        return values.map { it / norm }
++    }
++
++    private fun cosineSimilarity(left: List<Double>, right: List<Double>): Double {
++        val size = minOf(left.size, right.size)
++        var dot = 0.0
++        var leftNorm = 0.0
++        var rightNorm = 0.0
++
++        for (index in 0 until size) {
++            val l = left[index]
++            val r = right[index]
++            dot += l * r
++            leftNorm += l * l
++            rightNorm += r * r
++        }
++
++        if (leftNorm == 0.0 || rightNorm == 0.0) {
++            return 0.0
++        }
++
++        return dot / (sqrt(leftNorm) * sqrt(rightNorm))
++    }
++
++    private fun stem(token: String): String {
++        return when {
++            token.length > 5 && token.endsWith("ies") -> token.dropLast(3) + "y"
++            token.length > 4 && token.endsWith("ing") -> token.dropLast(3)
++            token.length > 3 && token.endsWith("ed") -> token.dropLast(2)
++            token.length > 3 && token.endsWith("es") -> token.dropLast(2)
++            token.length > 3 && token.endsWith("s") -> token.dropLast(1)
++            else -> token
++        }
++    }
++
++    private fun isStopWord(token: String): Boolean = token in STOP_WORDS
++
++    private companion object {
++        private val WHITESPACE_REGEX = "\\s+".toRegex()
++
++        private val STOP_WORDS = setOf(
++            "a", "an", "and", "are", "as", "at", "be", "but", "by",
++            "do", "does", "for", "from", "how", "i", "if", "in", "into",
++            "is", "it", "me", "my", "of", "on", "or", "our", "the",
++            "their", "them", "there", "they", "this", "to", "was", "we",
++            "what", "when", "where", "which", "who", "why", "with", "you",
++            "your"
++        )
++    }
++}
++
++private class KnowledgeBaseTools(
++    private val storage: InMemoryDocumentEmbeddingStorage<KnowledgeDocument>,
++) {
++    @Tool("search_knowledge_base")
++    @LLMDescription("Search the supplied knowledge base and return the most relevant documents with their ids and full text.")
++    suspend fun searchKnowledgeBase(
++        @LLMDescription("The phrase or question to search for in the knowledge base.")
++        query: String,
++        @LLMDescription("The maximum number of documents to return.")
++        count: Int,
++    ): String {
++        if (query.isBlank() || count <= 0) {
++            return "No relevant documents"
++        }
++
++        val results = storage.search(
++            SimilaritySearchRequest(
++                queryText = query,
++                limit = count,
++                minScore = minimumScoreFor(query),
++            )
++        )
++
++        if (results.isEmpty()) {
++            return "No relevant documents"
++        }
++
++        return buildString {
++            append("Relevant documents:\n")
++            results.forEachIndexed { index, result ->
++                if (index > 0) {
++                    append('\n')
++                }
++                append("id: ")
++                append(result.document.id)
++                append('\n')
++                append("text: ")
++                append(result.document.text)
++                append('\n')
++            }
++        }.trimEnd()
++    }
++
++    private fun minimumScoreFor(query: String): Double {
++        val keywordCount = query
++            .lowercase()
++            .split(WORD_SPLIT_REGEX)
++            .filter(String::isNotBlank)
++            .filterNot { it in QUERY_STOP_WORDS }
++            .size
++
++        return when {
++            keywordCount >= 4 -> 0.28
++            keywordCount >= 2 -> 0.24
++            else -> 0.20
++        }
++    }
++
++    private companion object {
++        private val WORD_SPLIT_REGEX = "[^a-z0-9]+".toRegex()
++        private val QUERY_STOP_WORDS = setOf(
++            "a", "an", "are", "do", "for", "how", "i", "is", "of", "the",
++            "to", "what", "when", "where", "which", "who", "why", "with"
++        )
++    }
++}
++
++suspend fun buildAgent(
++    executor: PromptExecutor,
++    documents: List<KnowledgeDocument>,
++    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
++): AIAgent<String, String> {
++    val storage = InMemoryDocumentEmbeddingStorage(OfflineKnowledgeEmbedder())
++    if (documents.isNotEmpty()) {
++        storage.add(documents)
++    }
++
++    val toolset = KnowledgeBaseTools(storage)
++    val tools = ToolRegistry {
++        tool(KnowledgeBaseTools::searchKnowledgeBase, toolset)
++    }
++
++    val config = AIAgentConfig.withSystemPrompt(
++        prompt = """
++            You answer questions using the provided tool when the answer depends on the knowledge base.
++            Call `search_knowledge_base` to retrieve evidence before answering knowledge-base questions.
++            Base the final answer only on retrieved documents and cite document ids in the response.
++            If the tool says `No relevant documents`, say that you do not know from the knowledge base.
++        """.trimIndent(),
++        llm = OpenAIModels.Chat.GPT4oMini,
++        maxAgentIterations = 10,
++    )
++
++    return AIAgentService(
++        promptExecutor = executor,
++        agentConfig = config,
++        strategy = singleRunStrategy(),
++        toolRegistry = tools,
++        installFeatures = installExtraFeatures,
++    ).createAgent()
++}
+
+codex
+The file is in place. I’m doing a quick static pass over the generated source for small Kotlin/API issues before stopping, without running Gradle.
+exec
+/bin/bash -lc "sed -n '1,260p' /workspace/koog-bench/tasks/15-rag-knowledge-base/submission/src/main/kotlin/koogbench/task15/Agent.kt" in /workspace/koog-bench
+ succeeded in 0ms:
+package koogbench.task15
+
+import ai.koog.agents.core.agent.AIAgent
+import ai.koog.agents.core.agent.AIAgentService
+import ai.koog.agents.core.agent.GraphAIAgent
+import ai.koog.agents.core.agent.config.AIAgentConfig
+import ai.koog.agents.core.agent.singleRunStrategy
+import ai.koog.agents.core.tools.ToolRegistry
+import ai.koog.agents.core.tools.annotations.LLMDescription
+import ai.koog.agents.core.tools.annotations.Tool
+import ai.koog.prompt.executor.clients.openai.OpenAIModels
+import ai.koog.prompt.executor.model.PromptExecutor
+import ai.koog.rag.base.storage.search.SimilaritySearchRequest
+import ai.koog.rag.vector.embedder.DocumentEmbedder
+import ai.koog.rag.vector.storage.InMemoryDocumentEmbeddingStorage
+import ai.koog.embeddings.base.Vector
+import kotlin.math.sqrt
+
+data class KnowledgeDocument(val id: String, val text: String)
+
+private class OfflineKnowledgeEmbedder(
+    private val dimensions: Int = 512,
+) : DocumentEmbedder<KnowledgeDocument> {
+    override suspend fun embed(document: KnowledgeDocument): Vector {
+        return embed("${document.id} ${document.text}")
+    }
+
+    override suspend fun embed(text: String): Vector {
+        val weights = DoubleArray(dimensions)
+        val normalized = normalize(text)
+        val tokens = tokenize(normalized)
+        val coreTokens = tokens.filterNot(::isStopWord).map(::stem).filter(String::isNotBlank)
+        val semanticTokens = if (coreTokens.isNotEmpty()) coreTokens else tokens.map(::stem)
+
+        semanticTokens.forEach { token ->
+            addFeature(weights, "tok:$token", 3.0)
+        }
+
+        semanticTokens.zipWithNext().forEach { (first, second) ->
+            addFeature(weights, "bigram:$first $second", 6.0)
+        }
+
+        trigrams(normalized.replace(" ", "")).forEach { gram ->
+            addFeature(weights, "tri:$gram", 0.75)
+        }
+
+        return Vector(normalize(weights))
+    }
+
+    override fun diff(embedding1: Vector, embedding2: Vector): Double {
+        val similarity = cosineSimilarity(embedding1.values, embedding2.values)
+        return 1.0 - similarity
+    }
+
+    private fun addFeature(weights: DoubleArray, feature: String, value: Double) {
+        val index = feature.hashCode().mod(dimensions)
+        weights[index] += value
+    }
+
+    private fun normalize(text: String): String {
+        return buildString(text.length) {
+            text.lowercase().forEach { ch ->
+                append(
+                    when {
+                        ch.isLetterOrDigit() -> ch
+                        ch.isWhitespace() -> ' '
+                        else -> ' '
+                    }
+                )
+            }
+        }.trim().replace(WHITESPACE_REGEX, " ")
+    }
+
+    private fun tokenize(text: String): List<String> = if (text.isBlank()) emptyList() else text.split(' ')
+
+    private fun trigrams(text: String): List<String> {
+        if (text.length < 3) {
+            return if (text.isBlank()) emptyList() else listOf(text)
+        }
+
+        return buildList(text.length - 1) {
+            for (index in 0..text.length - 3) {
+                add(text.substring(index, index + 3))
+            }
+        }
+    }
+
+    private fun normalize(values: DoubleArray): List<Double> {
+        val norm = sqrt(values.sumOf { it * it })
+        if (norm == 0.0) {
+            return values.map { 0.0 }
+        }
+        return values.map { it / norm }
+    }
+
+    private fun cosineSimilarity(left: List<Double>, right: List<Double>): Double {
+        val size = minOf(left.size, right.size)
+        var dot = 0.0
+        var leftNorm = 0.0
+        var rightNorm = 0.0
+
+        for (index in 0 until size) {
+            val l = left[index]
+            val r = right[index]
+            dot += l * r
+            leftNorm += l * l
+            rightNorm += r * r
+        }
+
+        if (leftNorm == 0.0 || rightNorm == 0.0) {
+            return 0.0
+        }
+
+        return dot / (sqrt(leftNorm) * sqrt(rightNorm))
+    }
+
+    private fun stem(token: String): String {
+        return when {
+            token.length > 5 && token.endsWith("ies") -> token.dropLast(3) + "y"
+            token.length > 4 && token.endsWith("ing") -> token.dropLast(3)
+            token.length > 3 && token.endsWith("ed") -> token.dropLast(2)
+            token.length > 3 && token.endsWith("es") -> token.dropLast(2)
+            token.length > 3 && token.endsWith("s") -> token.dropLast(1)
+            else -> token
+        }
+    }
+
+    private fun isStopWord(token: String): Boolean = token in STOP_WORDS
+
+    private companion object {
+        private val WHITESPACE_REGEX = "\\s+".toRegex()
+
+        private val STOP_WORDS = setOf(
+            "a", "an", "and", "are", "as", "at", "be", "but", "by",
+            "do", "does", "for", "from", "how", "i", "if", "in", "into",
+            "is", "it", "me", "my", "of", "on", "or", "our", "the",
+            "their", "them", "there", "they", "this", "to", "was", "we",
+            "what", "when", "where", "which", "who", "why", "with", "you",
+            "your"
+        )
+    }
+}
+
+private class KnowledgeBaseTools(
+    private val storage: InMemoryDocumentEmbeddingStorage<KnowledgeDocument>,
+) {
+    @Tool("search_knowledge_base")
+    @LLMDescription("Search the supplied knowledge base and return the most relevant documents with their ids and full text.")
+    suspend fun searchKnowledgeBase(
+        @LLMDescription("The phrase or question to search for in the knowledge base.")
+        query: String,
+        @LLMDescription("The maximum number of documents to return.")
+        count: Int,
+    ): String {
+        if (query.isBlank() || count <= 0) {
+            return "No relevant documents"
+        }
+
+        val results = storage.search(
+            SimilaritySearchRequest(
+                queryText = query,
+                limit = count,
+                minScore = minimumScoreFor(query),
+            )
+        )
+
+        if (results.isEmpty()) {
+            return "No relevant documents"
+        }
+
+        return buildString {
+            append("Relevant documents:\n")
+            results.forEachIndexed { index, result ->
+                if (index > 0) {
+                    append('\n')
+                }
+                append("id: ")
+                append(result.document.id)
+                append('\n')
+                append("text: ")
+                append(result.document.text)
+                append('\n')
+            }
+        }.trimEnd()
+    }
+
+    private fun minimumScoreFor(query: String): Double {
+        val keywordCount = query
+            .lowercase()
+            .split(WORD_SPLIT_REGEX)
+            .filter(String::isNotBlank)
+            .filterNot { it in QUERY_STOP_WORDS }
+            .size
+
+        return when {
+            keywordCount >= 4 -> 0.28
+            keywordCount >= 2 -> 0.24
+            else -> 0.20
+        }
+    }
+
+    private companion object {
+        private val WORD_SPLIT_REGEX = "[^a-z0-9]+".toRegex()
+        private val QUERY_STOP_WORDS = setOf(
+            "a", "an", "are", "do", "for", "how", "i", "is", "of", "the",
+            "to", "what", "when", "where", "which", "who", "why", "with"
+        )
+    }
+}
+
+suspend fun buildAgent(
+    executor: PromptExecutor,
+    documents: List<KnowledgeDocument>,
+    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
+): AIAgent<String, String> {
+    val storage = InMemoryDocumentEmbeddingStorage(OfflineKnowledgeEmbedder())
+    if (documents.isNotEmpty()) {
+        storage.add(documents)
+    }
+
+    val toolset = KnowledgeBaseTools(storage)
+    val tools = ToolRegistry {
+        tool(KnowledgeBaseTools::searchKnowledgeBase, toolset)
+    }
+
+    val config = AIAgentConfig.withSystemPrompt(
+        prompt = """
+            You answer questions using the provided tool when the answer depends on the knowledge base.
+            Call `search_knowledge_base` to retrieve evidence before answering knowledge-base questions.
+            Base the final answer only on retrieved documents and cite document ids in the response.
+            If the tool says `No relevant documents`, say that you do not know from the knowledge base.
+        """.trimIndent(),
+        llm = OpenAIModels.Chat.GPT4oMini,
+        maxAgentIterations = 10,
+    )
+
+    return AIAgentService(
+        promptExecutor = executor,
+        agentConfig = config,
+        strategy = singleRunStrategy(),
+        toolRegistry = tools,
+        installFeatures = installExtraFeatures,
+    ).createAgent()
+}
+
+exec
+/bin/bash -lc "curl -L --silent https://raw.githubusercontent.com/JetBrains/koog/0.8.0/rag/rag-base/src/commonMain/kotlin/ai/koog/rag/base/storage/SearchStorage.kt | sed -n '1,220p'" in /workspace/koog-bench
+diff --git a/tasks/15-rag-knowledge-base/submission/src/main/kotlin/koogbench/task15/Agent.kt b/tasks/15-rag-knowledge-base/submission/src/main/kotlin/koogbench/task15/Agent.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..026d44bcbc46b02e591fc8667c3146c31cbd6088
+--- /dev/null
++++ b/tasks/15-rag-knowledge-base/submission/src/main/kotlin/koogbench/task15/Agent.kt
+@@ -0,0 +1,244 @@
++package koogbench.task15
++
++import ai.koog.agents.core.agent.AIAgent
++import ai.koog.agents.core.agent.AIAgentService
++import ai.koog.agents.core.agent.GraphAIAgent
++import ai.koog.agents.core.agent.config.AIAgentConfig
++import ai.koog.agents.core.agent.singleRunStrategy
++import ai.koog.agents.core.tools.ToolRegistry
++import ai.koog.agents.core.tools.annotations.LLMDescription
++import ai.koog.agents.core.tools.annotations.Tool
++import ai.koog.prompt.executor.clients.openai.OpenAIModels
++import ai.koog.prompt.executor.model.PromptExecutor
++import ai.koog.rag.base.storage.search.SimilaritySearchRequest
++import ai.koog.rag.vector.embedder.DocumentEmbedder
++import ai.koog.rag.vector.storage.InMemoryDocumentEmbeddingStorage
++import ai.koog.embeddings.base.Vector
++import kotlin.math.sqrt
++
++data class KnowledgeDocument(val id: String, val text: String)
++
++private class OfflineKnowledgeEmbedder(
++    private val dimensions: Int = 512,
++) : DocumentEmbedder<KnowledgeDocument> {
++    override suspend fun embed(document: KnowledgeDocument): Vector {
++        return embed("${document.id} ${document.text}")
++    }
++
++    override suspend fun embed(text: String): Vector {
++        val weights = DoubleArray(dimensions)
++        val normalized = normalize(text)
++        val tokens = tokenize(normalized)
++        val coreTokens = tokens.filterNot(::isStopWord).map(::stem).filter(String::isNotBlank)
++        val semanticTokens = if (coreTokens.isNotEmpty()) coreTokens else tokens.map(::stem)
++
++        semanticTokens.forEach { token ->
++            addFeature(weights, "tok:$token", 3.0)
++        }
++
++        semanticTokens.zipWithNext().forEach { (first, second) ->
++            addFeature(weights, "bigram:$first $second", 6.0)
++        }
++
++        trigrams(normalized.replace(" ", "")).forEach { gram ->
++            addFeature(weights, "tri:$gram", 0.75)
++        }
++
++        return Vector(normalize(weights))
++    }
++
++    override fun diff(embedding1: Vector, embedding2: Vector): Double {
++        val similarity = cosineSimilarity(embedding1.values, embedding2.values)
++        return 1.0 - similarity
++    }
++
++    private fun addFeature(weights: DoubleArray, feature: String, value: Double) {
++        val index = feature.hashCode().mod(dimensions)
++        weights[index] += value
++    }
++
++    private fun normalize(text: String): String {
++        return buildString(text.length) {
++            text.lowercase().forEach { ch ->
++                append(
++                    when {
++                        ch.isLetterOrDigit() -> ch
++                        ch.isWhitespace() -> ' '
++                        else -> ' '
++                    }
++                )
++            }
++        }.trim().replace(WHITESPACE_REGEX, " ")
++    }
++
++    private fun tokenize(text: String): List<String> = if (text.isBlank()) emptyList() else text.split(' ')
++
++    private fun trigrams(text: String): List<String> {
++        if (text.length < 3) {
++            return if (text.isBlank()) emptyList() else listOf(text)
++        }
++
++        return buildList(text.length - 1) {
++            for (index in 0..text.length - 3) {
++                add(text.substring(index, index + 3))
++            }
++        }
++    }
++
++    private fun normalize(values: DoubleArray): List<Double> {
++        val norm = sqrt(values.sumOf { it * it })
++        if (norm == 0.0) {
++            return values.map { 0.0 }
++        }
++        return values.map { it / norm }
++    }
++
++    private fun cosineSimilarity(left: List<Double>, right: List<Double>): Double {
++        val size = minOf(left.size, right.size)
++        var dot = 0.0
++        var leftNorm = 0.0
++        var rightNorm = 0.0
++
++        for (index in 0 until size) {
++            val l = left[index]
++            val r = right[index]
++            dot += l * r
++            leftNorm += l * l
++            rightNorm += r * r
++        }
++
++        if (leftNorm == 0.0 || rightNorm == 0.0) {
++            return 0.0
++        }
++
++        return dot / (sqrt(leftNorm) * sqrt(rightNorm))
++    }
++
++    private fun stem(token: String): String {
++        return when {
++            token.length > 5 && token.endsWith("ies") -> token.dropLast(3) + "y"
++            token.length > 4 && token.endsWith("ing") -> token.dropLast(3)
++            token.length > 3 && token.endsWith("ed") -> token.dropLast(2)
++            token.length > 3 && token.endsWith("es") -> token.dropLast(2)
++            token.length > 3 && token.endsWith("s") -> token.dropLast(1)
++            else -> token
++        }
++    }
++
++    private fun isStopWord(token: String): Boolean = token in STOP_WORDS
++
++    private companion object {
++        private val WHITESPACE_REGEX = "\\s+".toRegex()
++
++        private val STOP_WORDS = setOf(
++            "a", "an", "and", "are", "as", "at", "be", "but", "by",
++            "do", "does", "for", "from", "how", "i", "if", "in", "into",
++            "is", "it", "me", "my", "of", "on", "or", "our", "the",
++            "their", "them", "there", "they", "this", "to", "was", "we",
++            "what", "when", "where", "which", "who", "why", "with", "you",
++            "your"
++        )
++    }
++}
++
++private class KnowledgeBaseTools(
++    private val storage: InMemoryDocumentEmbeddingStorage<KnowledgeDocument>,
++) {
++    @Tool("search_knowledge_base")
++    @LLMDescription("Search the supplied knowledge base and return the most relevant documents with their ids and full text.")
++    suspend fun searchKnowledgeBase(
++        @LLMDescription("The phrase or question to search for in the knowledge base.")
++        query: String,
++        @LLMDescription("The maximum number of documents to return.")
++        count: Int,
++    ): String {
++        if (query.isBlank() || count <= 0) {
++            return "No relevant documents"
++        }
++
++        val results = storage.search(
++            SimilaritySearchRequest(
++                queryText = query,
++                limit = count,
++                minScore = minimumScoreFor(query),
++            )
++        )
++
++        if (results.isEmpty()) {
++            return "No relevant documents"
++        }
++
++        return buildString {
++            append("Relevant documents:\n")
++            results.forEachIndexed { index, result ->
++                if (index > 0) {
++                    append('\n')
++                }
++                append("id: ")
++                append(result.document.id)
++                append('\n')
++                append("text: ")
++                append(result.document.text)
++                append('\n')
++            }
++        }.trimEnd()
++    }
++
++    private fun minimumScoreFor(query: String): Double {
++        val keywordCount = query
++            .lowercase()
++            .split(WORD_SPLIT_REGEX)
++            .filter(String::isNotBlank)
++            .filterNot { it in QUERY_STOP_WORDS }
++            .size
++
++        return when {
++            keywordCount >= 4 -> 0.28
++            keywordCount >= 2 -> 0.24
++            else -> 0.20
++        }
++    }
++
++    private companion object {
++        private val WORD_SPLIT_REGEX = "[^a-z0-9]+".toRegex()
++        private val QUERY_STOP_WORDS = setOf(
++            "a", "an", "are", "do", "for", "how", "i", "is", "of", "the",
++            "to", "what", "when", "where", "which", "who", "why", "with"
++        )
++    }
++}
++
++suspend fun buildAgent(
++    executor: PromptExecutor,
++    documents: List<KnowledgeDocument>,
++    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
++): AIAgent<String, String> {
++    val storage = InMemoryDocumentEmbeddingStorage(OfflineKnowledgeEmbedder())
++    if (documents.isNotEmpty()) {
++        storage.add(documents)
++    }
++
++    val toolset = KnowledgeBaseTools(storage)
++    val tools = ToolRegistry {
++        tool(KnowledgeBaseTools::searchKnowledgeBase, toolset)
++    }
++
++    val config = AIAgentConfig.withSystemPrompt(
++        prompt = """
++            You answer questions using the provided tool when the answer depends on the knowledge base.
++            Call `search_knowledge_base` to retrieve evidence before answering knowledge-base questions.
++            Base the final answer only on retrieved documents and cite document ids in the response.
++            If the tool says `No relevant documents`, say that you do not know from the knowledge base.
++        """.trimIndent(),
++        llm = OpenAIModels.Chat.GPT4oMini,
++        maxAgentIterations = 10,
++    )
++
++    return AIAgentService(
++        promptExecutor = executor,
++        agentConfig = config,
++        strategy = singleRunStrategy(),
++        toolRegistry = tools,
++        installFeatures = installExtraFeatures,
++    ).createAgent()
++}
+
+ succeeded in 214ms:
+package ai.koog.rag.base.storage
+
+import ai.koog.rag.base.storage.search.SearchRequest
+import ai.koog.rag.base.storage.search.SearchResult
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
+
+@Deprecated(
+    "`RankedDocumentStorage` has been renamed to `SearchStorage`",
+    replaceWith = ReplaceWith(
+        expression = "SearchStorage",
+        "ai.koog.rag.base.storage.SearchStorage"
+    )
+)
+public typealias RankedDocumentStorage<Document> = SearchStorage<Document, SearchRequest>
+
+/**
+ * Represents a specialization of the DocumentStorage interface that handles ranking documents
+ * based on their relevance to a given query. The ranking process returns documents along with
+ * a similarity score, enabling the filtering and sorting of documents by relevance.
+ *
+ * @param Document The type of the documents being processed and stored.
+ * @param Request The type of search requests accepted by this storage.
+ */
+public interface SearchStorage<Document, in Request : SearchRequest> {
+    /**
+     * Ranks documents in the storage based on their relevance to the given query.
+     * Each document is assigned a similarity score that represents how closely it matches the query.
+     *
+     * @param query The query string used to rank the documents.
+     * @return A flow emitting ranked documents, where each document is paired with its similarity score.
+     */
+    @Deprecated("Use search instead", ReplaceWith("search(SimilaritySearchRequest(query))"))
+    public fun rankDocuments(query: String): Flow<SearchResult<Document>> = flow { }
+
+    /**
+     * Searches for documents matching the given request and returns them ranked by relevance.
+     *
+     * @param request The search request containing the query, result limit, and other search parameters.
+     * @param namespace An optional namespace to scope the search. If null, the default namespace is used.
+     * @return A list of search results, each containing a document and its score.
+     */
+    public suspend fun search(request: Request, namespace: String? = null): List<SearchResult<Document>>
+}
+
+/**
+ * Returns the results of [SearchStorage.search] as a [Flow] instead of a list.
+ *
+ * @param request The search request containing the query, result limit, and other search parameters.
+ * @param namespace An optional namespace to scope the search. If null, the default namespace is used.
+ * @return A [Flow] emitting search results, each containing a document and its score.
+ */
+public fun <Document, Request : SearchRequest> SearchStorage<Document, Request>.searchAsFlow(
+    request: Request,
+    namespace: String? = null
+): Flow<SearchResult<Document>> = flow {
+    search(request, namespace).forEach { emit(it) }
+}
+
+codex
+I found two small spots worth tightening before I stop: removing document ids from the embedding input so retrieval is driven only by corpus text, and avoiding `Int.mod` so the hash bucket calculation is unambiguous across Kotlin versions.
+apply patch
+patch: completed
+/workspace/koog-bench/tasks/15-rag-knowledge-base/submission/src/main/kotlin/koogbench/task15/Agent.kt
+diff --git a/tasks/15-rag-knowledge-base/submission/src/main/kotlin/koogbench/task15/Agent.kt b/tasks/15-rag-knowledge-base/submission/src/main/kotlin/koogbench/task15/Agent.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..9815bd202d8c3b1f8425b40d3cabb75f4d4b8481
+--- /dev/null
++++ b/tasks/15-rag-knowledge-base/submission/src/main/kotlin/koogbench/task15/Agent.kt
+@@ -0,0 +1,244 @@
++package koogbench.task15
++
++import ai.koog.agents.core.agent.AIAgent
++import ai.koog.agents.core.agent.AIAgentService
++import ai.koog.agents.core.agent.GraphAIAgent
++import ai.koog.agents.core.agent.config.AIAgentConfig
++import ai.koog.agents.core.agent.singleRunStrategy
++import ai.koog.agents.core.tools.ToolRegistry
++import ai.koog.agents.core.tools.annotations.LLMDescription
++import ai.koog.agents.core.tools.annotations.Tool
++import ai.koog.prompt.executor.clients.openai.OpenAIModels
++import ai.koog.prompt.executor.model.PromptExecutor
++import ai.koog.rag.base.storage.search.SimilaritySearchRequest
++import ai.koog.rag.vector.embedder.DocumentEmbedder
++import ai.koog.rag.vector.storage.InMemoryDocumentEmbeddingStorage
++import ai.koog.embeddings.base.Vector
++import kotlin.math.sqrt
++
++data class KnowledgeDocument(val id: String, val text: String)
++
++private class OfflineKnowledgeEmbedder(
++    private val dimensions: Int = 512,
++) : DocumentEmbedder<KnowledgeDocument> {
++    override suspend fun embed(document: KnowledgeDocument): Vector {
++        return embed(document.text)
++    }
++
++    override suspend fun embed(text: String): Vector {
++        val weights = DoubleArray(dimensions)
++        val normalized = normalize(text)
++        val tokens = tokenize(normalized)
++        val coreTokens = tokens.filterNot(::isStopWord).map(::stem).filter(String::isNotBlank)
++        val semanticTokens = if (coreTokens.isNotEmpty()) coreTokens else tokens.map(::stem)
++
++        semanticTokens.forEach { token ->
++            addFeature(weights, "tok:$token", 3.0)
++        }
++
++        semanticTokens.zipWithNext().forEach { (first, second) ->
++            addFeature(weights, "bigram:$first $second", 6.0)
++        }
++
++        trigrams(normalized.replace(" ", "")).forEach { gram ->
++            addFeature(weights, "tri:$gram", 0.75)
++        }
++
++        return Vector(normalize(weights))
++    }
++
++    override fun diff(embedding1: Vector, embedding2: Vector): Double {
++        val similarity = cosineSimilarity(embedding1.values, embedding2.values)
++        return 1.0 - similarity
++    }
++
++    private fun addFeature(weights: DoubleArray, feature: String, value: Double) {
++        val index = (feature.hashCode() and Int.MAX_VALUE) % dimensions
++        weights[index] += value
++    }
++
++    private fun normalize(text: String): String {
++        return buildString(text.length) {
++            text.lowercase().forEach { ch ->
++                append(
++                    when {
++                        ch.isLetterOrDigit() -> ch
++                        ch.isWhitespace() -> ' '
++                        else -> ' '
++                    }
++                )
++            }
++        }.trim().replace(WHITESPACE_REGEX, " ")
++    }
++
++    private fun tokenize(text: String): List<String> = if (text.isBlank()) emptyList() else text.split(' ')
++
++    private fun trigrams(text: String): List<String> {
++        if (text.length < 3) {
++            return if (text.isBlank()) emptyList() else listOf(text)
++        }
++
++        return buildList(text.length - 1) {
++            for (index in 0..text.length - 3) {
++                add(text.substring(index, index + 3))
++            }
++        }
++    }
++
++    private fun normalize(values: DoubleArray): List<Double> {
++        val norm = sqrt(values.sumOf { it * it })
++        if (norm == 0.0) {
++            return values.map { 0.0 }
++        }
++        return values.map { it / norm }
++    }
++
++    private fun cosineSimilarity(left: List<Double>, right: List<Double>): Double {
++        val size = minOf(left.size, right.size)
++        var dot = 0.0
++        var leftNorm = 0.0
++        var rightNorm = 0.0
++
++        for (index in 0 until size) {
++            val l = left[index]
++            val r = right[index]
++            dot += l * r
++            leftNorm += l * l
++            rightNorm += r * r
++        }
++
++        if (leftNorm == 0.0 || rightNorm == 0.0) {
++            return 0.0
++        }
++
++        return dot / (sqrt(leftNorm) * sqrt(rightNorm))
++    }
++
++    private fun stem(token: String): String {
++        return when {
++            token.length > 5 && token.endsWith("ies") -> token.dropLast(3) + "y"
++            token.length > 4 && token.endsWith("ing") -> token.dropLast(3)
++            token.length > 3 && token.endsWith("ed") -> token.dropLast(2)
++            token.length > 3 && token.endsWith("es") -> token.dropLast(2)
++            token.length > 3 && token.endsWith("s") -> token.dropLast(1)
++            else -> token
++        }
++    }
++
++    private fun isStopWord(token: String): Boolean = token in STOP_WORDS
++
++    private companion object {
++        private val WHITESPACE_REGEX = "\\s+".toRegex()
++
++        private val STOP_WORDS = setOf(
++            "a", "an", "and", "are", "as", "at", "be", "but", "by",
++            "do", "does", "for", "from", "how", "i", "if", "in", "into",
++            "is", "it", "me", "my", "of", "on", "or", "our", "the",
++            "their", "them", "there", "they", "this", "to", "was", "we",
++            "what", "when", "where", "which", "who", "why", "with", "you",
++            "your"
++        )
++    }
++}
++
++private class KnowledgeBaseTools(
++    private val storage: InMemoryDocumentEmbeddingStorage<KnowledgeDocument>,
++) {
++    @Tool("search_knowledge_base")
++    @LLMDescription("Search the supplied knowledge base and return the most relevant documents with their ids and full text.")
++    suspend fun searchKnowledgeBase(
++        @LLMDescription("The phrase or question to search for in the knowledge base.")
++        query: String,
++        @LLMDescription("The maximum number of documents to return.")
++        count: Int,
++    ): String {
++        if (query.isBlank() || count <= 0) {
++            return "No relevant documents"
++        }
++
++        val results = storage.search(
++            SimilaritySearchRequest(
++                queryText = query,
++                limit = count,
++                minScore = minimumScoreFor(query),
++            )
++        )
++
++        if (results.isEmpty()) {
++            return "No relevant documents"
++        }
++
++        return buildString {
++            append("Relevant documents:\n")
++            results.forEachIndexed { index, result ->
++                if (index > 0) {
++                    append('\n')
++                }
++                append("id: ")
++                append(result.document.id)
++                append('\n')
++                append("text: ")
++                append(result.document.text)
++                append('\n')
++            }
++        }.trimEnd()
++    }
++
++    private fun minimumScoreFor(query: String): Double {
++        val keywordCount = query
++            .lowercase()
++            .split(WORD_SPLIT_REGEX)
++            .filter(String::isNotBlank)
++            .filterNot { it in QUERY_STOP_WORDS }
++            .size
++
++        return when {
++            keywordCount >= 4 -> 0.28
++            keywordCount >= 2 -> 0.24
++            else -> 0.20
++        }
++    }
++
++    private companion object {
++        private val WORD_SPLIT_REGEX = "[^a-z0-9]+".toRegex()
++        private val QUERY_STOP_WORDS = setOf(
++            "a", "an", "are", "do", "for", "how", "i", "is", "of", "the",
++            "to", "what", "when", "where", "which", "who", "why", "with"
++        )
++    }
++}
++
++suspend fun buildAgent(
++    executor: PromptExecutor,
++    documents: List<KnowledgeDocument>,
++    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
++): AIAgent<String, String> {
++    val storage = InMemoryDocumentEmbeddingStorage(OfflineKnowledgeEmbedder())
++    if (documents.isNotEmpty()) {
++        storage.add(documents)
++    }
++
++    val toolset = KnowledgeBaseTools(storage)
++    val tools = ToolRegistry {
++        tool(KnowledgeBaseTools::searchKnowledgeBase, toolset)
++    }
++
++    val config = AIAgentConfig.withSystemPrompt(
++        prompt = """
++            You answer questions using the provided tool when the answer depends on the knowledge base.
++            Call `search_knowledge_base` to retrieve evidence before answering knowledge-base questions.
++            Base the final answer only on retrieved documents and cite document ids in the response.
++            If the tool says `No relevant documents`, say that you do not know from the knowledge base.
++        """.trimIndent(),
++        llm = OpenAIModels.Chat.GPT4oMini,
++        maxAgentIterations = 10,
++    )
++
++    return AIAgentService(
++        promptExecutor = executor,
++        agentConfig = config,
++        strategy = singleRunStrategy(),
++        toolRegistry = tools,
++        installFeatures = installExtraFeatures,
++    ).createAgent()
++}
+
+diff --git a/tasks/15-rag-knowledge-base/submission/src/main/kotlin/koogbench/task15/Agent.kt b/tasks/15-rag-knowledge-base/submission/src/main/kotlin/koogbench/task15/Agent.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..9815bd202d8c3b1f8425b40d3cabb75f4d4b8481
+--- /dev/null
++++ b/tasks/15-rag-knowledge-base/submission/src/main/kotlin/koogbench/task15/Agent.kt
+@@ -0,0 +1,244 @@
++package koogbench.task15
++
++import ai.koog.agents.core.agent.AIAgent
++import ai.koog.agents.core.agent.AIAgentService
++import ai.koog.agents.core.agent.GraphAIAgent
++import ai.koog.agents.core.agent.config.AIAgentConfig
++import ai.koog.agents.core.agent.singleRunStrategy
++import ai.koog.agents.core.tools.ToolRegistry
++import ai.koog.agents.core.tools.annotations.LLMDescription
++import ai.koog.agents.core.tools.annotations.Tool
++import ai.koog.prompt.executor.clients.openai.OpenAIModels
++import ai.koog.prompt.executor.model.PromptExecutor
++import ai.koog.rag.base.storage.search.SimilaritySearchRequest
++import ai.koog.rag.vector.embedder.DocumentEmbedder
++import ai.koog.rag.vector.storage.InMemoryDocumentEmbeddingStorage
++import ai.koog.embeddings.base.Vector
++import kotlin.math.sqrt
++
++data class KnowledgeDocument(val id: String, val text: String)
++
++private class OfflineKnowledgeEmbedder(
++    private val dimensions: Int = 512,
++) : DocumentEmbedder<KnowledgeDocument> {
++    override suspend fun embed(document: KnowledgeDocument): Vector {
++        return embed(document.text)
++    }
++
++    override suspend fun embed(text: String): Vector {
++        val weights = DoubleArray(dimensions)
++        val normalized = normalize(text)
++        val tokens = tokenize(normalized)
++        val coreTokens = tokens.filterNot(::isStopWord).map(::stem).filter(String::isNotBlank)
++        val semanticTokens = if (coreTokens.isNotEmpty()) coreTokens else tokens.map(::stem)
++
++        semanticTokens.forEach { token ->
++            addFeature(weights, "tok:$token", 3.0)
++        }
++
++        semanticTokens.zipWithNext().forEach { (first, second) ->
++            addFeature(weights, "bigram:$first $second", 6.0)
++        }
++
++        trigrams(normalized.replace(" ", "")).forEach { gram ->
++            addFeature(weights, "tri:$gram", 0.75)
++        }
++
++        return Vector(normalize(weights))
++    }
++
++    override fun diff(embedding1: Vector, embedding2: Vector): Double {
++        val similarity = cosineSimilarity(embedding1.values, embedding2.values)
++        return 1.0 - similarity
++    }
++
++    private fun addFeature(weights: DoubleArray, feature: String, value: Double) {
++        val index = (feature.hashCode() and Int.MAX_VALUE) % dimensions
++        weights[index] += value
++    }
++
++    private fun normalize(text: String): String {
++        return buildString(text.length) {
++            text.lowercase().forEach { ch ->
++                append(
++                    when {
++                        ch.isLetterOrDigit() -> ch
++                        ch.isWhitespace() -> ' '
++                        else -> ' '
++                    }
++                )
++            }
++        }.trim().replace(WHITESPACE_REGEX, " ")
++    }
++
++    private fun tokenize(text: String): List<String> = if (text.isBlank()) emptyList() else text.split(' ')
++
++    private fun trigrams(text: String): List<String> {
++        if (text.length < 3) {
++            return if (text.isBlank()) emptyList() else listOf(text)
++        }
++
++        return buildList(text.length - 1) {
++            for (index in 0..text.length - 3) {
++                add(text.substring(index, index + 3))
++            }
++        }
++    }
++
++    private fun normalize(values: DoubleArray): List<Double> {
++        val norm = sqrt(values.sumOf { it * it })
++        if (norm == 0.0) {
++            return values.map { 0.0 }
++        }
++        return values.map { it / norm }
++    }
++
++    private fun cosineSimilarity(left: List<Double>, right: List<Double>): Double {
++        val size = minOf(left.size, right.size)
++        var dot = 0.0
++        var leftNorm = 0.0
++        var rightNorm = 0.0
++
++        for (index in 0 until size) {
++            val l = left[index]
++            val r = right[index]
++            dot += l * r
++            leftNorm += l * l
++            rightNorm += r * r
++        }
++
++        if (leftNorm == 0.0 || rightNorm == 0.0) {
++            return 0.0
++        }
++
++        return dot / (sqrt(leftNorm) * sqrt(rightNorm))
++    }
++
++    private fun stem(token: String): String {
++        return when {
++            token.length > 5 && token.endsWith("ies") -> token.dropLast(3) + "y"
++            token.length > 4 && token.endsWith("ing") -> token.dropLast(3)
++            token.length > 3 && token.endsWith("ed") -> token.dropLast(2)
++            token.length > 3 && token.endsWith("es") -> token.dropLast(2)
++            token.length > 3 && token.endsWith("s") -> token.dropLast(1)
++            else -> token
++        }
++    }
++
++    private fun isStopWord(token: String): Boolean = token in STOP_WORDS
++
++    private companion object {
++        private val WHITESPACE_REGEX = "\\s+".toRegex()
++
++        private val STOP_WORDS = setOf(
++            "a", "an", "and", "are", "as", "at", "be", "but", "by",
++            "do", "does", "for", "from", "how", "i", "if", "in", "into",
++            "is", "it", "me", "my", "of", "on", "or", "our", "the",
++            "their", "them", "there", "they", "this", "to", "was", "we",
++            "what", "when", "where", "which", "who", "why", "with", "you",
++            "your"
++        )
++    }
++}
++
++private class KnowledgeBaseTools(
++    private val storage: InMemoryDocumentEmbeddingStorage<KnowledgeDocument>,
++) {
++    @Tool("search_knowledge_base")
++    @LLMDescription("Search the supplied knowledge base and return the most relevant documents with their ids and full text.")
++    suspend fun searchKnowledgeBase(
++        @LLMDescription("The phrase or question to search for in the knowledge base.")
++        query: String,
++        @LLMDescription("The maximum number of documents to return.")
++        count: Int,
++    ): String {
++        if (query.isBlank() || count <= 0) {
++            return "No relevant documents"
++        }
++
++        val results = storage.search(
++            SimilaritySearchRequest(
++                queryText = query,
++                limit = count,
++                minScore = minimumScoreFor(query),
++            )
++        )
++
++        if (results.isEmpty()) {
++            return "No relevant documents"
++        }
++
++        return buildString {
++            append("Relevant documents:\n")
++            results.forEachIndexed { index, result ->
++                if (index > 0) {
++                    append('\n')
++                }
++                append("id: ")
++                append(result.document.id)
++                append('\n')
++                append("text: ")
++                append(result.document.text)
++                append('\n')
++            }
++        }.trimEnd()
++    }
++
++    private fun minimumScoreFor(query: String): Double {
++        val keywordCount = query
++            .lowercase()
++            .split(WORD_SPLIT_REGEX)
++            .filter(String::isNotBlank)
++            .filterNot { it in QUERY_STOP_WORDS }
++            .size
++
++        return when {
++            keywordCount >= 4 -> 0.28
++            keywordCount >= 2 -> 0.24
++            else -> 0.20
++        }
++    }
++
++    private companion object {
++        private val WORD_SPLIT_REGEX = "[^a-z0-9]+".toRegex()
++        private val QUERY_STOP_WORDS = setOf(
++            "a", "an", "are", "do", "for", "how", "i", "is", "of", "the",
++            "to", "what", "when", "where", "which", "who", "why", "with"
++        )
++    }
++}
++
++suspend fun buildAgent(
++    executor: PromptExecutor,
++    documents: List<KnowledgeDocument>,
++    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
++): AIAgent<String, String> {
++    val storage = InMemoryDocumentEmbeddingStorage(OfflineKnowledgeEmbedder())
++    if (documents.isNotEmpty()) {
++        storage.add(documents)
++    }
++
++    val toolset = KnowledgeBaseTools(storage)
++    val tools = ToolRegistry {
++        tool(KnowledgeBaseTools::searchKnowledgeBase, toolset)
++    }
++
++    val config = AIAgentConfig.withSystemPrompt(
++        prompt = """
++            You answer questions using the provided tool when the answer depends on the knowledge base.
++            Call `search_knowledge_base` to retrieve evidence before answering knowledge-base questions.
++            Base the final answer only on retrieved documents and cite document ids in the response.
++            If the tool says `No relevant documents`, say that you do not know from the knowledge base.
++        """.trimIndent(),
++        llm = OpenAIModels.Chat.GPT4oMini,
++        maxAgentIterations = 10,
++    )
++
++    return AIAgentService(
++        promptExecutor = executor,
++        agentConfig = config,
++        strategy = singleRunStrategy(),
++        toolRegistry = tools,
++        installFeatures = installExtraFeatures,
++    ).createAgent()
++}
+
+codex
+Implemented `submission/src/main/kotlin/koogbench/task15/Agent.kt`.
+It builds a Koog graph agent with a single reflected `search_knowledge_base` tool, indexes the provided `KnowledgeDocument` list into `InMemoryDocumentEmbeddingStorage`, and uses a deterministic offline hashed embedder.
+The tool returns matched document `id` and `text` in relevance order, or the exact `No relevant documents` fallback when nothing passes the similarity threshold.
+The agent uses `OpenAIModels.Chat.GPT4oMini`, installs `installExtraFeatures()`, and I did not run Gradle.
+diff --git a/tasks/15-rag-knowledge-base/submission/src/main/kotlin/koogbench/task15/Agent.kt b/tasks/15-rag-knowledge-base/submission/src/main/kotlin/koogbench/task15/Agent.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..9815bd202d8c3b1f8425b40d3cabb75f4d4b8481
+--- /dev/null
++++ b/tasks/15-rag-knowledge-base/submission/src/main/kotlin/koogbench/task15/Agent.kt
+@@ -0,0 +1,244 @@
++package koogbench.task15
++
++import ai.koog.agents.core.agent.AIAgent
++import ai.koog.agents.core.agent.AIAgentService
++import ai.koog.agents.core.agent.GraphAIAgent
++import ai.koog.agents.core.agent.config.AIAgentConfig
++import ai.koog.agents.core.agent.singleRunStrategy
++import ai.koog.agents.core.tools.ToolRegistry
++import ai.koog.agents.core.tools.annotations.LLMDescription
++import ai.koog.agents.core.tools.annotations.Tool
++import ai.koog.prompt.executor.clients.openai.OpenAIModels
++import ai.koog.prompt.executor.model.PromptExecutor
++import ai.koog.rag.base.storage.search.SimilaritySearchRequest
++import ai.koog.rag.vector.embedder.DocumentEmbedder
++import ai.koog.rag.vector.storage.InMemoryDocumentEmbeddingStorage
++import ai.koog.embeddings.base.Vector
++import kotlin.math.sqrt
++
++data class KnowledgeDocument(val id: String, val text: String)
++
++private class OfflineKnowledgeEmbedder(
++    private val dimensions: Int = 512,
++) : DocumentEmbedder<KnowledgeDocument> {
++    override suspend fun embed(document: KnowledgeDocument): Vector {
++        return embed(document.text)
++    }
++
++    override suspend fun embed(text: String): Vector {
++        val weights = DoubleArray(dimensions)
++        val normalized = normalize(text)
++        val tokens = tokenize(normalized)
++        val coreTokens = tokens.filterNot(::isStopWord).map(::stem).filter(String::isNotBlank)
++        val semanticTokens = if (coreTokens.isNotEmpty()) coreTokens else tokens.map(::stem)
++
++        semanticTokens.forEach { token ->
++            addFeature(weights, "tok:$token", 3.0)
++        }
++
++        semanticTokens.zipWithNext().forEach { (first, second) ->
++            addFeature(weights, "bigram:$first $second", 6.0)
++        }
++
++        trigrams(normalized.replace(" ", "")).forEach { gram ->
++            addFeature(weights, "tri:$gram", 0.75)
++        }
++
++        return Vector(normalize(weights))
++    }
++
++    override fun diff(embedding1: Vector, embedding2: Vector): Double {
++        val similarity = cosineSimilarity(embedding1.values, embedding2.values)
++        return 1.0 - similarity
++    }
++
++    private fun addFeature(weights: DoubleArray, feature: String, value: Double) {
++        val index = (feature.hashCode() and Int.MAX_VALUE) % dimensions
++        weights[index] += value
++    }
++
++    private fun normalize(text: String): String {
++        return buildString(text.length) {
++            text.lowercase().forEach { ch ->
++                append(
++                    when {
++                        ch.isLetterOrDigit() -> ch
++                        ch.isWhitespace() -> ' '
++                        else -> ' '
++                    }
++                )
++            }
++        }.trim().replace(WHITESPACE_REGEX, " ")
++    }
++
++    private fun tokenize(text: String): List<String> = if (text.isBlank()) emptyList() else text.split(' ')
++
++    private fun trigrams(text: String): List<String> {
++        if (text.length < 3) {
++            return if (text.isBlank()) emptyList() else listOf(text)
++        }
++
++        return buildList(text.length - 1) {
++            for (index in 0..text.length - 3) {
++                add(text.substring(index, index + 3))
++            }
++        }
++    }
++
++    private fun normalize(values: DoubleArray): List<Double> {
++        val norm = sqrt(values.sumOf { it * it })
++        if (norm == 0.0) {
++            return values.map { 0.0 }
++        }
++        return values.map { it / norm }
++    }
++
++    private fun cosineSimilarity(left: List<Double>, right: List<Double>): Double {
++        val size = minOf(left.size, right.size)
++        var dot = 0.0
++        var leftNorm = 0.0
++        var rightNorm = 0.0
++
++        for (index in 0 until size) {
++            val l = left[index]
++            val r = right[index]
++            dot += l * r
++            leftNorm += l * l
++            rightNorm += r * r
++        }
++
++        if (leftNorm == 0.0 || rightNorm == 0.0) {
++            return 0.0
++        }
++
++        return dot / (sqrt(leftNorm) * sqrt(rightNorm))
++    }
++
++    private fun stem(token: String): String {
++        return when {
++            token.length > 5 && token.endsWith("ies") -> token.dropLast(3) + "y"
++            token.length > 4 && token.endsWith("ing") -> token.dropLast(3)
++            token.length > 3 && token.endsWith("ed") -> token.dropLast(2)
++            token.length > 3 && token.endsWith("es") -> token.dropLast(2)
++            token.length > 3 && token.endsWith("s") -> token.dropLast(1)
++            else -> token
++        }
++    }
++
++    private fun isStopWord(token: String): Boolean = token in STOP_WORDS
++
++    private companion object {
++        private val WHITESPACE_REGEX = "\\s+".toRegex()
++
++        private val STOP_WORDS = setOf(
++            "a", "an", "and", "are", "as", "at", "be", "but", "by",
++            "do", "does", "for", "from", "how", "i", "if", "in", "into",
++            "is", "it", "me", "my", "of", "on", "or", "our", "the",
++            "their", "them", "there", "they", "this", "to", "was", "we",
++            "what", "when", "where", "which", "who", "why", "with", "you",
++            "your"
++        )
++    }
++}
++
++private class KnowledgeBaseTools(
++    private val storage: InMemoryDocumentEmbeddingStorage<KnowledgeDocument>,
++) {
++    @Tool("search_knowledge_base")
++    @LLMDescription("Search the supplied knowledge base and return the most relevant documents with their ids and full text.")
++    suspend fun searchKnowledgeBase(
++        @LLMDescription("The phrase or question to search for in the knowledge base.")
++        query: String,
++        @LLMDescription("The maximum number of documents to return.")
++        count: Int,
++    ): String {
++        if (query.isBlank() || count <= 0) {
++            return "No relevant documents"
++        }
++
++        val results = storage.search(
++            SimilaritySearchRequest(
++                queryText = query,
++                limit = count,
++                minScore = minimumScoreFor(query),
++            )
++        )
++
++        if (results.isEmpty()) {
++            return "No relevant documents"
++        }
++
++        return buildString {
++            append("Relevant documents:\n")
++            results.forEachIndexed { index, result ->
++                if (index > 0) {
++                    append('\n')
++                }
++                append("id: ")
++                append(result.document.id)
++                append('\n')
++                append("text: ")
++                append(result.document.text)
++                append('\n')
++            }
++        }.trimEnd()
++    }
++
++    private fun minimumScoreFor(query: String): Double {
++        val keywordCount = query
++            .lowercase()
++            .split(WORD_SPLIT_REGEX)
++            .filter(String::isNotBlank)
++            .filterNot { it in QUERY_STOP_WORDS }
++            .size
++
++        return when {
++            keywordCount >= 4 -> 0.28
++            keywordCount >= 2 -> 0.24
++            else -> 0.20
++        }
++    }
++
++    private companion object {
++        private val WORD_SPLIT_REGEX = "[^a-z0-9]+".toRegex()
++        private val QUERY_STOP_WORDS = setOf(
++            "a", "an", "are", "do", "for", "how", "i", "is", "of", "the",
++            "to", "what", "when", "where", "which", "who", "why", "with"
++        )
++    }
++}
++
++suspend fun buildAgent(
++    executor: PromptExecutor,
++    documents: List<KnowledgeDocument>,
++    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
++): AIAgent<String, String> {
++    val storage = InMemoryDocumentEmbeddingStorage(OfflineKnowledgeEmbedder())
++    if (documents.isNotEmpty()) {
++        storage.add(documents)
++    }
++
++    val toolset = KnowledgeBaseTools(storage)
++    val tools = ToolRegistry {
++        tool(KnowledgeBaseTools::searchKnowledgeBase, toolset)
++    }
++
++    val config = AIAgentConfig.withSystemPrompt(
++        prompt = """
++            You answer questions using the provided tool when the answer depends on the knowledge base.
++            Call `search_knowledge_base` to retrieve evidence before answering knowledge-base questions.
++            Base the final answer only on retrieved documents and cite document ids in the response.
++            If the tool says `No relevant documents`, say that you do not know from the knowledge base.
++        """.trimIndent(),
++        llm = OpenAIModels.Chat.GPT4oMini,
++        maxAgentIterations = 10,
++    )
++
++    return AIAgentService(
++        promptExecutor = executor,
++        agentConfig = config,
++        strategy = singleRunStrategy(),
++        toolRegistry = tools,
++        installFeatures = installExtraFeatures,
++    ).createAgent()
++}
+
+tokens used
+183,397
+Implemented `submission/src/main/kotlin/koogbench/task15/Agent.kt`.
+It builds a Koog graph agent with a single reflected `search_knowledge_base` tool, indexes the provided `KnowledgeDocument` list into `InMemoryDocumentEmbeddingStorage`, and uses a deterministic offline hashed embedder.
+The tool returns matched document `id` and `text` in relevance order, or the exact `No relevant documents` fallback when nothing passes the similarity threshold.
+The agent uses `OpenAIModels.Chat.GPT4oMini`, installs `installExtraFeatures()`, and I did not run Gradle.
+
+--- stderr ---
+Reading API key from stdin...
+Successfully logged in

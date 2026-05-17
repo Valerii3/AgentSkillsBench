@@ -101,6 +101,19 @@ NO_WEB_HINT = (
     "The model API is the only network egress available.\n"
 )
 
+# Same DNS blackhole as --no-web (github, gitlab, repo1.maven.org, jitpack, …)
+# but the prompt grants agent discretion: it may only follow URLs that the
+# skill / instruction itself names. Avoids hard-coding doc hostnames in the
+# prompt so the test stays skill-agnostic.
+WEB_FROM_SKILL_HINT = (
+    "- External internet is restricted. You MAY `curl`/`wget` ONLY URLs "
+    "that are explicitly named in your skill files or task instruction; "
+    "all other hosts are blocked at the DNS level (github.com, gitlab.com, "
+    "repo1.maven.org, jitpack.io, …) and will fail. Do NOT `git clone` or "
+    "fetch Koog jars/sources from Maven mirrors. The model API is "
+    "available.\n"
+)
+
 
 # ---------------------------------------------------------------------------
 # Agent registry
@@ -522,7 +535,8 @@ project(":tasks:{task_id}").projectDir = file("tasks/{task_id}")
 
 def build_agent_workspace(task_id: str, instruction_filename: str = "instruction.md",
                           skill_src: Path | None = None,
-                          docs_src: Path | None = None) -> Path:
+                          docs_src: Path | None = None,
+                          no_skill_hint: bool = False) -> Path:
     """Materialise a sandboxed copy of the repo containing only the bits the
     agent legitimately needs to solve `task_id`.
 
@@ -569,10 +583,18 @@ def build_agent_workspace(task_id: str, instruction_filename: str = "instruction
     (task_dst / "submission" / "src" / "main" / "kotlin").mkdir(parents=True)
     (task_dst / "submission" / ".gitkeep").touch()
 
-    if skill_src is not None:
+    if skill_src is not None and not no_skill_hint:
         skill_dst = workspace / ".skill" / skill_src.name
         shutil.copytree(skill_src, skill_dst, ignore=_ignore_dirty)
         log(f"copied skill into workspace: {skill_dst.relative_to(workspace)}")
+    elif skill_src is not None and no_skill_hint:
+        # `--no-skill-hint` mode: skill is reachable ONLY via the agent's
+        # native auto-discovery bind-mount (~/.claude/skills/ or
+        # ~/.agents/skills/), set up in start_container. We deliberately skip
+        # copying it into the workspace .skill/ so the agent can't stumble
+        # onto it by `ls`-ing the work tree.
+        log(f"no-skill-hint: skipping workspace .skill/ copy "
+            f"(auto-discovery via bind-mount only)")
 
     if docs_src is not None:
         # Plain docs: copy the whole folder verbatim into the workspace root
@@ -733,7 +755,9 @@ def validate_task(task_id: str, instruction_filename: str = "instruction.md") ->
 
 def run_agent(cid: str, agent: AgentSpec, task_id: str, log_dir: Path, timeout_sec: int,
               skill_src: Path | None = None, no_web: bool = False,
-              reasoning: str = "medium", docs_src: Path | None = None) -> bool:
+              reasoning: str = "medium", docs_src: Path | None = None,
+              no_skill_hint: bool = False,
+              web_allow_from_skill: bool = False) -> bool:
     """Invoke the configured coding-agent CLI inside the container with the task instruction.
 
     Writes the full CLI transcript to log_dir/<agent>.log and copies any
@@ -748,10 +772,12 @@ def run_agent(cid: str, agent: AgentSpec, task_id: str, log_dir: Path, timeout_s
     """
     # Prompt hint for the skill: explicitly tells the agent the SKILL.md path
     # and that it must read it before coding. Bypasses the auto-discovery
-    # matcher entirely. Toggle by setting skill_hint="" to test native
-    # auto-discovery (Claude reads ~/.claude/skills/, codex reads ~/.agents/skills/).
+    # matcher entirely. Suppressed when `no_skill_hint=True` (set via the
+    # `--no-skill-hint` flag) so the run measures whether the agent's CLI
+    # discovers the skill on its own (Claude reads ~/.claude/skills/, codex
+    # reads ~/.agents/skills/ — both bind-mounted by start_container).
     skill_hint = ""
-    if skill_src is not None:
+    if skill_src is not None and not no_skill_hint:
         skill_hint = SKILL_HINT_TEMPLATE.format(
             skill_path=f"{WORKSPACE_PATH}/.skill/{skill_src.name}"
         )
@@ -760,7 +786,12 @@ def run_agent(cid: str, agent: AgentSpec, task_id: str, log_dir: Path, timeout_s
         docs_hint = DOCS_HINT_TEMPLATE.format(
             docs_path=f"{WORKSPACE_PATH}/{docs_src.name}"
         )
-    network_hint = NO_WEB_HINT if no_web else ""
+    if no_web:
+        network_hint = NO_WEB_HINT
+    elif web_allow_from_skill:
+        network_hint = WEB_FROM_SKILL_HINT
+    else:
+        network_hint = ""
     instruction_text = INSTRUCTION_PREFIX.format(
         task_id=task_id, skill_hint=skill_hint, docs_hint=docs_hint,
         network_hint=network_hint,
@@ -1029,7 +1060,8 @@ def run_one_task(task_id: str, agent: AgentSpec, args: argparse.Namespace) -> Ta
             if stale.exists():
                 shutil.rmtree(stale)
 
-            workspace = build_agent_workspace(task_id, instruction_filename, skill_src, docs_src)
+            workspace = build_agent_workspace(task_id, instruction_filename, skill_src, docs_src,
+                                              no_skill_hint=args.no_skill_hint)
             # Deliberately do NOT mount the gradle JAR cache into the agent
             # container. Otherwise the agent can `javap` / `jar tf` Koog's
             # compiled bytecode in ~/.gradle/caches/.../ai.koog/...jar and
@@ -1044,14 +1076,16 @@ def run_one_task(task_id: str, agent: AgentSpec, args: argparse.Namespace) -> Ta
                 role="agent",
                 skill_src=skill_src,
             )
-            if args.no_web:
+            if args.no_web or args.web_allow_from_skill:
                 block_external_web(agent_cid)
             try:
                 agent_ok = run_agent(agent_cid, agent, task_id, log_dir,
                                      args.agent_timeout, skill_src=skill_src,
                                      no_web=args.no_web,
                                      reasoning=args.reasoning,
-                                     docs_src=docs_src)
+                                     docs_src=docs_src,
+                                     no_skill_hint=args.no_skill_hint,
+                                     web_allow_from_skill=args.web_allow_from_skill)
             finally:
                 if not args.keep_container:
                     stop_container(agent_cid)
@@ -1143,12 +1177,29 @@ def main() -> int:
                          "api.anthropic.com) are NOT blocked, so the agent CLI keeps "
                          "working. Use this to prevent the agent from `git clone`ing "
                          "the framework's source as a no-skills bypass.")
+    ap.add_argument("--web-allow-from-skill", action="store_true",
+                    help="apply the same /etc/hosts blackhole as --no-web (github, "
+                         "gitlab, maven mirrors, ...) BUT change the prompt hint so "
+                         "the agent is told it may `curl`/`wget` URLs explicitly "
+                         "named in its skill files or task instruction. Lets you "
+                         "measure 'skill + the docs it points at' in isolation from "
+                         "'skill + agent can also grep github / introspect maven "
+                         "jars'. Mutually exclusive with --no-web.")
     ap.add_argument("--with-skill", default=None, metavar="PATH",
                     help="path to a skill folder (must contain SKILL.md) to install for "
                          "the agent run. The folder is copied into the sandbox at "
                          ".skill/<name>/ and bind-mounted at the agent's native skill "
                          "auto-discovery path (Claude: ~/.claude/skills/<name>/; codex: "
                          "~/.agents/skills/<name>/). Omit for the no-skill baseline.")
+    ap.add_argument("--no-skill-hint", action="store_true",
+                    help="when set together with --with-skill, do NOT append the "
+                         "'Reference documentation … Read it before coding' line to "
+                         "the instruction prompt, AND skip the workspace .skill/<name>/ "
+                         "copy. The skill remains bind-mounted at the agent's native "
+                         "auto-discovery path, so this measures whether the agent's CLI "
+                         "discovers the skill on its own (Claude's matcher / codex's "
+                         "skill loader) rather than because the prompt or workspace tree "
+                         "advertises it. Ignored without --with-skill.")
     ap.add_argument("--with-docs", default=None, metavar="PATH",
                     help="path to a plain docs folder to copy into the sandbox. Unlike "
                          "--with-skill it requires no SKILL.md, performs no auto-discovery "
@@ -1173,6 +1224,10 @@ def main() -> int:
                          "overwriting the default results/<agent>/. Each label gets its own "
                          "_reports/grades.csv so configurations stay comparable.")
     args = ap.parse_args()
+
+    if args.no_web and args.web_allow_from_skill:
+        ap.error("--no-web and --web-allow-from-skill are mutually exclusive "
+                 "(both manipulate the same /etc/hosts blackhole and prompt hint).")
 
     agent = AGENTS[args.agent]
     task_ids = _expand_task_ids(args.task_id)

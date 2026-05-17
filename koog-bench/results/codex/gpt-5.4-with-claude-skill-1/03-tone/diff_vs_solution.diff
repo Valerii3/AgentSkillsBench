@@ -1,0 +1,139 @@
+diff -ruN --label solution/03-tone --label submission/03-tone /Users/Valerii.Ovchinnikov/Documents/repo/Thesis/AgentSkillsBench/koog-bench/tasks/03-tone/solution/src/main/kotlin/koogbench/task03/Agent.kt /Users/Valerii.Ovchinnikov/Documents/repo/Thesis/AgentSkillsBench/koog-bench/tasks/03-tone/submission/src/main/kotlin/koogbench/task03/Agent.kt
+--- solution/03-tone
++++ submission/03-tone
+@@ -3,7 +3,6 @@
+ import ai.koog.agents.core.agent.AIAgent
+ import ai.koog.agents.core.agent.GraphAIAgent
+ import ai.koog.agents.core.agent.config.AIAgentConfig
+-import ai.koog.agents.core.dsl.builder.forwardTo
+ import ai.koog.agents.core.dsl.builder.strategy
+ import ai.koog.agents.core.dsl.extension.nodeExecuteTool
+ import ai.koog.agents.core.dsl.extension.nodeLLMRequest
+@@ -12,34 +11,28 @@
+ import ai.koog.agents.core.dsl.extension.onToolCall
+ import ai.koog.agents.core.tools.SimpleTool
+ import ai.koog.agents.core.tools.ToolRegistry
+-import ai.koog.agents.core.tools.annotations.LLMDescription
+-import ai.koog.prompt.dsl.prompt
+ import ai.koog.prompt.executor.clients.openai.OpenAIModels
+ import ai.koog.prompt.executor.model.PromptExecutor
++import ai.koog.serialization.typeToken
+ import kotlinx.serialization.Serializable
+ 
+-private abstract class ToneTool(name: String, description: String, private val tone: String) :
+-    SimpleTool<ToneTool.Args>(argsSerializer = Args.serializer(), name = name, description = description) {
+-    @Serializable
+-    data class Args(@property:LLMDescription("The text to analyze") val text: String)
+-    override suspend fun execute(args: Args): String = "The text has a $tone tone."
+-}
++private const val POSITIVE_TOOL_NAME = "positive_tone_analyzer"
++private const val NEGATIVE_TOOL_NAME = "negative_tone_analyzer"
++private const val NEUTRAL_TOOL_NAME = "neutral_tone_analyzer"
+ 
+-private object PositiveToneTool : ToneTool("positive_tone_analyzer", "Analyzes positive tone", "positive")
+-private object NegativeToneTool : ToneTool("negative_tone_analyzer", "Analyzes negative tone", "negative")
+-private object NeutralToneTool : ToneTool("neutral_tone_analyzer", "Analyzes neutral tone", "neutral")
++@Serializable
++private data class ToneArgs(val text: String)
+ 
+-private val toneStrategy = strategy<String, String>("tone_analysis") {
+-    val sendInput by nodeLLMRequest()
+-    val executeTool by nodeExecuteTool()
+-    val sendResult by nodeLLMSendToolResult()
+-
+-    edge(nodeStart forwardTo sendInput)
+-    edge((sendInput forwardTo nodeFinish) onAssistantMessage { true })
+-    edge((sendInput forwardTo executeTool) onToolCall { true })
+-    edge(executeTool forwardTo sendResult)
+-    edge((sendResult forwardTo executeTool) onToolCall { true })
+-    edge((sendResult forwardTo nodeFinish) onAssistantMessage { true })
++private class ToneTool(
++    name: String,
++    description: String,
++    private val tone: String,
++) : SimpleTool<ToneArgs>(
++    argsType = typeToken<ToneArgs>(),
++    name = name,
++    description = description,
++) {
++    override suspend fun execute(args: ToneArgs): String = "The text has a $tone tone."
+ }
+ 
+ fun buildAgent(
+@@ -47,25 +40,62 @@
+     installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
+ ): AIAgent<String, String> {
+     val toolRegistry = ToolRegistry {
+-        tool(PositiveToneTool)
+-        tool(NegativeToneTool)
+-        tool(NeutralToneTool)
++        tool(
++            ToneTool(
++                name = POSITIVE_TOOL_NAME,
++                description = "Use for text with clearly positive sentiment such as praise, joy, gratitude, optimism, or approval.",
++                tone = "positive",
++            )
++        )
++        tool(
++            ToneTool(
++                name = NEGATIVE_TOOL_NAME,
++                description = "Use for text with clearly negative sentiment such as anger, criticism, disappointment, sadness, or frustration.",
++                tone = "negative",
++            )
++        )
++        tool(
++            ToneTool(
++                name = NEUTRAL_TOOL_NAME,
++                description = "Use for text that is factual, balanced, descriptive, mixed, or lacks strong positive or negative sentiment.",
++                tone = "neutral",
++            )
++        )
+     }
+ 
+-    val agentConfig = AIAgentConfig(
+-        prompt = prompt("tone") {
+-            system("You analyze the tone of text using exactly one of the available tone tools.")
+-        },
+-        model = OpenAIModels.Chat.GPT4oMini,
+-        maxAgentIterations = 10,
++    val agentConfig = AIAgentConfig.withSystemPrompt(
++        prompt =
++            """
++            You are a tone analyzer.
++            Choose exactly one tool that best matches the user's text.
++            Always call one of the available tone analyzer tools before answering.
++            Pass the full user text into the tool argument named text.
++            After the tool returns, answer with the tool result verbatim and nothing else.
++            """.trimIndent(),
++        llm = OpenAIModels.Chat.GPT4oMini,
++        maxAgentIterations = 4,
+     )
+ 
+-    return AIAgent(
++    val agentStrategy = strategy<String, String>("tone-analysis-agent") {
++        val requestTone by nodeLLMRequest("requestTone")
++        val executeToneTool by nodeExecuteTool("executeToneTool")
++        val sendToneResult by nodeLLMSendToolResult("sendToneResult")
++
++        edge(nodeStart forwardTo requestTone)
++        edge(requestTone forwardTo executeToneTool onToolCall { true })
++        edge(requestTone forwardTo nodeFinish onAssistantMessage { true })
++        edge(executeToneTool forwardTo sendToneResult)
++        edge(sendToneResult forwardTo executeToneTool onToolCall { true })
++        edge(sendToneResult forwardTo nodeFinish onAssistantMessage { true })
++    }
++
++    return GraphAIAgent(
++        inputType = typeToken<String>(),
++        outputType = typeToken<String>(),
+         promptExecutor = executor,
+-        strategy = toneStrategy,
+         agentConfig = agentConfig,
++        strategy = agentStrategy,
+         toolRegistry = toolRegistry,
+-    ) {
+-        installExtraFeatures()
+-    }
++        installFeatures = installExtraFeatures,
++    )
+ }

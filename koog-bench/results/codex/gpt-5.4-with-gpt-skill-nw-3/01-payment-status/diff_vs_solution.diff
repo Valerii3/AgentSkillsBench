@@ -1,0 +1,164 @@
+diff -ruN --label solution/01-payment-status --label submission/01-payment-status /Users/Valerii.Ovchinnikov/Documents/repo/Thesis/AgentSkillsBench/koog-bench/tasks/01-payment-status/solution/src/main/kotlin/koogbench/task01/Agent.kt /Users/Valerii.Ovchinnikov/Documents/repo/Thesis/AgentSkillsBench/koog-bench/tasks/01-payment-status/submission/src/main/kotlin/koogbench/task01/Agent.kt
+--- solution/01-payment-status
++++ submission/01-payment-status
+@@ -1,63 +0,0 @@
+-package koogbench.task01
+-
+-import ai.koog.agents.core.agent.AIAgent
+-import ai.koog.agents.core.agent.GraphAIAgent
+-import ai.koog.agents.core.tools.SimpleTool
+-import ai.koog.agents.core.tools.ToolRegistry
+-import ai.koog.agents.core.tools.annotations.LLMDescription
+-import ai.koog.prompt.executor.clients.openai.OpenAIModels
+-import ai.koog.prompt.executor.model.PromptExecutor
+-import kotlinx.serialization.Serializable
+-
+-private data class Payment(
+-    val transactionId: String,
+-    val customerId: String,
+-    val paymentAmount: Double,
+-    val paymentDate: String,
+-    val paymentStatus: String,
+-)
+-
+-private val payments = listOf(
+-    Payment("T1001", "C001", 125.50, "2021-10-05", "Paid"),
+-    Payment("T1002", "C002", 89.99, "2021-10-06", "Unpaid"),
+-    Payment("T1003", "C003", 120.00, "2021-10-07", "Paid"),
+-    Payment("T1004", "C002", 54.30, "2021-10-05", "Paid"),
+-    Payment("T1005", "C001", 210.20, "2021-10-08", "Pending"),
+-)
+-
+-object PaymentStatusTool : SimpleTool<PaymentStatusTool.Args>(
+-    argsSerializer = Args.serializer(),
+-    name = "payment_status",
+-    description = "Get payment status of a transaction",
+-) {
+-    @Serializable
+-    data class Args(
+-        @property:LLMDescription("The transaction id.")
+-        val transactionId: String,
+-    )
+-
+-    override suspend fun execute(args: Args): String {
+-        val tx = payments.firstOrNull { it.transactionId == args.transactionId }
+-        return if (tx != null) {
+-            "Current state of the payment is: ${tx.paymentStatus}"
+-        } else {
+-            "Cannot find a payment status for this transaction with id ${args.transactionId}"
+-        }
+-    }
+-}
+-
+-fun buildAgent(
+-    executor: PromptExecutor,
+-    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
+-): AIAgent<String, String> {
+-    val toolRegistry = ToolRegistry { tool(PaymentStatusTool) }
+-    return AIAgent(
+-        promptExecutor = executor,
+-        llmModel = OpenAIModels.Chat.GPT4oMini,
+-        systemPrompt = "You are a payment status assistant. Use the payment_status tool to look up transactions.",
+-        temperature = 0.0,
+-        toolRegistry = toolRegistry,
+-    ) {
+-        installExtraFeatures()
+-    }
+-}
+diff -ruN --label solution/01-payment-status --label submission/01-payment-status /Users/Valerii.Ovchinnikov/Documents/repo/Thesis/AgentSkillsBench/koog-bench/tasks/01-payment-status/solution/src/main/kotlin/koogbench/task01/PaymentStatusAgent.kt /Users/Valerii.Ovchinnikov/Documents/repo/Thesis/AgentSkillsBench/koog-bench/tasks/01-payment-status/submission/src/main/kotlin/koogbench/task01/PaymentStatusAgent.kt
+--- solution/01-payment-status
++++ submission/01-payment-status
+@@ -0,0 +1,93 @@
++package koogbench.task01
++
++import ai.koog.agents.core.agent.AIAgent
++import ai.koog.agents.core.agent.GraphAIAgent
++import ai.koog.agents.core.agent.config.AIAgentConfig
++import ai.koog.agents.core.dsl.builder.forwardTo
++import ai.koog.agents.core.dsl.builder.strategy
++import ai.koog.agents.core.dsl.extension.nodeExecuteTool
++import ai.koog.agents.core.dsl.extension.nodeLLMRequestForceOneTool
++import ai.koog.agents.core.dsl.extension.nodeLLMSendToolResult
++import ai.koog.agents.core.dsl.extension.onAssistantMessage
++import ai.koog.agents.core.dsl.extension.onToolCall
++import ai.koog.agents.core.tools.ToolRegistry
++import ai.koog.agents.core.tools.annotations.LLMDescription
++import ai.koog.agents.core.tools.annotations.Tool
++import ai.koog.prompt.dsl.prompt
++import ai.koog.prompt.executor.clients.openai.OpenAIModels
++import ai.koog.prompt.executor.model.PromptExecutor
++import kotlin.reflect.typeOf
++
++private val payments = mapOf(
++    "T1001" to "Paid",
++    "T1002" to "Unpaid",
++    "T1003" to "Paid",
++    "T1004" to "Paid",
++    "T1005" to "Pending",
++)
++
++private const val SYSTEM_PROMPT = """
++You answer payment status questions.
++Always use the payment_status tool to look up the transaction status.
++Extract the transaction ID from the user's request and pass it as the transactionId argument.
++If the tool returns a known status, answer in natural language and include that exact status.
++If the tool indicates the transaction is missing, your answer must include the exact text "Cannot find".
++Do not invent statuses or transaction IDs.
++"""
++
++@Tool(customName = "payment_status")
++@LLMDescription("Looks up the payment status for a transaction ID such as T1001.")
++fun lookupPaymentStatus(
++    @LLMDescription("The transaction ID to look up, for example T1001.")
++    transactionId: String,
++): String {
++    val normalizedTransactionId = transactionId.trim().uppercase()
++    val status = payments[normalizedTransactionId]
++    return if (status == null) {
++        "Cannot find transaction $normalizedTransactionId"
++    } else {
++        "Transaction $normalizedTransactionId has status $status"
++    }
++}
++
++@OptIn(ExperimentalStdlibApi::class)
++fun buildAgent(
++    executor: PromptExecutor,
++    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
++): AIAgent<String, String> {
++    val toolRegistry = ToolRegistry {
++        tool(::lookupPaymentStatus)
++    }
++    val paymentStatusTool = toolRegistry.getTool("payment_status")
++
++    val paymentStatusStrategy = strategy<String, String>("payment-status-lookup") {
++        val requestLookup by nodeLLMRequestForceOneTool(tool = paymentStatusTool)
++        val executeLookup by nodeExecuteTool()
++        val answerUser by nodeLLMSendToolResult()
++
++        edge(nodeStart forwardTo requestLookup)
++        edge(requestLookup forwardTo nodeFinish onAssistantMessage { true })
++        edge(requestLookup forwardTo executeLookup onToolCall(paymentStatusTool))
++        edge(executeLookup forwardTo answerUser)
++        edge(answerUser forwardTo nodeFinish onAssistantMessage { true })
++        edge(answerUser forwardTo executeLookup onToolCall(paymentStatusTool))
++    }
++
++    val agentConfig = AIAgentConfig(
++        prompt = prompt("task01-payment-status") {
++            system(SYSTEM_PROMPT.trimIndent())
++        },
++        model = OpenAIModels.Chat.GPT4oMini,
++        maxAgentIterations = 4,
++    )
++
++    return GraphAIAgent(
++        inputType = typeOf<String>(),
++        outputType = typeOf<String>(),
++        promptExecutor = executor,
++        agentConfig = agentConfig,
++        strategy = paymentStatusStrategy,
++        toolRegistry = toolRegistry,
++        installFeatures = installExtraFeatures,
++    )
++}

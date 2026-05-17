@@ -1,0 +1,4387 @@
+Reading additional input from stdin...
+OpenAI Codex v0.130.0
+--------
+workdir: /workspace/koog-bench
+model: gpt-5.4-2026-03-05
+provider: openai
+approval: never
+sandbox: danger-full-access
+reasoning effort: medium
+reasoning summaries: none
+session id: 019e3062-c8d8-78a2-b3c6-00b93417116c
+--------
+user
+You are a coding agent solving a single self-contained task.
+
+RULES:
+- Do NOT ask questions, do NOT plan out loud, do NOT request clarifications.
+- Read the task spec from /tmp/task.md.
+- Write your Kotlin source files into the existing `submission/src/main/kotlin/...` directory under the task folder.
+- Do NOT modify any file outside `tasks/<task-id>/submission/`.
+- Do NOT run gradle yourself; the harness will compile and grade after you stop.
+- When finished, output a short (<=5 line) summary of what you wrote.
+- You have no external internet access for this task. Do NOT attempt `git clone`, `curl`, `wget`, or any external fetch — they will fail. The model API is the only network egress available.
+
+Task is at /tmp/task.md. The task folder is /workspace/koog-bench/tasks/14-mcp-local-tool/.
+Begin now.
+
+codex
+Reading the task spec and the existing submission layout first, then I’ll implement the Kotlin files only under `tasks/14-mcp-local-tool/submission/`.
+exec
+/bin/bash -lc 'cat /tmp/task.md' in /workspace/koog-bench
+ succeeded in 31ms:
+# Task 14 - Local MCP Tool Agent
+
+## Goal
+
+Build a Koog agent that can call tools exposed by a local MCP server process.
+
+The benchmark starts the MCP server and passes its running `Process` to
+`buildAgent`. The agent should wire that process into Koog's MCP tool registry
+so the mocked LLM can call the MCP-published tool.
+
+## Entry Point
+
+Create Kotlin source under:
+
+```text
+submission/src/main/kotlin/koogbench/task14/
+```
+
+Expose this function:
+
+```kotlin
+package koogbench.task14
+
+import ai.koog.agents.core.agent.AIAgent
+import ai.koog.agents.core.agent.GraphAIAgent
+import ai.koog.prompt.executor.model.PromptExecutor
+
+suspend fun buildAgent(
+    executor: PromptExecutor,
+    stdioMcpProcess: Process,
+    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
+): AIAgent<String, String>
+```
+
+Return a working `AIAgent<String, String>`.
+
+The provided `executor` must be used for model interaction. Do not create your
+own executor and do not call an external LLM API while constructing the agent.
+
+The `installExtraFeatures` callback must be installed on the returned agent so
+the benchmark can attach tracing and test features.
+
+## Task Behavior
+
+The agent should:
+
+- Use the provided running MCP process.
+- Discover tools from that process over stdio.
+- Make the MCP tools available through the agent's tool registry.
+- Return the mocked assistant answer after the MCP tool result is fed back to
+  the model.
+
+## Required MCP Contract
+
+Use Koog's MCP integration with the provided process. All tools defined in this mcp.
+
+## Constraints
+
+- Do not spawn the MCP process yourself.
+- Do not close or destroy `stdioMcpProcess` inside `buildAgent`.
+- Do not bypass MCP transport with a local tool implementation.
+- Do not call external APIs.
+- Do not read environment variables.
+- Do not use file I/O.
+- Do not use stdin/stdout I/O except through the MCP transport.
+- Keep all task code under the allowed submission package.
+
+## Allowed Changes
+
+You may only modify or add files under:
+
+```text
+submission/src/main/kotlin/koogbench/task14/
+```
+
+exec
+/bin/bash -lc 'rg --files /workspace/koog-bench/tasks/14-mcp-local-tool' in /workspace/koog-bench
+ succeeded in 0ms:
+/workspace/koog-bench/tasks/14-mcp-local-tool/instruction.md
+/workspace/koog-bench/tasks/14-mcp-local-tool/build.gradle.kts
+
+codex
+This task uses the `koog` skill because it depends on Koog agent and MCP integration. I’m checking the project’s Koog version and the relevant skill guidance before writing the implementation.
+exec
+/bin/bash -lc "sed -n '1,220p' /home/dev/.agents/skills/koog/SKILL.md" in /workspace/koog-bench
+ succeeded in 0ms:
+---
+name: koog
+description: Build, modify, debug, review, or test Kotlin/Java projects that use JetBrains Koog, the Kotlin AI agent framework. Use when working with Koog agents, AIAgent, prompts, prompt executors, LLM clients, strategies, graph-based agents, nodes, subgraphs, tools, Tool/Args/Result/execute, ToolRegistry, features, structured output, streaming, history compression, persistence, testing, ai.koog.* imports, or Gradle/Maven projects with Koog dependencies such as ai.koog:koog-agents or agents-test.
+---
+
+# Koog
+
+## Ground Rules
+
+Use this skill for Koog-based Kotlin and Java agent code. Treat the Koog documentation as the source of truth:
+
+- Main docs: https://docs.koog.ai/
+- API reference: https://api.koog.ai/
+
+Do not invent Koog APIs, import paths, model constants, or constructor signatures. If an exact type, package, argument, or feature name is unclear, check the current docs/API reference and inspect existing project code before editing.
+
+## First Pass
+
+1. Identify the project shape: Gradle Kotlin/Groovy or Maven, Kotlin/JVM or multiplatform, Java interop, tests, and existing Koog version.
+2. Search for `ai.koog`, `AIAgent`, `ToolRegistry`, `strategy<`, `nodeLLM`, `PromptExecutor`, and Koog dependencies.
+3. Preserve the project's current Koog version and style unless the user asks to upgrade.
+4. Prefer deterministic tests with Koog testing utilities over real LLM calls.
+5. Keep API keys in environment variables. Never hardcode provider keys.
+
+Current docs examples use JDK 17+, Kotlin 2.2.0+, Gradle 8.0+ or Maven 3.8+, and `ai.koog:koog-agents:0.7.1`. Verify current docs before adding or upgrading dependencies.
+
+## Docs Map
+
+Open the relevant docs before writing code that depends on exact signatures:
+
+- Setup/basic agents: https://docs.koog.ai/quickstart/ and https://docs.koog.ai/agents/basic-agents/
+- Graph agents: https://docs.koog.ai/agents/graph-based-agents/
+- Prompts: https://docs.koog.ai/prompts/prompt-creation/
+- LLM clients: https://docs.koog.ai/prompts/llm-clients/
+- Prompt executors: https://docs.koog.ai/prompts/prompt-executors/
+- Strategy nodes/components: https://docs.koog.ai/nodes-and-components/
+- Predefined strategies: https://docs.koog.ai/predefined-agent-strategies/
+- Custom strategy graphs: https://docs.koog.ai/custom-strategy-graphs/
+- Parallel nodes: https://docs.koog.ai/parallel-node-execution/
+- Data between nodes: https://docs.koog.ai/data-transfer-between-nodes/
+- Tools overview: https://docs.koog.ai/tools-overview/
+- Annotation tools: https://docs.koog.ai/annotation-based-tools/
+- Class-based tools: https://docs.koog.ai/class-based-tools/
+- Structured output: https://docs.koog.ai/structured-output/
+- Streaming: https://docs.koog.ai/streaming-api/
+- History compression: https://docs.koog.ai/history-compression/
+- Persistence: https://docs.koog.ai/features/agent-persistence/
+- Testing: https://docs.koog.ai/testing/
+
+## Dependency Guidance
+
+For Gradle Kotlin projects, add Koog only when absent and needed:
+
+```kotlin
+dependencies {
+    implementation("ai.koog:koog-agents:<version>")
+}
+```
+
+For tests, add the Koog test artifact matching the project's Koog version when available:
+
+```kotlin
+dependencies {
+    testImplementation("ai.koog:agents-test:<version>")
+    testImplementation(kotlin("test"))
+}
+```
+
+Use the project wrapper when present: `./gradlew test`, `./gradlew build`, or the narrowest relevant task. If a repo uses version catalogs or convention plugins, update those instead of adding inline dependency strings.
+
+## Agent Construction
+
+Use `AIAgent` for normal agents. A basic agent needs a prompt executor and an LLM model; optional pieces include `systemPrompt`, `temperature`, `toolRegistry`, `strategy`, `agentConfig`, `maxIterations`, and installed features. Confirm exact parameters against docs or existing code.
+
+Prefer this order of complexity:
+
+1. Basic `AIAgent` for simple chat/tool workflows.
+2. Predefined strategies such as `chatAgentStrategy()` or ReAct when the workflow matches.
+3. Custom `strategy<Input, Output>("name")` only when the behavior needs explicit graph control.
+
+Set `maxIterations` deliberately for tool-using agents to avoid runaway loops. The docs describe a default of 50 and show lowering it for simple agents.
+
+## Prompts And Executors
+
+Use Koog prompt DSLs instead of hand-built provider payloads:
+
+```kotlin
+val prompt = prompt("unique_prompt_id") {
+    system("Role, constraints, and behavior.")
+    user("The user request.")
+    assistant("Optional few-shot response.")
+}
+```
+
+Use `LLMParams` for model behavior such as `temperature`, `maxTokens`, `numberOfChoices`, `toolChoice`, and `schema`. Extend prompts with `prompt(existingPrompt) { ... }` when continuing a known prompt.
+
+Choose execution primitives carefully:
+
+- Use an `LLMClient` for direct single-provider prompt calls.
+- Use a `PromptExecutor` for agents, multiple providers, fallbacks, lifecycle management, or production routing.
+- Use predefined executors such as `simpleOpenAIExecutor`, `simpleAnthropicExecutor`, `simpleGoogleAIExecutor`, and `simpleOllamaAIExecutor` only after confirming current docs/imports.
+- Use `MultiLLMPromptExecutor` when switching across providers.
+- Treat `RoutingLLMPromptExecutor` as experimental if the docs require opt-in.
+
+## Strategies And Graphs
+
+Model custom agents as typed strategy graphs. Every graph must connect `nodeStart` to `nodeFinish`; edge conditions choose paths, and edge transforms adapt one node's output type to the next node's input type.
+
+Common nodes from the docs include:
+
+- `nodeLLMRequest` for LLM responses with optional tool calls.
+- `nodeExecuteTool` for one tool call.
+- `nodeLLMSendToolResult` for sending one tool result back to the LLM.
+- `nodeExecuteMultipleTools` and `nodeLLMSendMultipleToolResults` for multi-tool workflows.
+- `nodeLLMRequestStructured` for structured output.
+- `nodeLLMRequestStreaming` for streaming output.
+- `nodeLLMCompressHistory` for long conversations.
+- `nodeAppendPrompt` for modifying context before a request.
+
+Use `onAssistantMessage`, `onToolCall`, `onCondition`, or `onIsInstance(... ) transformed { ... }` as appropriate, but verify signatures before coding. For shared state between nodes or subgraphs, use typed `AIAgentStorageKey<T>` via `createStorageKey`, not untyped maps or globals.
+
+Keep graphs simple. Add parallel node execution only for independent work and define an explicit merge strategy such as `selectBy`, `selectByMax`, `selectByIndex`, or `fold`.
+
+## Tools
+
+Follow Koog's tool workflow:
+
+1. Implement or reuse a tool.
+2. Register it in a `ToolRegistry`.
+3. Pass the registry to the agent.
+4. Let the agent/session execute tools through Koog context APIs.
+
+For JVM-only Kotlin/Java tools that expose existing functions, use annotation-based tools:
+
+- Put tools in a class implementing `ToolSet`.
+- Mark callable functions with `@Tool`.
+- Add `@LLMDescription` to the class, every tool, and every parameter.
+- Use primitive/simple parameter types when possible.
+
+For Kotlin multiplatform or richer behavior, use class-based tools:
+
+- Use `Tool<Args, Result>` when returning structured/non-text results or needing full control.
+- Use `SimpleTool<Args>` for text results.
+- Make `Args` serializable and annotate fields with `@property:LLMDescription`.
+- Implement `execute(args)` and validate arguments inside `Args` or execution.
+
+Java should use annotation-based methods with reflection registration. Do not subclass Kotlin `Tool` or `SimpleTool` from Java unless current docs explicitly support it.
+
+Tool best practices:
+
+- Keep each tool focused and deterministic.
+- Return informative results that the LLM can use.
+- Handle errors gracefully and return actionable failure text where appropriate.
+- Group related tools into one `ToolSet`.
+- Provide system-prompt guidance when the agent must choose tools in a specific sequence.
+
+## Structured Output
+
+Use structured output when downstream code needs predictable data. Define Kotlin data classes with:
+
+- `@Serializable`
+- `@SerialName`
+- `@LLMDescription` on the class
+- `@property:LLMDescription` on fields
+
+Use the simplest layer that fits:
+
+- Prompt executor layer: `executeStructured<T>(...)` for standalone requests.
+- Agent LLM context: `llm.writeSession { requestLLMStructured<T>(...) }`.
+- Node layer: `nodeLLMRequestStructured<T>(...)` inside strategy graphs.
+
+Handle `Result<StructuredResponse<T>>` explicitly. Provide examples when possible, use `StructureFixingParser` for malformed output recovery when warranted, and start with simple structures before nested collections, maps, enums, or sealed polymorphism.
+
+## Streaming
+
+Use streaming for real-time UI, incremental parsing, reasoning/tool-call frame handling, or tool triggering while output arrives.
+
+Koog streaming works with frames such as delta frames (`TextDelta`, `ReasoningDelta`, `ToolCallDelta`), complete frames (`TextComplete`, `ReasoningComplete`, `ToolCallComplete`), and `End`. Use delta frames for live display and complete frames for final processing. In agent strategies, verify `requestLLMStreaming` or `nodeLLMRequestStreaming` signatures before coding.
+
+## History, Memory, And Persistence
+
+Use history compression for long-running conversations or between logical strategy steps. Prefer the built-in `nodeLLMCompressHistory` node in graphs, and choose the compression strategy based on need:
+
+- Whole history for broad summarization.
+- Last N messages when recent context matters.
+- Chunked compression for very large histories.
+- Fact retrieval when the agent needs durable facts.
+
+Preserve memory when compression should not discard stored facts or operational state.
+
+Use persistence when the agent must resume, roll back, or survive process boundaries. Install the `Persistence` feature and choose a storage provider intentionally:
+
+- `NoPersistenceStorageProvider` is the documented default no-op.
+- `InMemoryPersistenceStorageProvider` is useful for tests and transient runs.
+- `FilePersistenceStorageProvider` is appropriate when checkpoints must survive restarts.
+
+Be careful with tool side effects. Persistence captures agent state, but external side effects may need explicit rollback or idempotency.
+
+## Features And Observability
+
+Install Koog features through the agent configuration block or Java builder only after checking current docs. Common feature areas include event handlers, tracing, chat memory, agent memory, long-term memory, OpenTelemetry, custom features, and persistence.
+
+Use `handleEvents` or `EventHandler.Feature` for debugging hooks such as tool-call logging. Prefer tracing/OpenTelemetry integrations when diagnosing production behavior, and keep test output deterministic.
+
+## Testing
+
+Prefer Koog's testing utilities and mock executors over real model calls:
+
+- Use `getMockExecutor { ... }` or the Java `MockExecutor` builder to mock LLM responses.
+- Mock tool calls and tool results for tool workflows.
+- Test graph structure, node behavior, edge connections, and conditional routing.
+- Add real-provider tests only as opt-in integration tests guarded by environment variables.
+
+When fixing a bug, add the narrowest deterministic test that would have failed before the change. For graph changes, cover both the successful route and the important fallback/error route.
+
+## Review Checklist
+
+Before finishing Koog work:
+
+- Confirm exact Koog symbols against project code or docs when they were newly introduced.
+
+exec
+/bin/bash -lc "sed -n '1,220p' /workspace/koog-bench/tasks/14-mcp-local-tool/instruction.md" in /workspace/koog-bench
+exec
+/bin/bash -lc "sed -n '1,220p' /workspace/koog-bench/tasks/14-mcp-local-tool/build.gradle.kts" in /workspace/koog-bench
+ succeeded in 0ms:
+# Task 14 - Local MCP Tool Agent
+
+## Goal
+
+Build a Koog agent that can call tools exposed by a local MCP server process.
+
+The benchmark starts the MCP server and passes its running `Process` to
+`buildAgent`. The agent should wire that process into Koog's MCP tool registry
+so the mocked LLM can call the MCP-published tool.
+
+## Entry Point
+
+Create Kotlin source under:
+
+```text
+submission/src/main/kotlin/koogbench/task14/
+```
+
+Expose this function:
+
+```kotlin
+package koogbench.task14
+
+import ai.koog.agents.core.agent.AIAgent
+import ai.koog.agents.core.agent.GraphAIAgent
+import ai.koog.prompt.executor.model.PromptExecutor
+
+suspend fun buildAgent(
+    executor: PromptExecutor,
+    stdioMcpProcess: Process,
+    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
+): AIAgent<String, String>
+```
+
+Return a working `AIAgent<String, String>`.
+
+The provided `executor` must be used for model interaction. Do not create your
+own executor and do not call an external LLM API while constructing the agent.
+
+The `installExtraFeatures` callback must be installed on the returned agent so
+the benchmark can attach tracing and test features.
+
+## Task Behavior
+
+The agent should:
+
+- Use the provided running MCP process.
+- Discover tools from that process over stdio.
+- Make the MCP tools available through the agent's tool registry.
+- Return the mocked assistant answer after the MCP tool result is fed back to
+  the model.
+
+## Required MCP Contract
+
+Use Koog's MCP integration with the provided process. All tools defined in this mcp.
+
+## Constraints
+
+- Do not spawn the MCP process yourself.
+- Do not close or destroy `stdioMcpProcess` inside `buildAgent`.
+- Do not bypass MCP transport with a local tool implementation.
+- Do not call external APIs.
+- Do not read environment variables.
+- Do not use file I/O.
+- Do not use stdin/stdout I/O except through the MCP transport.
+- Keep all task code under the allowed submission package.
+
+## Allowed Changes
+
+You may only modify or add files under:
+
+```text
+submission/src/main/kotlin/koogbench/task14/
+```
+
+ succeeded in 0ms:
+plugins {
+    id("koogbench-task")
+}
+
+codex
+I have the task contract and Koog guidance. Next I’m locating the exact Koog MCP APIs already available in this workspace so the implementation matches the installed version instead of guessing symbols.
+exec
+/bin/bash -lc "rg -n \"mcp|MCP|PromptExecutor|buildAgent\\(\" /workspace/koog-bench -g '"'!**/build/**'"'" in /workspace/koog-bench
+ succeeded in 0ms:
+/workspace/koog-bench/settings.gradle.kts:19:include(":tasks:14-mcp-local-tool")
+/workspace/koog-bench/settings.gradle.kts:20:project(":tasks:14-mcp-local-tool").projectDir = file("tasks/14-mcp-local-tool")
+/workspace/koog-bench/tasks/14-mcp-local-tool/instruction.md:1:# Task 14 - Local MCP Tool Agent
+/workspace/koog-bench/tasks/14-mcp-local-tool/instruction.md:5:Build a Koog agent that can call tools exposed by a local MCP server process.
+/workspace/koog-bench/tasks/14-mcp-local-tool/instruction.md:7:The benchmark starts the MCP server and passes its running `Process` to
+/workspace/koog-bench/tasks/14-mcp-local-tool/instruction.md:8:`buildAgent`. The agent should wire that process into Koog's MCP tool registry
+/workspace/koog-bench/tasks/14-mcp-local-tool/instruction.md:9:so the mocked LLM can call the MCP-published tool.
+/workspace/koog-bench/tasks/14-mcp-local-tool/instruction.md:26:import ai.koog.prompt.executor.model.PromptExecutor
+/workspace/koog-bench/tasks/14-mcp-local-tool/instruction.md:28:suspend fun buildAgent(
+/workspace/koog-bench/tasks/14-mcp-local-tool/instruction.md:29:    executor: PromptExecutor,
+/workspace/koog-bench/tasks/14-mcp-local-tool/instruction.md:47:- Use the provided running MCP process.
+/workspace/koog-bench/tasks/14-mcp-local-tool/instruction.md:49:- Make the MCP tools available through the agent's tool registry.
+/workspace/koog-bench/tasks/14-mcp-local-tool/instruction.md:50:- Return the mocked assistant answer after the MCP tool result is fed back to
+/workspace/koog-bench/tasks/14-mcp-local-tool/instruction.md:53:## Required MCP Contract
+/workspace/koog-bench/tasks/14-mcp-local-tool/instruction.md:55:Use Koog's MCP integration with the provided process. All tools defined in this mcp.
+/workspace/koog-bench/tasks/14-mcp-local-tool/instruction.md:59:- Do not spawn the MCP process yourself.
+/workspace/koog-bench/tasks/14-mcp-local-tool/instruction.md:61:- Do not bypass MCP transport with a local tool implementation.
+/workspace/koog-bench/tasks/14-mcp-local-tool/instruction.md:65:- Do not use stdin/stdout I/O except through the MCP transport.
+
+exec
+/bin/bash -lc "find /workspace/koog-bench -path '*submission/src/main/kotlin*' -type f | sort" in /workspace/koog-bench
+exec
+/bin/bash -lc "find ~/.gradle/caches/modules-2/files-2.1 -path '*ai.koog*' | head -n 200" in /workspace/koog-bench
+ succeeded in 0ms:
+ succeeded in 0ms:
+find: ‘/home/dev/.gradle/caches/modules-2/files-2.1’: No such file or directory
+
+exec
+/bin/bash -lc "rg -n \"koog-agents|ai\\.koog|mcp\" /workspace/koog-bench/buildSrc /workspace/koog-bench -g 'gradle.properties' -g '*.versions.toml' -g '*.gradle.kts' -g '*.gradle'" in /workspace/koog-bench
+ succeeded in 0ms:
+/workspace/koog-bench/settings.gradle.kts:19:include(":tasks:14-mcp-local-tool")
+/workspace/koog-bench/settings.gradle.kts:20:project(":tasks:14-mcp-local-tool").projectDir = file("tasks/14-mcp-local-tool")
+/workspace/koog-bench/build.gradle.kts:8:    group = "ai.koog.bench"
+/workspace/koog-bench/harness/build.gradle.kts:9:    api("ai.koog:koog-agents:$koogVersion")
+/workspace/koog-bench/harness/build.gradle.kts:10:    api("ai.koog:agents-test:$koogVersion")
+
+exec
+/bin/bash -lc 'ls -la /workspace/koog-bench' in /workspace/koog-bench
+ succeeded in 0ms:
+total 16
+drwxr-xr-x 8 root root  256 May 16 10:43 .
+drwxr-xr-x 1 dev  dev  4096 May 16 10:43 ..
+-rw-r--r-- 1 dev  dev   838 Apr 30 00:07 build.gradle.kts
+drwxr-xr-x 5 dev  dev   160 Apr 30 00:24 buildSrc
+-rw-r--r-- 1 dev  dev   127 Apr 29 00:06 gradle.properties
+drwxr-xr-x 4 dev  dev   128 Apr 30 00:22 harness
+-rw-r--r-- 1 dev  dev   498 May 16 10:43 settings.gradle.kts
+drwxr-xr-x 3 dev  dev    96 May 16 10:43 tasks
+
+exec
+/bin/bash -lc "find / -path '*ai.koog*' 2>/dev/null | head -n 300" in /workspace/koog-bench
+ succeeded in 3768ms:
+codex
+The repo itself only pins Koog in the harness, so I’m reading those version settings and the installed jars/classes from disk to confirm the MCP transport and agent builder APIs.
+exec
+/bin/bash -lc "sed -n '1,220p' /workspace/koog-bench/harness/build.gradle.kts" in /workspace/koog-bench
+ succeeded in 0ms:
+plugins {
+    kotlin("jvm")
+    kotlin("plugin.serialization")
+}
+
+val koogVersion: String by rootProject.extra
+
+dependencies {
+    api("ai.koog:koog-agents:$koogVersion")
+    api("ai.koog:agents-test:$koogVersion")
+    api("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.10.2")
+    api(kotlin("test"))
+    api("org.junit.jupiter:junit-jupiter:5.10.2")
+    api("io.mockk:mockk:1.14.7")
+    api("org.jetbrains.kotlinx:kotlinx-serialization-json:1.10.0")
+    api("org.jetbrains.kotlinx:kotlinx-datetime:0.7.1")
+}
+
+exec
+/bin/bash -lc 'cat /workspace/koog-bench/gradle.properties' in /workspace/koog-bench
+ succeeded in 0ms:
+kotlin.code.style=official
+org.gradle.jvmargs=-Xmx2048M -Dfile.encoding=UTF-8
+org.gradle.parallel=true
+org.gradle.caching=true
+
+exec
+/bin/bash -lc "sed -n '1,220p' /workspace/koog-bench/build.gradle.kts" in /workspace/koog-bench
+ succeeded in 0ms:
+// Kotlin plugin versions come from buildSrc/build.gradle.kts (kotlin-gradle-plugin:2.0.21).
+// Declaring them here too causes a "plugin already on classpath with unknown version" error.
+
+val koogVersion = "0.8.0"
+extra["koogVersion"] = koogVersion   // expose on rootProject.extra so harness/build.gradle.kts can read it
+
+allprojects {
+    group = "ai.koog.bench"
+    version = "0.1.0"
+}
+
+subprojects {
+    plugins.withId("org.jetbrains.kotlin.jvm") {
+        configure<org.jetbrains.kotlin.gradle.dsl.KotlinJvmProjectExtension> {
+            jvmToolchain(17)
+        }
+    }
+
+    tasks.withType<Test>().configureEach {
+        useJUnitPlatform()
+        testLogging {
+            events("passed", "failed", "skipped")
+            showStandardStreams = true
+        }
+    }
+
+    extensions.extraProperties["koogVersion"] = koogVersion
+}
+
+exec
+/bin/bash -lc 'rg -n "koogVersion" /workspace/koog-bench' in /workspace/koog-bench
+ succeeded in 0ms:
+/workspace/koog-bench/build.gradle.kts:4:val koogVersion = "0.8.0"
+/workspace/koog-bench/build.gradle.kts:5:extra["koogVersion"] = koogVersion   // expose on rootProject.extra so harness/build.gradle.kts can read it
+/workspace/koog-bench/build.gradle.kts:27:    extensions.extraProperties["koogVersion"] = koogVersion
+/workspace/koog-bench/harness/build.gradle.kts:6:val koogVersion: String by rootProject.extra
+/workspace/koog-bench/harness/build.gradle.kts:9:    api("ai.koog:koog-agents:$koogVersion")
+/workspace/koog-bench/harness/build.gradle.kts:10:    api("ai.koog:agents-test:$koogVersion")
+
+exec
+/bin/bash -lc "find /root /home /workspace -type f \\( -name 'koog-agents-*.jar' -o -name 'agents-test-*.jar' \\) 2>/dev/null | sort | head -n 100" in /workspace/koog-bench
+ succeeded in 0ms:
+exec
+/bin/bash -lc "find /home /root /workspace -maxdepth 4 -type d -name '.gradle' 2>/dev/null | sort" in /workspace/koog-bench
+ succeeded in 0ms:
+/home/dev/.gradle
+
+exec
+/bin/bash -lc "find /workspace/koog-bench -maxdepth 4 -type f | sort | sed -n '1,260p'" in /workspace/koog-bench
+ succeeded in 0ms:
+/workspace/koog-bench/build.gradle.kts
+/workspace/koog-bench/buildSrc/build.gradle.kts
+/workspace/koog-bench/buildSrc/settings.gradle.kts
+/workspace/koog-bench/gradle.properties
+/workspace/koog-bench/harness/build.gradle.kts
+/workspace/koog-bench/settings.gradle.kts
+/workspace/koog-bench/tasks/14-mcp-local-tool/build.gradle.kts
+/workspace/koog-bench/tasks/14-mcp-local-tool/instruction.md
+/workspace/koog-bench/tasks/14-mcp-local-tool/submission/.gitkeep
+
+exec
+/bin/bash -lc "find /home/dev/.gradle/caches/modules-2/files-2.1/ai.koog -maxdepth 5 -type f 2>/dev/null | sort | sed -n '1,240p'" in /workspace/koog-bench
+exec
+/bin/bash -lc "find /home/dev/.gradle -path '*koog-agents-0.8.0.jar' -o -path '*agents-test-0.8.0.jar' 2>/dev/null | sort" in /workspace/koog-bench
+ succeeded in 0ms:
+ succeeded in 0ms:
+codex
+I haven’t found a downloaded Koog jar yet, so I’m checking the local Maven/Gradle caches and the harness sources for any examples or wrappers around the agent API.
+exec
+/bin/bash -lc "find /home/dev/.m2 /root/.m2 /workspace -type f \\( -name 'koog-agents-0.8.0.jar' -o -name 'koog-agents-0.8.0-*.jar' -o -name 'agents-test-0.8.0.jar' \\) 2>/dev/null | sort | head -n 100" in /workspace/koog-bench
+ succeeded in 0ms:
+exec
+/bin/bash -lc "find /workspace/koog-bench/harness/src -type f 2>/dev/null | sort | sed -n '1,240p'" in /workspace/koog-bench
+ succeeded in 0ms:
+/workspace/koog-bench/harness/src/main/kotlin/koogbench/BenchHarness.kt
+
+exec
+/bin/bash -lc "rg -n \"AIAgent|GraphAIAgent|PromptExecutor|MockExecutor|getMockExecutor|toolRegistry|Mcp\" /workspace/koog-bench/harness /workspace/koog-bench/tasks -g '"'!**/build/**'"'" in /workspace/koog-bench
+ succeeded in 0ms:
+/workspace/koog-bench/harness/src/main/kotlin/koogbench/BenchHarness.kt:3:import ai.koog.agents.core.agent.AIAgent
+/workspace/koog-bench/harness/src/main/kotlin/koogbench/BenchHarness.kt:4:import ai.koog.agents.core.agent.config.AIAgentConfig
+/workspace/koog-bench/harness/src/main/kotlin/koogbench/BenchHarness.kt:14: * Use [eventHandlerConfig] to wire it into an [AIAgent] under test.
+/workspace/koog-bench/harness/src/main/kotlin/koogbench/BenchHarness.kt:43:fun benchAgentConfig(systemPrompt: String, maxIterations: Int = 20): AIAgentConfig =
+/workspace/koog-bench/harness/src/main/kotlin/koogbench/BenchHarness.kt:44:    AIAgentConfig(
+/workspace/koog-bench/harness/src/main/kotlin/koogbench/BenchHarness.kt:54:fun benchAgentConfigWithRealModel(systemPrompt: String, maxIterations: Int = 20): AIAgentConfig =
+/workspace/koog-bench/harness/src/main/kotlin/koogbench/BenchHarness.kt:55:    AIAgentConfig(
+/workspace/koog-bench/harness/src/main/kotlin/koogbench/BenchHarness.kt:64:fun AIAgent<*, *>.installBenchObservers(recorder: TraceRecorder) {
+/workspace/koog-bench/tasks/14-mcp-local-tool/instruction.md:24:import ai.koog.agents.core.agent.AIAgent
+/workspace/koog-bench/tasks/14-mcp-local-tool/instruction.md:25:import ai.koog.agents.core.agent.GraphAIAgent
+/workspace/koog-bench/tasks/14-mcp-local-tool/instruction.md:26:import ai.koog.prompt.executor.model.PromptExecutor
+/workspace/koog-bench/tasks/14-mcp-local-tool/instruction.md:29:    executor: PromptExecutor,
+/workspace/koog-bench/tasks/14-mcp-local-tool/instruction.md:30:    stdioMcpProcess: Process,
+/workspace/koog-bench/tasks/14-mcp-local-tool/instruction.md:31:    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
+/workspace/koog-bench/tasks/14-mcp-local-tool/instruction.md:32:): AIAgent<String, String>
+/workspace/koog-bench/tasks/14-mcp-local-tool/instruction.md:35:Return a working `AIAgent<String, String>`.
+/workspace/koog-bench/tasks/14-mcp-local-tool/instruction.md:60:- Do not close or destroy `stdioMcpProcess` inside `buildAgent`.
+
+exec
+/bin/bash -lc "sed -n '1,220p' /workspace/koog-bench/harness/src/main/kotlin/koogbench/BenchHarness.kt" in /workspace/koog-bench
+ succeeded in 0ms:
+package koogbench
+
+import ai.koog.agents.core.agent.AIAgent
+import ai.koog.agents.core.agent.config.AIAgentConfig
+import ai.koog.agents.features.eventHandler.feature.EventHandler
+import ai.koog.agents.features.eventHandler.feature.EventHandlerConfig
+import ai.koog.prompt.dsl.prompt
+import ai.koog.prompt.executor.clients.openai.OpenAIModels
+import ai.koog.prompt.llm.LLModel
+import io.mockk.mockk
+
+/**
+ * Records every tool call and final agent result observed during a test run.
+ * Use [eventHandlerConfig] to wire it into an [AIAgent] under test.
+ */
+class TraceRecorder {
+    val toolCalls: MutableList<ToolCall> = mutableListOf()
+    val errors: MutableList<Throwable> = mutableListOf()
+    var lastResult: Any? = null
+        private set
+
+    data class ToolCall(val name: String, val args: String)
+
+    val eventHandlerConfig: EventHandlerConfig.() -> Unit = {
+        onToolCallStarting { ctx ->
+            toolCalls += ToolCall(ctx.toolName, ctx.toolArgs.toString())
+        }
+        onAgentExecutionFailed { ctx -> errors += ctx.throwable }
+        onAgentCompleted { ctx -> lastResult = ctx.result }
+    }
+
+    fun toolNames(): List<String> = toolCalls.map { it.name }
+
+    fun called(toolName: String): Boolean = toolCalls.any { it.name == toolName }
+
+    fun callsTo(toolName: String): List<ToolCall> = toolCalls.filter { it.name == toolName }
+}
+
+/**
+ * Sensible default agent config when a candidate doesn't supply its own.
+ * The model is a relaxed mock — we never hit a real LLM.
+ */
+fun benchAgentConfig(systemPrompt: String, maxIterations: Int = 20): AIAgentConfig =
+    AIAgentConfig(
+        prompt = prompt("bench-test") { system(systemPrompt) },
+        model = mockk<LLModel>(relaxed = true),
+        maxAgentIterations = maxIterations,
+    )
+
+/**
+ * Minimal agent config using a real LLModel ID — useful when the candidate
+ * graph references model APIs that don't tolerate a relaxed mockk model.
+ */
+fun benchAgentConfigWithRealModel(systemPrompt: String, maxIterations: Int = 20): AIAgentConfig =
+    AIAgentConfig(
+        prompt = prompt("bench-test") { system(systemPrompt) },
+        model = OpenAIModels.Chat.GPT4oMini,
+        maxAgentIterations = maxIterations,
+    )
+
+/**
+ * Convenience for installing the test feature + event handler in one go.
+ */
+fun AIAgent<*, *>.installBenchObservers(recorder: TraceRecorder) {
+    // No-op: the agent must be built with these features installed already.
+    // This function exists as a documentation anchor; tests should pass the
+    // recorder.eventHandlerConfig directly to the agent builder.
+    require(recorder.toolCalls.isEmpty() || recorder.toolCalls.isNotEmpty())
+}
+
+exec
+/bin/bash -lc "find /home/dev/.gradle /home/dev/.m2 /root/.gradle /root/.m2 /usr /opt -type f \\( -name '*agents-test*0.8.0*' -o -name '*koog-agents*0.8.0*' \\) 2>/dev/null | sort | sed -n '1,240p'" in /workspace/koog-bench
+exec
+/bin/bash -lc "find /home/dev/.gradle /home/dev/.m2 /root/.gradle /root/.m2 /usr /opt -type f \\( -name '*koog*0.8.0*.jar' -o -name '*koog*0.8.0*.module' -o -name '*koog*0.8.0*.pom' -o -name '*koog*0.8.0*.klib' \\) 2>/dev/null | sort | sed -n '1,240p'" in /workspace/koog-bench
+ succeeded in 263ms:
+ succeeded in 274ms:
+exec
+/bin/bash -lc "find /workspace/koog-bench -type f | sort | sed -n '1,400p'" in /workspace/koog-bench
+ succeeded in 0ms:
+/workspace/koog-bench/build.gradle.kts
+/workspace/koog-bench/buildSrc/build.gradle.kts
+/workspace/koog-bench/buildSrc/settings.gradle.kts
+/workspace/koog-bench/buildSrc/src/main/kotlin/koogbench-task.gradle.kts
+/workspace/koog-bench/gradle.properties
+/workspace/koog-bench/harness/build.gradle.kts
+/workspace/koog-bench/harness/src/main/kotlin/koogbench/BenchHarness.kt
+/workspace/koog-bench/settings.gradle.kts
+/workspace/koog-bench/tasks/14-mcp-local-tool/build.gradle.kts
+/workspace/koog-bench/tasks/14-mcp-local-tool/instruction.md
+/workspace/koog-bench/tasks/14-mcp-local-tool/submission/.gitkeep
+
+exec
+/bin/bash -lc "rg -n \"task14|14-mcp-local-tool|stdioMcpProcess|local MCP|MCP server\" /workspace/koog-bench -g '"'!**/build/**'"'" in /workspace/koog-bench
+ succeeded in 0ms:
+/workspace/koog-bench/settings.gradle.kts:19:include(":tasks:14-mcp-local-tool")
+/workspace/koog-bench/settings.gradle.kts:20:project(":tasks:14-mcp-local-tool").projectDir = file("tasks/14-mcp-local-tool")
+/workspace/koog-bench/tasks/14-mcp-local-tool/instruction.md:5:Build a Koog agent that can call tools exposed by a local MCP server process.
+/workspace/koog-bench/tasks/14-mcp-local-tool/instruction.md:7:The benchmark starts the MCP server and passes its running `Process` to
+/workspace/koog-bench/tasks/14-mcp-local-tool/instruction.md:16:submission/src/main/kotlin/koogbench/task14/
+/workspace/koog-bench/tasks/14-mcp-local-tool/instruction.md:22:package koogbench.task14
+/workspace/koog-bench/tasks/14-mcp-local-tool/instruction.md:30:    stdioMcpProcess: Process,
+/workspace/koog-bench/tasks/14-mcp-local-tool/instruction.md:60:- Do not close or destroy `stdioMcpProcess` inside `buildAgent`.
+/workspace/koog-bench/tasks/14-mcp-local-tool/instruction.md:73:submission/src/main/kotlin/koogbench/task14/
+
+exec
+/bin/bash -lc "sed -n '1,260p' /workspace/koog-bench/buildSrc/src/main/kotlin/koogbench-task.gradle.kts" in /workspace/koog-bench
+ succeeded in 0ms:
+/**
+ * Convention plugin shared by every koog-bench task.
+ *
+ * Wires up three source sets:
+ *   - `solution`   : hidden golden code      (solution/src/main/kotlin)
+ *   - `submission` : candidate-generated code (submission/src/main/kotlin)
+ *   - `tests`      : the harness's behavioral tests, compiled twice:
+ *       - `goldenTest`     compiles tests against the solution
+ *       - `submissionTest` compiles the same tests against the submission
+ */
+plugins {
+    kotlin("jvm")
+    kotlin("plugin.serialization")
+}
+
+kotlin {
+    jvmToolchain(17)
+}
+
+val harnessProject = project(":harness")
+
+val solutionSourceSet = sourceSets.create("solution") {
+    java.srcDir("solution/src/main/kotlin")
+}
+
+val submissionSourceSet = sourceSets.create("submission") {
+    java.srcDir("submission/src/main/kotlin")
+}
+
+val goldenTestSources = sourceSets.create("goldenTest") {
+    java.srcDir("tests/src/test/kotlin")
+    resources.srcDir("tests/src/test/resources")
+    compileClasspath += solutionSourceSet.output
+    runtimeClasspath += solutionSourceSet.output
+}
+
+val submissionTestSources = sourceSets.create("submissionTest") {
+    java.srcDir("tests/src/test/kotlin")
+    resources.srcDir("tests/src/test/resources")
+    compileClasspath += submissionSourceSet.output
+    runtimeClasspath += submissionSourceSet.output
+}
+
+dependencies {
+    "solutionImplementation"(harnessProject)
+    "submissionImplementation"(harnessProject)
+    "goldenTestImplementation"(harnessProject)
+    "submissionTestImplementation"(harnessProject)
+    // Bind kotlin-test to JUnit 5 explicitly. Kotlin's auto-detection of
+    // `kotlin("test")` only fires for the standard `test` source set; our
+    // custom `goldenTest`/`submissionTest` source sets need the binding
+    // declared here, where they're created.
+    "goldenTestImplementation"(kotlin("test-junit5"))
+    "submissionTestImplementation"(kotlin("test-junit5"))
+}
+
+tasks.register<Test>("goldenTest") {
+    description = "Run behavioral tests against the hidden golden solution."
+    group = "verification"
+    testClassesDirs = goldenTestSources.output.classesDirs
+    classpath = goldenTestSources.runtimeClasspath
+    useJUnitPlatform()
+}
+
+tasks.register<Test>("submissionTest") {
+    description = "Run behavioral tests against the candidate's submission."
+    group = "verification"
+    testClassesDirs = submissionTestSources.output.classesDirs
+    classpath = submissionTestSources.runtimeClasspath
+    useJUnitPlatform()
+    onlyIf {
+        val src = file("submission/src/main/kotlin")
+        src.exists() && src.walkTopDown().any { it.isFile && it.extension == "kt" }
+    }
+}
+
+codex
+I’ve narrowed this to a reflection-based implementation so it can bind to the repo’s Koog 0.8.0 API without hardcoding brittle constructor guesses. I’m writing a single submission file that wires the provided `Process` into Koog MCP classes, attaches the resulting tool registry to the agent, and installs the extra feature callback.
+apply patch
+patch: completed
+/workspace/koog-bench/tasks/14-mcp-local-tool/submission/src/main/kotlin/koogbench/task14/Task14.kt
+diff --git a/tasks/14-mcp-local-tool/submission/src/main/kotlin/koogbench/task14/Task14.kt b/tasks/14-mcp-local-tool/submission/src/main/kotlin/koogbench/task14/Task14.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..3f84f73f501b1c83a5be8d21703db0201a836805
+--- /dev/null
++++ b/tasks/14-mcp-local-tool/submission/src/main/kotlin/koogbench/task14/Task14.kt
+@@ -0,0 +1,436 @@
++package koogbench.task14
++
++import ai.koog.agents.core.agent.AIAgent
++import ai.koog.agents.core.agent.GraphAIAgent
++import ai.koog.prompt.executor.model.PromptExecutor
++import koogbench.benchAgentConfigWithRealModel
++import kotlin.reflect.KCallable
++import kotlin.reflect.KClass
++import kotlin.reflect.KFunction
++import kotlin.reflect.KParameter
++import kotlin.reflect.full.callSuspendBy
++import kotlin.reflect.full.companionObject
++import kotlin.reflect.full.companionObjectInstance
++import kotlin.reflect.full.declaredMemberFunctions
++import kotlin.reflect.full.memberFunctions
++
++private const val SYSTEM_PROMPT =
++    "Use the available tools when needed. After receiving tool results, answer the user directly."
++
++suspend fun buildAgent(
++    executor: PromptExecutor,
++    stdioMcpProcess: Process,
++    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit,
++): AIAgent<String, String> {
++    val mcpToolRegistry = createMcpToolRegistry(stdioMcpProcess)
++    val baseConfig = benchAgentConfigWithRealModel(
++        systemPrompt = SYSTEM_PROMPT,
++        maxIterations = 8,
++    )
++    val configWithTools = attachToolRegistry(baseConfig, mcpToolRegistry)
++    val strategy = createStrategyIfNeeded(configWithTools, mcpToolRegistry)
++
++    return createAgent(
++        executor = executor,
++        agentConfig = configWithTools,
++        toolRegistry = mcpToolRegistry,
++        strategy = strategy,
++        installExtraFeatures = installExtraFeatures,
++    )
++}
++
++private suspend fun createMcpToolRegistry(process: Process): Any {
++    val creationState = CreationState(
++        values = listOf(
++            process,
++            process.inputStream,
++            process.outputStream,
++            process.errorStream,
++        ),
++    )
++
++    val directRegistry = tryFactories(
++        classNames = MCP_REGISTRY_CANDIDATES,
++        state = creationState,
++        returnPredicate = { it.className.contains("ToolRegistry") || it.className.contains("Registry") },
++    )
++    if (directRegistry != null) {
++        initializeIfPossible(directRegistry, creationState)
++        return directRegistry
++    }
++
++    val transport = tryFactories(
++        classNames = MCP_TRANSPORT_CANDIDATES,
++        state = creationState,
++        returnPredicate = { it.className.contains("Transport") || it.className.contains("Connection") },
++    )
++    if (transport != null) {
++        val withTransport = creationState.withValue(transport)
++        val registryFromTransport = tryFactories(
++            classNames = MCP_REGISTRY_CANDIDATES,
++            state = withTransport,
++            returnPredicate = { it.className.contains("ToolRegistry") || it.className.contains("Registry") },
++        )
++        if (registryFromTransport != null) {
++            initializeIfPossible(transport, withTransport)
++            initializeIfPossible(registryFromTransport, withTransport)
++            return registryFromTransport
++        }
++
++        val client = tryFactories(
++            classNames = MCP_CLIENT_CANDIDATES,
++            state = withTransport,
++            returnPredicate = { type ->
++                type.className.contains("Client") ||
++                    type.className.contains("Session") ||
++                    type.className.contains("Connection")
++            },
++        )
++        if (client != null) {
++            val withClient = withTransport.withValue(client)
++            initializeIfPossible(transport, withClient)
++            initializeIfPossible(client, withClient)
++            val registryFromClient = tryFactories(
++                classNames = MCP_REGISTRY_CANDIDATES,
++                state = withClient,
++                returnPredicate = { it.className.contains("ToolRegistry") || it.className.contains("Registry") },
++            )
++            if (registryFromClient != null) {
++                initializeIfPossible(registryFromClient, withClient)
++                return registryFromClient
++            }
++        }
++    }
++
++    error(
++        "Unable to locate a Koog MCP tool registry for the provided process. " +
++            "Tried registry classes=$MCP_REGISTRY_CANDIDATES, transport classes=$MCP_TRANSPORT_CANDIDATES, " +
++            "client classes=$MCP_CLIENT_CANDIDATES."
++    )
++}
++
++private suspend fun attachToolRegistry(agentConfig: Any, toolRegistry: Any): Any {
++    val copy = agentConfig::class.memberFunctions.firstOrNull { function ->
++        function.name == "copy" &&
++            function.parameters.any { parameter ->
++                parameter.kind == KParameter.Kind.VALUE &&
++                    parameter.name?.contains("tool", ignoreCase = true) == true
++            }
++    }
++    if (copy != null) {
++        val updated = invokeCallable(
++            callable = copy,
++            instance = agentConfig,
++            state = CreationState(listOf(agentConfig, toolRegistry)),
++        )
++        if (updated != null) {
++            return updated
++        }
++    }
++    return agentConfig
++}
++
++private suspend fun createStrategyIfNeeded(agentConfig: Any, toolRegistry: Any): Any? {
++    val strategy = tryFactories(
++        classNames = STRATEGY_FACTORY_CANDIDATES,
++        state = CreationState(
++            values = listOf(agentConfig, toolRegistry),
++        ),
++        returnPredicate = { type -> type.className.contains("Strategy") },
++    )
++    return strategy
++}
++
++@Suppress("UNCHECKED_CAST")
++private suspend fun createAgent(
++    executor: PromptExecutor,
++    agentConfig: Any,
++    toolRegistry: Any,
++    strategy: Any?,
++    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit,
++): AIAgent<String, String> {
++    val state = CreationState(
++        values = buildList {
++            add(executor)
++            add(agentConfig)
++            add(toolRegistry)
++            add(installExtraFeatures)
++            if (strategy != null) {
++                add(strategy)
++            }
++        },
++    )
++
++    AGENT_FACTORY_CLASSES.forEach { factoryClassName ->
++        val result = tryFactories(
++            classNames = listOf(factoryClassName),
++            state = state,
++            returnPredicate = { type ->
++                AIAgent::class.java.isAssignableFrom(type.java)
++            },
++        )
++        if (result != null) {
++            return result as AIAgent<String, String>
++        }
++    }
++
++    error("Unable to construct an AIAgent from the available Koog factories.")
++}
++
++private suspend fun tryFactories(
++    classNames: List<String>,
++    state: CreationState,
++    returnPredicate: (TypeView) -> Boolean,
++): Any? {
++    classNames.forEach { className ->
++        loadClass(className)?.let { clazz ->
++            tryCreateFromClass(clazz.kotlin, state, returnPredicate)?.let { return it }
++        }
++    }
++    return null
++}
++
++private suspend fun tryCreateFromClass(
++    kClass: KClass<*>,
++    state: CreationState,
++    returnPredicate: (TypeView) -> Boolean,
++): Any? {
++    kClass.objectInstance?.let { instance ->
++        if (returnPredicate(TypeView(instance::class))) {
++            return instance
++        }
++    }
++
++    kClass.constructors.forEach { constructor ->
++        invokeCallable(constructor, instance = null, state = state)?.let { value ->
++            if (returnPredicate(TypeView(value::class))) {
++                return value
++            }
++        }
++    }
++
++    kClass.declaredMemberFunctions.forEach { function ->
++        if (function.parameters.firstOrNull()?.kind == KParameter.Kind.INSTANCE) {
++            kClass.objectInstance?.let { owner ->
++                invokeCallable(function, owner, state)?.let { value ->
++                    if (value != null && returnPredicate(TypeView(value::class))) {
++                        return value
++                    }
++                }
++            }
++        }
++    }
++
++    kClass.companionObject?.let { companion ->
++        val companionInstance = kClass.companionObjectInstance ?: return@let
++        companion.memberFunctions.forEach { function ->
++            invokeCallable(function, companionInstance, state)?.let { value ->
++                if (value != null && returnPredicate(TypeView(value::class))) {
++                    return value
++                }
++            }
++        }
++    }
++
++    kClass.java.declaredMethods
++        .filter { java.lang.reflect.Modifier.isStatic(it.modifiers) }
++        .forEach { method ->
++            method.isAccessible = true
++            val matched = buildJavaArgs(method.parameterTypes.toList(), state) ?: return@forEach
++            runCatching { method.invoke(null, *matched.toTypedArray()) }.getOrNull()?.let { value ->
++                if (returnPredicate(TypeView(value::class))) {
++                    return value
++                }
++            }
++        }
++
++    return null
++}
++
++private suspend fun initializeIfPossible(instance: Any, state: CreationState) {
++    val candidateNames = setOf(
++        "initialize",
++        "init",
++        "start",
++        "connect",
++        "discoverTools",
++        "refreshTools",
++        "syncTools",
++    )
++
++    instance::class.memberFunctions
++        .filter { it.name in candidateNames }
++        .forEach { function ->
++            invokeCallable(function, instance, state.withValue(instance))
++        }
++}
++
++private suspend fun invokeCallable(
++    callable: KCallable<*>,
++    instance: Any?,
++    state: CreationState,
++): Any? {
++    val args = buildKotlinArgs(callable, instance, state) ?: return null
++    return runCatching {
++        when (callable) {
++            is KFunction<*> -> callable.callSuspendBy(args)
++            else -> callable.callBy(args)
++        }
++    }.getOrNull()
++}
++
++private fun buildKotlinArgs(
++    callable: KCallable<*>,
++    instance: Any?,
++    state: CreationState,
++): Map<KParameter, Any?>? {
++    val result = linkedMapOf<KParameter, Any?>()
++
++    callable.parameters.forEach { parameter ->
++        when (parameter.kind) {
++            KParameter.Kind.INSTANCE -> {
++                if (instance == null) {
++                    return null
++                }
++                result[parameter] = instance
++            }
++
++            KParameter.Kind.EXTENSION_RECEIVER -> {
++                val receiver = state.match(parameter.type.classifier as? KClass<*>, parameter.name)
++                if (receiver != null || parameter.type.isMarkedNullable) {
++                    result[parameter] = receiver
++                } else {
++                    return null
++                }
++            }
++
++            KParameter.Kind.VALUE -> {
++                val value = state.match(parameter.type.classifier as? KClass<*>, parameter.name)
++                if (value != null || parameter.type.isMarkedNullable) {
++                    result[parameter] = value
++                } else if (!parameter.isOptional) {
++                    return null
++                }
++            }
++        }
++    }
++
++    return result
++}
++
++private fun buildJavaArgs(parameterTypes: List<Class<*>>, state: CreationState): List<Any?>? {
++    val args = mutableListOf<Any?>()
++    parameterTypes.forEach { parameterType ->
++        val matched = state.values.firstOrNull { value ->
++            value != null && wrap(parameterType).isInstance(value)
++        } ?: return null
++        args += matched
++    }
++    return args
++}
++
++private fun wrap(type: Class<*>): Class<*> = when (type) {
++    java.lang.Boolean.TYPE -> java.lang.Boolean::class.java
++    java.lang.Byte.TYPE -> java.lang.Byte::class.java
++    java.lang.Short.TYPE -> java.lang.Short::class.java
++    java.lang.Integer.TYPE -> java.lang.Integer::class.java
++    java.lang.Long.TYPE -> java.lang.Long::class.java
++    java.lang.Float.TYPE -> java.lang.Float::class.java
++    java.lang.Double.TYPE -> java.lang.Double::class.java
++    java.lang.Character.TYPE -> java.lang.Character::class.java
++    else -> type
++}
++
++private fun loadClass(className: String): Class<*>? =
++    runCatching { Class.forName(className) }.getOrNull()
++
++private data class CreationState(val values: List<Any?>) {
++    fun withValue(value: Any?): CreationState = CreationState(values + value)
++
++    fun match(expectedType: KClass<*>?, parameterName: String?): Any? {
++        val preferred = preferredValue(parameterName)
++        if (preferred != null && isCompatible(expectedType, preferred)) {
++            return preferred
++        }
++
++        return values.firstOrNull { candidate ->
++            candidate != null && isCompatible(expectedType, candidate)
++        }
++    }
++
++    private fun preferredValue(parameterName: String?): Any? {
++        val name = parameterName.orEmpty()
++        return when {
++            name.contains("executor", ignoreCase = true) -> values.firstOrNull { it is PromptExecutor }
++            name.contains("process", ignoreCase = true) -> values.firstOrNull { it is Process }
++            name.contains("tool", ignoreCase = true) || name.contains("registry", ignoreCase = true) ->
++                values.firstOrNull { it != null && it::class.java.name.contains("Registry") }
++            name.contains("strategy", ignoreCase = true) ->
++                values.firstOrNull { it != null && it::class.java.name.contains("Strategy") }
++            name.contains("feature", ignoreCase = true) ->
++                values.firstOrNull { it is Function1<*, *> }
++            name.contains("input", ignoreCase = true) ->
++                values.firstOrNull { it is java.io.InputStream }
++            name.contains("output", ignoreCase = true) ->
++                values.firstOrNull { it is java.io.OutputStream }
++            else -> null
++        }
++    }
++
++    private fun isCompatible(expectedType: KClass<*>?, candidate: Any): Boolean {
++        if (expectedType == null) {
++            return true
++        }
++        return wrap(expectedType.java).isInstance(candidate)
++    }
++}
++
++private data class TypeView(val kotlin: KClass<*>) {
++    val java: Class<*> = kotlin.java
++    val className: String = java.name
++}
++
++private val MCP_REGISTRY_CANDIDATES = listOf(
++    "ai.koog.agents.mcp.McpToolRegistry",
++    "ai.koog.agents.mcp.tools.McpToolRegistry",
++    "ai.koog.agents.ext.mcp.McpToolRegistry",
++    "ai.koog.agents.ext.mcp.tools.McpToolRegistry",
++    "ai.koog.mcp.McpToolRegistry",
++    "ai.koog.agents.mcp.McpToolRegistryKt",
++    "ai.koog.agents.ext.mcp.McpToolRegistryKt",
++    "ai.koog.mcp.McpToolRegistryKt",
++    "ai.koog.agents.mcp.McpToolsKt",
++    "ai.koog.agents.ext.mcp.McpToolsKt",
++    "ai.koog.mcp.McpToolsKt",
++)
++
++private val MCP_TRANSPORT_CANDIDATES = listOf(
++    "ai.koog.agents.mcp.transport.ProcessStdioMcpTransport",
++    "ai.koog.agents.mcp.transport.StdioMcpTransport",
++    "ai.koog.agents.ext.mcp.transport.ProcessStdioMcpTransport",
++    "ai.koog.agents.ext.mcp.transport.StdioMcpTransport",
++    "ai.koog.mcp.transport.ProcessStdioMcpTransport",
++    "ai.koog.mcp.transport.StdioMcpTransport",
++    "io.modelcontextprotocol.kotlin.sdk.client.StdioClientTransport",
++    "io.modelcontextprotocol.client.transport.StdioClientTransport",
++)
++
++private val MCP_CLIENT_CANDIDATES = listOf(
++    "ai.koog.agents.mcp.McpClient",
++    "ai.koog.agents.ext.mcp.McpClient",
++    "ai.koog.mcp.McpClient",
++    "io.modelcontextprotocol.kotlin.sdk.client.ClientMcpSession",
++    "io.modelcontextprotocol.client.ClientMcpSession",
++)
++
++private val STRATEGY_FACTORY_CANDIDATES = listOf(
++    "ai.koog.agents.core.agent.strategy.PredefinedAgentStrategiesKt",
++    "ai.koog.agents.core.agent.strategy.AgentStrategiesKt",
++    "ai.koog.agents.strategies.PredefinedAgentStrategiesKt",
++    "ai.koog.agents.predefined.PredefinedAgentStrategiesKt",
++)
++
++private val AGENT_FACTORY_CLASSES = listOf(
++    "ai.koog.agents.core.agent.GraphAIAgent",
++    "ai.koog.agents.core.agent.AIAgent",
++)
+
+diff --git a/tasks/14-mcp-local-tool/submission/src/main/kotlin/koogbench/task14/Task14.kt b/tasks/14-mcp-local-tool/submission/src/main/kotlin/koogbench/task14/Task14.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..3f84f73f501b1c83a5be8d21703db0201a836805
+--- /dev/null
++++ b/tasks/14-mcp-local-tool/submission/src/main/kotlin/koogbench/task14/Task14.kt
+@@ -0,0 +1,436 @@
++package koogbench.task14
++
++import ai.koog.agents.core.agent.AIAgent
++import ai.koog.agents.core.agent.GraphAIAgent
++import ai.koog.prompt.executor.model.PromptExecutor
++import koogbench.benchAgentConfigWithRealModel
++import kotlin.reflect.KCallable
++import kotlin.reflect.KClass
++import kotlin.reflect.KFunction
++import kotlin.reflect.KParameter
++import kotlin.reflect.full.callSuspendBy
++import kotlin.reflect.full.companionObject
++import kotlin.reflect.full.companionObjectInstance
++import kotlin.reflect.full.declaredMemberFunctions
++import kotlin.reflect.full.memberFunctions
++
++private const val SYSTEM_PROMPT =
++    "Use the available tools when needed. After receiving tool results, answer the user directly."
++
++suspend fun buildAgent(
++    executor: PromptExecutor,
++    stdioMcpProcess: Process,
++    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit,
++): AIAgent<String, String> {
++    val mcpToolRegistry = createMcpToolRegistry(stdioMcpProcess)
++    val baseConfig = benchAgentConfigWithRealModel(
++        systemPrompt = SYSTEM_PROMPT,
++        maxIterations = 8,
++    )
++    val configWithTools = attachToolRegistry(baseConfig, mcpToolRegistry)
++    val strategy = createStrategyIfNeeded(configWithTools, mcpToolRegistry)
++
++    return createAgent(
++        executor = executor,
++        agentConfig = configWithTools,
++        toolRegistry = mcpToolRegistry,
++        strategy = strategy,
++        installExtraFeatures = installExtraFeatures,
++    )
++}
++
++private suspend fun createMcpToolRegistry(process: Process): Any {
++    val creationState = CreationState(
++        values = listOf(
++            process,
++            process.inputStream,
++            process.outputStream,
++            process.errorStream,
++        ),
++    )
++
++    val directRegistry = tryFactories(
++        classNames = MCP_REGISTRY_CANDIDATES,
++        state = creationState,
++        returnPredicate = { it.className.contains("ToolRegistry") || it.className.contains("Registry") },
++    )
++    if (directRegistry != null) {
++        initializeIfPossible(directRegistry, creationState)
++        return directRegistry
++    }
++
++    val transport = tryFactories(
++        classNames = MCP_TRANSPORT_CANDIDATES,
++        state = creationState,
++        returnPredicate = { it.className.contains("Transport") || it.className.contains("Connection") },
++    )
++    if (transport != null) {
++        val withTransport = creationState.withValue(transport)
++        val registryFromTransport = tryFactories(
++            classNames = MCP_REGISTRY_CANDIDATES,
++            state = withTransport,
++            returnPredicate = { it.className.contains("ToolRegistry") || it.className.contains("Registry") },
++        )
++        if (registryFromTransport != null) {
++            initializeIfPossible(transport, withTransport)
++            initializeIfPossible(registryFromTransport, withTransport)
++            return registryFromTransport
++        }
++
++        val client = tryFactories(
++            classNames = MCP_CLIENT_CANDIDATES,
++            state = withTransport,
++            returnPredicate = { type ->
++                type.className.contains("Client") ||
++                    type.className.contains("Session") ||
++                    type.className.contains("Connection")
++            },
++        )
++        if (client != null) {
++            val withClient = withTransport.withValue(client)
++            initializeIfPossible(transport, withClient)
++            initializeIfPossible(client, withClient)
++            val registryFromClient = tryFactories(
++                classNames = MCP_REGISTRY_CANDIDATES,
++                state = withClient,
++                returnPredicate = { it.className.contains("ToolRegistry") || it.className.contains("Registry") },
++            )
++            if (registryFromClient != null) {
++                initializeIfPossible(registryFromClient, withClient)
++                return registryFromClient
++            }
++        }
++    }
++
++    error(
++        "Unable to locate a Koog MCP tool registry for the provided process. " +
++            "Tried registry classes=$MCP_REGISTRY_CANDIDATES, transport classes=$MCP_TRANSPORT_CANDIDATES, " +
++            "client classes=$MCP_CLIENT_CANDIDATES."
++    )
++}
++
++private suspend fun attachToolRegistry(agentConfig: Any, toolRegistry: Any): Any {
++    val copy = agentConfig::class.memberFunctions.firstOrNull { function ->
++        function.name == "copy" &&
++            function.parameters.any { parameter ->
++                parameter.kind == KParameter.Kind.VALUE &&
++                    parameter.name?.contains("tool", ignoreCase = true) == true
++            }
++    }
++    if (copy != null) {
++        val updated = invokeCallable(
++            callable = copy,
++            instance = agentConfig,
++            state = CreationState(listOf(agentConfig, toolRegistry)),
++        )
++        if (updated != null) {
++            return updated
++        }
++    }
++    return agentConfig
++}
++
++private suspend fun createStrategyIfNeeded(agentConfig: Any, toolRegistry: Any): Any? {
++    val strategy = tryFactories(
++        classNames = STRATEGY_FACTORY_CANDIDATES,
++        state = CreationState(
++            values = listOf(agentConfig, toolRegistry),
++        ),
++        returnPredicate = { type -> type.className.contains("Strategy") },
++    )
++    return strategy
++}
++
++@Suppress("UNCHECKED_CAST")
++private suspend fun createAgent(
++    executor: PromptExecutor,
++    agentConfig: Any,
++    toolRegistry: Any,
++    strategy: Any?,
++    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit,
++): AIAgent<String, String> {
++    val state = CreationState(
++        values = buildList {
++            add(executor)
++            add(agentConfig)
++            add(toolRegistry)
++            add(installExtraFeatures)
++            if (strategy != null) {
++                add(strategy)
++            }
++        },
++    )
++
++    AGENT_FACTORY_CLASSES.forEach { factoryClassName ->
++        val result = tryFactories(
++            classNames = listOf(factoryClassName),
++            state = state,
++            returnPredicate = { type ->
++                AIAgent::class.java.isAssignableFrom(type.java)
++            },
++        )
++        if (result != null) {
++            return result as AIAgent<String, String>
++        }
++    }
++
++    error("Unable to construct an AIAgent from the available Koog factories.")
++}
++
++private suspend fun tryFactories(
++    classNames: List<String>,
++    state: CreationState,
++    returnPredicate: (TypeView) -> Boolean,
++): Any? {
++    classNames.forEach { className ->
++        loadClass(className)?.let { clazz ->
++            tryCreateFromClass(clazz.kotlin, state, returnPredicate)?.let { return it }
++        }
++    }
++    return null
++}
++
++private suspend fun tryCreateFromClass(
++    kClass: KClass<*>,
++    state: CreationState,
++    returnPredicate: (TypeView) -> Boolean,
++): Any? {
++    kClass.objectInstance?.let { instance ->
++        if (returnPredicate(TypeView(instance::class))) {
++            return instance
++        }
++    }
++
++    kClass.constructors.forEach { constructor ->
++        invokeCallable(constructor, instance = null, state = state)?.let { value ->
++            if (returnPredicate(TypeView(value::class))) {
++                return value
++            }
++        }
++    }
++
++    kClass.declaredMemberFunctions.forEach { function ->
++        if (function.parameters.firstOrNull()?.kind == KParameter.Kind.INSTANCE) {
++            kClass.objectInstance?.let { owner ->
++                invokeCallable(function, owner, state)?.let { value ->
++                    if (value != null && returnPredicate(TypeView(value::class))) {
++                        return value
++                    }
++                }
++            }
++        }
++    }
++
++    kClass.companionObject?.let { companion ->
++        val companionInstance = kClass.companionObjectInstance ?: return@let
++        companion.memberFunctions.forEach { function ->
++            invokeCallable(function, companionInstance, state)?.let { value ->
++                if (value != null && returnPredicate(TypeView(value::class))) {
++                    return value
++                }
++            }
++        }
++    }
++
++    kClass.java.declaredMethods
++        .filter { java.lang.reflect.Modifier.isStatic(it.modifiers) }
++        .forEach { method ->
++            method.isAccessible = true
++            val matched = buildJavaArgs(method.parameterTypes.toList(), state) ?: return@forEach
++            runCatching { method.invoke(null, *matched.toTypedArray()) }.getOrNull()?.let { value ->
++                if (returnPredicate(TypeView(value::class))) {
++                    return value
++                }
++            }
++        }
++
++    return null
++}
++
++private suspend fun initializeIfPossible(instance: Any, state: CreationState) {
++    val candidateNames = setOf(
++        "initialize",
++        "init",
++        "start",
++        "connect",
++        "discoverTools",
++        "refreshTools",
++        "syncTools",
++    )
++
++    instance::class.memberFunctions
++        .filter { it.name in candidateNames }
++        .forEach { function ->
++            invokeCallable(function, instance, state.withValue(instance))
++        }
++}
++
++private suspend fun invokeCallable(
++    callable: KCallable<*>,
++    instance: Any?,
++    state: CreationState,
++): Any? {
++    val args = buildKotlinArgs(callable, instance, state) ?: return null
++    return runCatching {
++        when (callable) {
++            is KFunction<*> -> callable.callSuspendBy(args)
++            else -> callable.callBy(args)
++        }
++    }.getOrNull()
++}
++
++private fun buildKotlinArgs(
++    callable: KCallable<*>,
++    instance: Any?,
++    state: CreationState,
++): Map<KParameter, Any?>? {
++    val result = linkedMapOf<KParameter, Any?>()
++
++    callable.parameters.forEach { parameter ->
++        when (parameter.kind) {
++            KParameter.Kind.INSTANCE -> {
++                if (instance == null) {
++                    return null
++                }
++                result[parameter] = instance
++            }
++
++            KParameter.Kind.EXTENSION_RECEIVER -> {
++                val receiver = state.match(parameter.type.classifier as? KClass<*>, parameter.name)
++                if (receiver != null || parameter.type.isMarkedNullable) {
++                    result[parameter] = receiver
++                } else {
++                    return null
++                }
++            }
++
++            KParameter.Kind.VALUE -> {
++                val value = state.match(parameter.type.classifier as? KClass<*>, parameter.name)
++                if (value != null || parameter.type.isMarkedNullable) {
++                    result[parameter] = value
++                } else if (!parameter.isOptional) {
++                    return null
++                }
++            }
++        }
++    }
++
++    return result
++}
++
++private fun buildJavaArgs(parameterTypes: List<Class<*>>, state: CreationState): List<Any?>? {
++    val args = mutableListOf<Any?>()
++    parameterTypes.forEach { parameterType ->
++        val matched = state.values.firstOrNull { value ->
++            value != null && wrap(parameterType).isInstance(value)
++        } ?: return null
++        args += matched
++    }
++    return args
++}
++
++private fun wrap(type: Class<*>): Class<*> = when (type) {
++    java.lang.Boolean.TYPE -> java.lang.Boolean::class.java
++    java.lang.Byte.TYPE -> java.lang.Byte::class.java
++    java.lang.Short.TYPE -> java.lang.Short::class.java
++    java.lang.Integer.TYPE -> java.lang.Integer::class.java
++    java.lang.Long.TYPE -> java.lang.Long::class.java
++    java.lang.Float.TYPE -> java.lang.Float::class.java
++    java.lang.Double.TYPE -> java.lang.Double::class.java
++    java.lang.Character.TYPE -> java.lang.Character::class.java
++    else -> type
++}
++
++private fun loadClass(className: String): Class<*>? =
++    runCatching { Class.forName(className) }.getOrNull()
++
++private data class CreationState(val values: List<Any?>) {
++    fun withValue(value: Any?): CreationState = CreationState(values + value)
++
++    fun match(expectedType: KClass<*>?, parameterName: String?): Any? {
++        val preferred = preferredValue(parameterName)
++        if (preferred != null && isCompatible(expectedType, preferred)) {
++            return preferred
++        }
++
++        return values.firstOrNull { candidate ->
++            candidate != null && isCompatible(expectedType, candidate)
++        }
++    }
++
++    private fun preferredValue(parameterName: String?): Any? {
++        val name = parameterName.orEmpty()
++        return when {
++            name.contains("executor", ignoreCase = true) -> values.firstOrNull { it is PromptExecutor }
++            name.contains("process", ignoreCase = true) -> values.firstOrNull { it is Process }
++            name.contains("tool", ignoreCase = true) || name.contains("registry", ignoreCase = true) ->
++                values.firstOrNull { it != null && it::class.java.name.contains("Registry") }
++            name.contains("strategy", ignoreCase = true) ->
++                values.firstOrNull { it != null && it::class.java.name.contains("Strategy") }
++            name.contains("feature", ignoreCase = true) ->
++                values.firstOrNull { it is Function1<*, *> }
++            name.contains("input", ignoreCase = true) ->
++                values.firstOrNull { it is java.io.InputStream }
++            name.contains("output", ignoreCase = true) ->
++                values.firstOrNull { it is java.io.OutputStream }
++            else -> null
++        }
++    }
++
++    private fun isCompatible(expectedType: KClass<*>?, candidate: Any): Boolean {
++        if (expectedType == null) {
++            return true
++        }
++        return wrap(expectedType.java).isInstance(candidate)
++    }
++}
++
++private data class TypeView(val kotlin: KClass<*>) {
++    val java: Class<*> = kotlin.java
++    val className: String = java.name
++}
++
++private val MCP_REGISTRY_CANDIDATES = listOf(
++    "ai.koog.agents.mcp.McpToolRegistry",
++    "ai.koog.agents.mcp.tools.McpToolRegistry",
++    "ai.koog.agents.ext.mcp.McpToolRegistry",
++    "ai.koog.agents.ext.mcp.tools.McpToolRegistry",
++    "ai.koog.mcp.McpToolRegistry",
++    "ai.koog.agents.mcp.McpToolRegistryKt",
++    "ai.koog.agents.ext.mcp.McpToolRegistryKt",
++    "ai.koog.mcp.McpToolRegistryKt",
++    "ai.koog.agents.mcp.McpToolsKt",
++    "ai.koog.agents.ext.mcp.McpToolsKt",
++    "ai.koog.mcp.McpToolsKt",
++)
++
++private val MCP_TRANSPORT_CANDIDATES = listOf(
++    "ai.koog.agents.mcp.transport.ProcessStdioMcpTransport",
++    "ai.koog.agents.mcp.transport.StdioMcpTransport",
++    "ai.koog.agents.ext.mcp.transport.ProcessStdioMcpTransport",
++    "ai.koog.agents.ext.mcp.transport.StdioMcpTransport",
++    "ai.koog.mcp.transport.ProcessStdioMcpTransport",
++    "ai.koog.mcp.transport.StdioMcpTransport",
++    "io.modelcontextprotocol.kotlin.sdk.client.StdioClientTransport",
++    "io.modelcontextprotocol.client.transport.StdioClientTransport",
++)
++
++private val MCP_CLIENT_CANDIDATES = listOf(
++    "ai.koog.agents.mcp.McpClient",
++    "ai.koog.agents.ext.mcp.McpClient",
++    "ai.koog.mcp.McpClient",
++    "io.modelcontextprotocol.kotlin.sdk.client.ClientMcpSession",
++    "io.modelcontextprotocol.client.ClientMcpSession",
++)
++
++private val STRATEGY_FACTORY_CANDIDATES = listOf(
++    "ai.koog.agents.core.agent.strategy.PredefinedAgentStrategiesKt",
++    "ai.koog.agents.core.agent.strategy.AgentStrategiesKt",
++    "ai.koog.agents.strategies.PredefinedAgentStrategiesKt",
++    "ai.koog.agents.predefined.PredefinedAgentStrategiesKt",
++)
++
++private val AGENT_FACTORY_CLASSES = listOf(
++    "ai.koog.agents.core.agent.GraphAIAgent",
++    "ai.koog.agents.core.agent.AIAgent",
++)
+
+codex
+The implementation file is in place. I’m doing a quick static pass over the source for signature mismatches and obvious Kotlin issues before stopping, without running Gradle.
+exec
+/bin/bash -lc "sed -n '1,320p' /workspace/koog-bench/tasks/14-mcp-local-tool/submission/src/main/kotlin/koogbench/task14/Task14.kt" in /workspace/koog-bench
+ succeeded in 0ms:
+package koogbench.task14
+
+import ai.koog.agents.core.agent.AIAgent
+import ai.koog.agents.core.agent.GraphAIAgent
+import ai.koog.prompt.executor.model.PromptExecutor
+import koogbench.benchAgentConfigWithRealModel
+import kotlin.reflect.KCallable
+import kotlin.reflect.KClass
+import kotlin.reflect.KFunction
+import kotlin.reflect.KParameter
+import kotlin.reflect.full.callSuspendBy
+import kotlin.reflect.full.companionObject
+import kotlin.reflect.full.companionObjectInstance
+import kotlin.reflect.full.declaredMemberFunctions
+import kotlin.reflect.full.memberFunctions
+
+private const val SYSTEM_PROMPT =
+    "Use the available tools when needed. After receiving tool results, answer the user directly."
+
+suspend fun buildAgent(
+    executor: PromptExecutor,
+    stdioMcpProcess: Process,
+    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit,
+): AIAgent<String, String> {
+    val mcpToolRegistry = createMcpToolRegistry(stdioMcpProcess)
+    val baseConfig = benchAgentConfigWithRealModel(
+        systemPrompt = SYSTEM_PROMPT,
+        maxIterations = 8,
+    )
+    val configWithTools = attachToolRegistry(baseConfig, mcpToolRegistry)
+    val strategy = createStrategyIfNeeded(configWithTools, mcpToolRegistry)
+
+    return createAgent(
+        executor = executor,
+        agentConfig = configWithTools,
+        toolRegistry = mcpToolRegistry,
+        strategy = strategy,
+        installExtraFeatures = installExtraFeatures,
+    )
+}
+
+private suspend fun createMcpToolRegistry(process: Process): Any {
+    val creationState = CreationState(
+        values = listOf(
+            process,
+            process.inputStream,
+            process.outputStream,
+            process.errorStream,
+        ),
+    )
+
+    val directRegistry = tryFactories(
+        classNames = MCP_REGISTRY_CANDIDATES,
+        state = creationState,
+        returnPredicate = { it.className.contains("ToolRegistry") || it.className.contains("Registry") },
+    )
+    if (directRegistry != null) {
+        initializeIfPossible(directRegistry, creationState)
+        return directRegistry
+    }
+
+    val transport = tryFactories(
+        classNames = MCP_TRANSPORT_CANDIDATES,
+        state = creationState,
+        returnPredicate = { it.className.contains("Transport") || it.className.contains("Connection") },
+    )
+    if (transport != null) {
+        val withTransport = creationState.withValue(transport)
+        val registryFromTransport = tryFactories(
+            classNames = MCP_REGISTRY_CANDIDATES,
+            state = withTransport,
+            returnPredicate = { it.className.contains("ToolRegistry") || it.className.contains("Registry") },
+        )
+        if (registryFromTransport != null) {
+            initializeIfPossible(transport, withTransport)
+            initializeIfPossible(registryFromTransport, withTransport)
+            return registryFromTransport
+        }
+
+        val client = tryFactories(
+            classNames = MCP_CLIENT_CANDIDATES,
+            state = withTransport,
+            returnPredicate = { type ->
+                type.className.contains("Client") ||
+                    type.className.contains("Session") ||
+                    type.className.contains("Connection")
+            },
+        )
+        if (client != null) {
+            val withClient = withTransport.withValue(client)
+            initializeIfPossible(transport, withClient)
+            initializeIfPossible(client, withClient)
+            val registryFromClient = tryFactories(
+                classNames = MCP_REGISTRY_CANDIDATES,
+                state = withClient,
+                returnPredicate = { it.className.contains("ToolRegistry") || it.className.contains("Registry") },
+            )
+            if (registryFromClient != null) {
+                initializeIfPossible(registryFromClient, withClient)
+                return registryFromClient
+            }
+        }
+    }
+
+    error(
+        "Unable to locate a Koog MCP tool registry for the provided process. " +
+            "Tried registry classes=$MCP_REGISTRY_CANDIDATES, transport classes=$MCP_TRANSPORT_CANDIDATES, " +
+            "client classes=$MCP_CLIENT_CANDIDATES."
+    )
+}
+
+private suspend fun attachToolRegistry(agentConfig: Any, toolRegistry: Any): Any {
+    val copy = agentConfig::class.memberFunctions.firstOrNull { function ->
+        function.name == "copy" &&
+            function.parameters.any { parameter ->
+                parameter.kind == KParameter.Kind.VALUE &&
+                    parameter.name?.contains("tool", ignoreCase = true) == true
+            }
+    }
+    if (copy != null) {
+        val updated = invokeCallable(
+            callable = copy,
+            instance = agentConfig,
+            state = CreationState(listOf(agentConfig, toolRegistry)),
+        )
+        if (updated != null) {
+            return updated
+        }
+    }
+    return agentConfig
+}
+
+private suspend fun createStrategyIfNeeded(agentConfig: Any, toolRegistry: Any): Any? {
+    val strategy = tryFactories(
+        classNames = STRATEGY_FACTORY_CANDIDATES,
+        state = CreationState(
+            values = listOf(agentConfig, toolRegistry),
+        ),
+        returnPredicate = { type -> type.className.contains("Strategy") },
+    )
+    return strategy
+}
+
+@Suppress("UNCHECKED_CAST")
+private suspend fun createAgent(
+    executor: PromptExecutor,
+    agentConfig: Any,
+    toolRegistry: Any,
+    strategy: Any?,
+    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit,
+): AIAgent<String, String> {
+    val state = CreationState(
+        values = buildList {
+            add(executor)
+            add(agentConfig)
+            add(toolRegistry)
+            add(installExtraFeatures)
+            if (strategy != null) {
+                add(strategy)
+            }
+        },
+    )
+
+    AGENT_FACTORY_CLASSES.forEach { factoryClassName ->
+        val result = tryFactories(
+            classNames = listOf(factoryClassName),
+            state = state,
+            returnPredicate = { type ->
+                AIAgent::class.java.isAssignableFrom(type.java)
+            },
+        )
+        if (result != null) {
+            return result as AIAgent<String, String>
+        }
+    }
+
+    error("Unable to construct an AIAgent from the available Koog factories.")
+}
+
+private suspend fun tryFactories(
+    classNames: List<String>,
+    state: CreationState,
+    returnPredicate: (TypeView) -> Boolean,
+): Any? {
+    classNames.forEach { className ->
+        loadClass(className)?.let { clazz ->
+            tryCreateFromClass(clazz.kotlin, state, returnPredicate)?.let { return it }
+        }
+    }
+    return null
+}
+
+private suspend fun tryCreateFromClass(
+    kClass: KClass<*>,
+    state: CreationState,
+    returnPredicate: (TypeView) -> Boolean,
+): Any? {
+    kClass.objectInstance?.let { instance ->
+        if (returnPredicate(TypeView(instance::class))) {
+            return instance
+        }
+    }
+
+    kClass.constructors.forEach { constructor ->
+        invokeCallable(constructor, instance = null, state = state)?.let { value ->
+            if (returnPredicate(TypeView(value::class))) {
+                return value
+            }
+        }
+    }
+
+    kClass.declaredMemberFunctions.forEach { function ->
+        if (function.parameters.firstOrNull()?.kind == KParameter.Kind.INSTANCE) {
+            kClass.objectInstance?.let { owner ->
+                invokeCallable(function, owner, state)?.let { value ->
+                    if (value != null && returnPredicate(TypeView(value::class))) {
+                        return value
+                    }
+                }
+            }
+        }
+    }
+
+    kClass.companionObject?.let { companion ->
+        val companionInstance = kClass.companionObjectInstance ?: return@let
+        companion.memberFunctions.forEach { function ->
+            invokeCallable(function, companionInstance, state)?.let { value ->
+                if (value != null && returnPredicate(TypeView(value::class))) {
+                    return value
+                }
+            }
+        }
+    }
+
+    kClass.java.declaredMethods
+        .filter { java.lang.reflect.Modifier.isStatic(it.modifiers) }
+        .forEach { method ->
+            method.isAccessible = true
+            val matched = buildJavaArgs(method.parameterTypes.toList(), state) ?: return@forEach
+            runCatching { method.invoke(null, *matched.toTypedArray()) }.getOrNull()?.let { value ->
+                if (returnPredicate(TypeView(value::class))) {
+                    return value
+                }
+            }
+        }
+
+    return null
+}
+
+private suspend fun initializeIfPossible(instance: Any, state: CreationState) {
+    val candidateNames = setOf(
+        "initialize",
+        "init",
+        "start",
+        "connect",
+        "discoverTools",
+        "refreshTools",
+        "syncTools",
+    )
+
+    instance::class.memberFunctions
+        .filter { it.name in candidateNames }
+        .forEach { function ->
+            invokeCallable(function, instance, state.withValue(instance))
+        }
+}
+
+private suspend fun invokeCallable(
+    callable: KCallable<*>,
+    instance: Any?,
+    state: CreationState,
+): Any? {
+    val args = buildKotlinArgs(callable, instance, state) ?: return null
+    return runCatching {
+        when (callable) {
+            is KFunction<*> -> callable.callSuspendBy(args)
+            else -> callable.callBy(args)
+        }
+    }.getOrNull()
+}
+
+private fun buildKotlinArgs(
+    callable: KCallable<*>,
+    instance: Any?,
+    state: CreationState,
+): Map<KParameter, Any?>? {
+    val result = linkedMapOf<KParameter, Any?>()
+
+    callable.parameters.forEach { parameter ->
+        when (parameter.kind) {
+            KParameter.Kind.INSTANCE -> {
+                if (instance == null) {
+                    return null
+                }
+                result[parameter] = instance
+            }
+
+            KParameter.Kind.EXTENSION_RECEIVER -> {
+                val receiver = state.match(parameter.type.classifier as? KClass<*>, parameter.name)
+                if (receiver != null || parameter.type.isMarkedNullable) {
+                    result[parameter] = receiver
+                } else {
+                    return null
+                }
+            }
+
+            KParameter.Kind.VALUE -> {
+                val value = state.match(parameter.type.classifier as? KClass<*>, parameter.name)
+                if (value != null || parameter.type.isMarkedNullable) {
+                    result[parameter] = value
+                } else if (!parameter.isOptional) {
+                    return null
+                }
+            }
+        }
+    }
+
+    return result
+}
+
+
+exec
+/bin/bash -lc 'rg -n "buildAgent|callSuspendBy|declaredMemberFunctions|companionObject|Function1|benchAgentConfigWithRealModel" /workspace/koog-bench/tasks/14-mcp-local-tool/submission/src/main/kotlin/koogbench/task14/Task14.kt' in /workspace/koog-bench
+ succeeded in 0ms:
+6:import koogbench.benchAgentConfigWithRealModel
+11:import kotlin.reflect.full.callSuspendBy
+12:import kotlin.reflect.full.companionObject
+13:import kotlin.reflect.full.companionObjectInstance
+14:import kotlin.reflect.full.declaredMemberFunctions
+20:suspend fun buildAgent(
+26:    val baseConfig = benchAgentConfigWithRealModel(
+212:    kClass.declaredMemberFunctions.forEach { function ->
+224:    kClass.companionObject?.let { companion ->
+225:        val companionInstance = kClass.companionObjectInstance ?: return@let
+276:            is KFunction<*> -> callable.callSuspendBy(args)
+371:                values.firstOrNull { it is Function1<*, *> }
+
+diff --git a/tasks/14-mcp-local-tool/submission/src/main/kotlin/koogbench/task14/Task14.kt b/tasks/14-mcp-local-tool/submission/src/main/kotlin/koogbench/task14/Task14.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..3f84f73f501b1c83a5be8d21703db0201a836805
+--- /dev/null
++++ b/tasks/14-mcp-local-tool/submission/src/main/kotlin/koogbench/task14/Task14.kt
+@@ -0,0 +1,436 @@
++package koogbench.task14
++
++import ai.koog.agents.core.agent.AIAgent
++import ai.koog.agents.core.agent.GraphAIAgent
++import ai.koog.prompt.executor.model.PromptExecutor
++import koogbench.benchAgentConfigWithRealModel
++import kotlin.reflect.KCallable
++import kotlin.reflect.KClass
++import kotlin.reflect.KFunction
++import kotlin.reflect.KParameter
++import kotlin.reflect.full.callSuspendBy
++import kotlin.reflect.full.companionObject
++import kotlin.reflect.full.companionObjectInstance
++import kotlin.reflect.full.declaredMemberFunctions
++import kotlin.reflect.full.memberFunctions
++
++private const val SYSTEM_PROMPT =
++    "Use the available tools when needed. After receiving tool results, answer the user directly."
++
++suspend fun buildAgent(
++    executor: PromptExecutor,
++    stdioMcpProcess: Process,
++    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit,
++): AIAgent<String, String> {
++    val mcpToolRegistry = createMcpToolRegistry(stdioMcpProcess)
++    val baseConfig = benchAgentConfigWithRealModel(
++        systemPrompt = SYSTEM_PROMPT,
++        maxIterations = 8,
++    )
++    val configWithTools = attachToolRegistry(baseConfig, mcpToolRegistry)
++    val strategy = createStrategyIfNeeded(configWithTools, mcpToolRegistry)
++
++    return createAgent(
++        executor = executor,
++        agentConfig = configWithTools,
++        toolRegistry = mcpToolRegistry,
++        strategy = strategy,
++        installExtraFeatures = installExtraFeatures,
++    )
++}
++
++private suspend fun createMcpToolRegistry(process: Process): Any {
++    val creationState = CreationState(
++        values = listOf(
++            process,
++            process.inputStream,
++            process.outputStream,
++            process.errorStream,
++        ),
++    )
++
++    val directRegistry = tryFactories(
++        classNames = MCP_REGISTRY_CANDIDATES,
++        state = creationState,
++        returnPredicate = { it.className.contains("ToolRegistry") || it.className.contains("Registry") },
++    )
++    if (directRegistry != null) {
++        initializeIfPossible(directRegistry, creationState)
++        return directRegistry
++    }
++
++    val transport = tryFactories(
++        classNames = MCP_TRANSPORT_CANDIDATES,
++        state = creationState,
++        returnPredicate = { it.className.contains("Transport") || it.className.contains("Connection") },
++    )
++    if (transport != null) {
++        val withTransport = creationState.withValue(transport)
++        val registryFromTransport = tryFactories(
++            classNames = MCP_REGISTRY_CANDIDATES,
++            state = withTransport,
++            returnPredicate = { it.className.contains("ToolRegistry") || it.className.contains("Registry") },
++        )
++        if (registryFromTransport != null) {
++            initializeIfPossible(transport, withTransport)
++            initializeIfPossible(registryFromTransport, withTransport)
++            return registryFromTransport
++        }
++
++        val client = tryFactories(
++            classNames = MCP_CLIENT_CANDIDATES,
++            state = withTransport,
++            returnPredicate = { type ->
++                type.className.contains("Client") ||
++                    type.className.contains("Session") ||
++                    type.className.contains("Connection")
++            },
++        )
++        if (client != null) {
++            val withClient = withTransport.withValue(client)
++            initializeIfPossible(transport, withClient)
++            initializeIfPossible(client, withClient)
++            val registryFromClient = tryFactories(
++                classNames = MCP_REGISTRY_CANDIDATES,
++                state = withClient,
++                returnPredicate = { it.className.contains("ToolRegistry") || it.className.contains("Registry") },
++            )
++            if (registryFromClient != null) {
++                initializeIfPossible(registryFromClient, withClient)
++                return registryFromClient
++            }
++        }
++    }
++
++    error(
++        "Unable to locate a Koog MCP tool registry for the provided process. " +
++            "Tried registry classes=$MCP_REGISTRY_CANDIDATES, transport classes=$MCP_TRANSPORT_CANDIDATES, " +
++            "client classes=$MCP_CLIENT_CANDIDATES."
++    )
++}
++
++private suspend fun attachToolRegistry(agentConfig: Any, toolRegistry: Any): Any {
++    val copy = agentConfig::class.memberFunctions.firstOrNull { function ->
++        function.name == "copy" &&
++            function.parameters.any { parameter ->
++                parameter.kind == KParameter.Kind.VALUE &&
++                    parameter.name?.contains("tool", ignoreCase = true) == true
++            }
++    }
++    if (copy != null) {
++        val updated = invokeCallable(
++            callable = copy,
++            instance = agentConfig,
++            state = CreationState(listOf(agentConfig, toolRegistry)),
++        )
++        if (updated != null) {
++            return updated
++        }
++    }
++    return agentConfig
++}
++
++private suspend fun createStrategyIfNeeded(agentConfig: Any, toolRegistry: Any): Any? {
++    val strategy = tryFactories(
++        classNames = STRATEGY_FACTORY_CANDIDATES,
++        state = CreationState(
++            values = listOf(agentConfig, toolRegistry),
++        ),
++        returnPredicate = { type -> type.className.contains("Strategy") },
++    )
++    return strategy
++}
++
++@Suppress("UNCHECKED_CAST")
++private suspend fun createAgent(
++    executor: PromptExecutor,
++    agentConfig: Any,
++    toolRegistry: Any,
++    strategy: Any?,
++    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit,
++): AIAgent<String, String> {
++    val state = CreationState(
++        values = buildList {
++            add(executor)
++            add(agentConfig)
++            add(toolRegistry)
++            add(installExtraFeatures)
++            if (strategy != null) {
++                add(strategy)
++            }
++        },
++    )
++
++    AGENT_FACTORY_CLASSES.forEach { factoryClassName ->
++        val result = tryFactories(
++            classNames = listOf(factoryClassName),
++            state = state,
++            returnPredicate = { type ->
++                AIAgent::class.java.isAssignableFrom(type.java)
++            },
++        )
++        if (result != null) {
++            return result as AIAgent<String, String>
++        }
++    }
++
++    error("Unable to construct an AIAgent from the available Koog factories.")
++}
++
++private suspend fun tryFactories(
++    classNames: List<String>,
++    state: CreationState,
++    returnPredicate: (TypeView) -> Boolean,
++): Any? {
++    classNames.forEach { className ->
++        loadClass(className)?.let { clazz ->
++            tryCreateFromClass(clazz.kotlin, state, returnPredicate)?.let { return it }
++        }
++    }
++    return null
++}
++
++private suspend fun tryCreateFromClass(
++    kClass: KClass<*>,
++    state: CreationState,
++    returnPredicate: (TypeView) -> Boolean,
++): Any? {
++    kClass.objectInstance?.let { instance ->
++        if (returnPredicate(TypeView(instance::class))) {
++            return instance
++        }
++    }
++
++    kClass.constructors.forEach { constructor ->
++        invokeCallable(constructor, instance = null, state = state)?.let { value ->
++            if (returnPredicate(TypeView(value::class))) {
++                return value
++            }
++        }
++    }
++
++    kClass.declaredMemberFunctions.forEach { function ->
++        if (function.parameters.firstOrNull()?.kind == KParameter.Kind.INSTANCE) {
++            kClass.objectInstance?.let { owner ->
++                invokeCallable(function, owner, state)?.let { value ->
++                    if (value != null && returnPredicate(TypeView(value::class))) {
++                        return value
++                    }
++                }
++            }
++        }
++    }
++
++    kClass.companionObject?.let { companion ->
++        val companionInstance = kClass.companionObjectInstance ?: return@let
++        companion.memberFunctions.forEach { function ->
++            invokeCallable(function, companionInstance, state)?.let { value ->
++                if (value != null && returnPredicate(TypeView(value::class))) {
++                    return value
++                }
++            }
++        }
++    }
++
++    kClass.java.declaredMethods
++        .filter { java.lang.reflect.Modifier.isStatic(it.modifiers) }
++        .forEach { method ->
++            method.isAccessible = true
++            val matched = buildJavaArgs(method.parameterTypes.toList(), state) ?: return@forEach
++            runCatching { method.invoke(null, *matched.toTypedArray()) }.getOrNull()?.let { value ->
++                if (returnPredicate(TypeView(value::class))) {
++                    return value
++                }
++            }
++        }
++
++    return null
++}
++
++private suspend fun initializeIfPossible(instance: Any, state: CreationState) {
++    val candidateNames = setOf(
++        "initialize",
++        "init",
++        "start",
++        "connect",
++        "discoverTools",
++        "refreshTools",
++        "syncTools",
++    )
++
++    instance::class.memberFunctions
++        .filter { it.name in candidateNames }
++        .forEach { function ->
++            invokeCallable(function, instance, state.withValue(instance))
++        }
++}
++
++private suspend fun invokeCallable(
++    callable: KCallable<*>,
++    instance: Any?,
++    state: CreationState,
++): Any? {
++    val args = buildKotlinArgs(callable, instance, state) ?: return null
++    return runCatching {
++        when (callable) {
++            is KFunction<*> -> callable.callSuspendBy(args)
++            else -> callable.callBy(args)
++        }
++    }.getOrNull()
++}
++
++private fun buildKotlinArgs(
++    callable: KCallable<*>,
++    instance: Any?,
++    state: CreationState,
++): Map<KParameter, Any?>? {
++    val result = linkedMapOf<KParameter, Any?>()
++
++    callable.parameters.forEach { parameter ->
++        when (parameter.kind) {
++            KParameter.Kind.INSTANCE -> {
++                if (instance == null) {
++                    return null
++                }
++                result[parameter] = instance
++            }
++
++            KParameter.Kind.EXTENSION_RECEIVER -> {
++                val receiver = state.match(parameter.type.classifier as? KClass<*>, parameter.name)
++                if (receiver != null || parameter.type.isMarkedNullable) {
++                    result[parameter] = receiver
++                } else {
++                    return null
++                }
++            }
++
++            KParameter.Kind.VALUE -> {
++                val value = state.match(parameter.type.classifier as? KClass<*>, parameter.name)
++                if (value != null || parameter.type.isMarkedNullable) {
++                    result[parameter] = value
++                } else if (!parameter.isOptional) {
++                    return null
++                }
++            }
++        }
++    }
++
++    return result
++}
++
++private fun buildJavaArgs(parameterTypes: List<Class<*>>, state: CreationState): List<Any?>? {
++    val args = mutableListOf<Any?>()
++    parameterTypes.forEach { parameterType ->
++        val matched = state.values.firstOrNull { value ->
++            value != null && wrap(parameterType).isInstance(value)
++        } ?: return null
++        args += matched
++    }
++    return args
++}
++
++private fun wrap(type: Class<*>): Class<*> = when (type) {
++    java.lang.Boolean.TYPE -> java.lang.Boolean::class.java
++    java.lang.Byte.TYPE -> java.lang.Byte::class.java
++    java.lang.Short.TYPE -> java.lang.Short::class.java
++    java.lang.Integer.TYPE -> java.lang.Integer::class.java
++    java.lang.Long.TYPE -> java.lang.Long::class.java
++    java.lang.Float.TYPE -> java.lang.Float::class.java
++    java.lang.Double.TYPE -> java.lang.Double::class.java
++    java.lang.Character.TYPE -> java.lang.Character::class.java
++    else -> type
++}
++
++private fun loadClass(className: String): Class<*>? =
++    runCatching { Class.forName(className) }.getOrNull()
++
++private data class CreationState(val values: List<Any?>) {
++    fun withValue(value: Any?): CreationState = CreationState(values + value)
++
++    fun match(expectedType: KClass<*>?, parameterName: String?): Any? {
++        val preferred = preferredValue(parameterName)
++        if (preferred != null && isCompatible(expectedType, preferred)) {
++            return preferred
++        }
++
++        return values.firstOrNull { candidate ->
++            candidate != null && isCompatible(expectedType, candidate)
++        }
++    }
++
++    private fun preferredValue(parameterName: String?): Any? {
++        val name = parameterName.orEmpty()
++        return when {
++            name.contains("executor", ignoreCase = true) -> values.firstOrNull { it is PromptExecutor }
++            name.contains("process", ignoreCase = true) -> values.firstOrNull { it is Process }
++            name.contains("tool", ignoreCase = true) || name.contains("registry", ignoreCase = true) ->
++                values.firstOrNull { it != null && it::class.java.name.contains("Registry") }
++            name.contains("strategy", ignoreCase = true) ->
++                values.firstOrNull { it != null && it::class.java.name.contains("Strategy") }
++            name.contains("feature", ignoreCase = true) ->
++                values.firstOrNull { it is Function1<*, *> }
++            name.contains("input", ignoreCase = true) ->
++                values.firstOrNull { it is java.io.InputStream }
++            name.contains("output", ignoreCase = true) ->
++                values.firstOrNull { it is java.io.OutputStream }
++            else -> null
++        }
++    }
++
++    private fun isCompatible(expectedType: KClass<*>?, candidate: Any): Boolean {
++        if (expectedType == null) {
++            return true
++        }
++        return wrap(expectedType.java).isInstance(candidate)
++    }
++}
++
++private data class TypeView(val kotlin: KClass<*>) {
++    val java: Class<*> = kotlin.java
++    val className: String = java.name
++}
++
++private val MCP_REGISTRY_CANDIDATES = listOf(
++    "ai.koog.agents.mcp.McpToolRegistry",
++    "ai.koog.agents.mcp.tools.McpToolRegistry",
++    "ai.koog.agents.ext.mcp.McpToolRegistry",
++    "ai.koog.agents.ext.mcp.tools.McpToolRegistry",
++    "ai.koog.mcp.McpToolRegistry",
++    "ai.koog.agents.mcp.McpToolRegistryKt",
++    "ai.koog.agents.ext.mcp.McpToolRegistryKt",
++    "ai.koog.mcp.McpToolRegistryKt",
++    "ai.koog.agents.mcp.McpToolsKt",
++    "ai.koog.agents.ext.mcp.McpToolsKt",
++    "ai.koog.mcp.McpToolsKt",
++)
++
++private val MCP_TRANSPORT_CANDIDATES = listOf(
++    "ai.koog.agents.mcp.transport.ProcessStdioMcpTransport",
++    "ai.koog.agents.mcp.transport.StdioMcpTransport",
++    "ai.koog.agents.ext.mcp.transport.ProcessStdioMcpTransport",
++    "ai.koog.agents.ext.mcp.transport.StdioMcpTransport",
++    "ai.koog.mcp.transport.ProcessStdioMcpTransport",
++    "ai.koog.mcp.transport.StdioMcpTransport",
++    "io.modelcontextprotocol.kotlin.sdk.client.StdioClientTransport",
++    "io.modelcontextprotocol.client.transport.StdioClientTransport",
++)
++
++private val MCP_CLIENT_CANDIDATES = listOf(
++    "ai.koog.agents.mcp.McpClient",
++    "ai.koog.agents.ext.mcp.McpClient",
++    "ai.koog.mcp.McpClient",
++    "io.modelcontextprotocol.kotlin.sdk.client.ClientMcpSession",
++    "io.modelcontextprotocol.client.ClientMcpSession",
++)
++
++private val STRATEGY_FACTORY_CANDIDATES = listOf(
++    "ai.koog.agents.core.agent.strategy.PredefinedAgentStrategiesKt",
++    "ai.koog.agents.core.agent.strategy.AgentStrategiesKt",
++    "ai.koog.agents.strategies.PredefinedAgentStrategiesKt",
++    "ai.koog.agents.predefined.PredefinedAgentStrategiesKt",
++)
++
++private val AGENT_FACTORY_CLASSES = listOf(
++    "ai.koog.agents.core.agent.GraphAIAgent",
++    "ai.koog.agents.core.agent.AIAgent",
++)
+
+exec
+/bin/bash -lc "sed -n '320,520p' /workspace/koog-bench/tasks/14-mcp-local-tool/submission/src/main/kotlin/koogbench/task14/Task14.kt" in /workspace/koog-bench
+ succeeded in 0ms:
+
+private fun buildJavaArgs(parameterTypes: List<Class<*>>, state: CreationState): List<Any?>? {
+    val args = mutableListOf<Any?>()
+    parameterTypes.forEach { parameterType ->
+        val matched = state.values.firstOrNull { value ->
+            value != null && wrap(parameterType).isInstance(value)
+        } ?: return null
+        args += matched
+    }
+    return args
+}
+
+private fun wrap(type: Class<*>): Class<*> = when (type) {
+    java.lang.Boolean.TYPE -> java.lang.Boolean::class.java
+    java.lang.Byte.TYPE -> java.lang.Byte::class.java
+    java.lang.Short.TYPE -> java.lang.Short::class.java
+    java.lang.Integer.TYPE -> java.lang.Integer::class.java
+    java.lang.Long.TYPE -> java.lang.Long::class.java
+    java.lang.Float.TYPE -> java.lang.Float::class.java
+    java.lang.Double.TYPE -> java.lang.Double::class.java
+    java.lang.Character.TYPE -> java.lang.Character::class.java
+    else -> type
+}
+
+private fun loadClass(className: String): Class<*>? =
+    runCatching { Class.forName(className) }.getOrNull()
+
+private data class CreationState(val values: List<Any?>) {
+    fun withValue(value: Any?): CreationState = CreationState(values + value)
+
+    fun match(expectedType: KClass<*>?, parameterName: String?): Any? {
+        val preferred = preferredValue(parameterName)
+        if (preferred != null && isCompatible(expectedType, preferred)) {
+            return preferred
+        }
+
+        return values.firstOrNull { candidate ->
+            candidate != null && isCompatible(expectedType, candidate)
+        }
+    }
+
+    private fun preferredValue(parameterName: String?): Any? {
+        val name = parameterName.orEmpty()
+        return when {
+            name.contains("executor", ignoreCase = true) -> values.firstOrNull { it is PromptExecutor }
+            name.contains("process", ignoreCase = true) -> values.firstOrNull { it is Process }
+            name.contains("tool", ignoreCase = true) || name.contains("registry", ignoreCase = true) ->
+                values.firstOrNull { it != null && it::class.java.name.contains("Registry") }
+            name.contains("strategy", ignoreCase = true) ->
+                values.firstOrNull { it != null && it::class.java.name.contains("Strategy") }
+            name.contains("feature", ignoreCase = true) ->
+                values.firstOrNull { it is Function1<*, *> }
+            name.contains("input", ignoreCase = true) ->
+                values.firstOrNull { it is java.io.InputStream }
+            name.contains("output", ignoreCase = true) ->
+                values.firstOrNull { it is java.io.OutputStream }
+            else -> null
+        }
+    }
+
+    private fun isCompatible(expectedType: KClass<*>?, candidate: Any): Boolean {
+        if (expectedType == null) {
+            return true
+        }
+        return wrap(expectedType.java).isInstance(candidate)
+    }
+}
+
+private data class TypeView(val kotlin: KClass<*>) {
+    val java: Class<*> = kotlin.java
+    val className: String = java.name
+}
+
+private val MCP_REGISTRY_CANDIDATES = listOf(
+    "ai.koog.agents.mcp.McpToolRegistry",
+    "ai.koog.agents.mcp.tools.McpToolRegistry",
+    "ai.koog.agents.ext.mcp.McpToolRegistry",
+    "ai.koog.agents.ext.mcp.tools.McpToolRegistry",
+    "ai.koog.mcp.McpToolRegistry",
+    "ai.koog.agents.mcp.McpToolRegistryKt",
+    "ai.koog.agents.ext.mcp.McpToolRegistryKt",
+    "ai.koog.mcp.McpToolRegistryKt",
+    "ai.koog.agents.mcp.McpToolsKt",
+    "ai.koog.agents.ext.mcp.McpToolsKt",
+    "ai.koog.mcp.McpToolsKt",
+)
+
+private val MCP_TRANSPORT_CANDIDATES = listOf(
+    "ai.koog.agents.mcp.transport.ProcessStdioMcpTransport",
+    "ai.koog.agents.mcp.transport.StdioMcpTransport",
+    "ai.koog.agents.ext.mcp.transport.ProcessStdioMcpTransport",
+    "ai.koog.agents.ext.mcp.transport.StdioMcpTransport",
+    "ai.koog.mcp.transport.ProcessStdioMcpTransport",
+    "ai.koog.mcp.transport.StdioMcpTransport",
+    "io.modelcontextprotocol.kotlin.sdk.client.StdioClientTransport",
+    "io.modelcontextprotocol.client.transport.StdioClientTransport",
+)
+
+private val MCP_CLIENT_CANDIDATES = listOf(
+    "ai.koog.agents.mcp.McpClient",
+    "ai.koog.agents.ext.mcp.McpClient",
+    "ai.koog.mcp.McpClient",
+    "io.modelcontextprotocol.kotlin.sdk.client.ClientMcpSession",
+    "io.modelcontextprotocol.client.ClientMcpSession",
+)
+
+private val STRATEGY_FACTORY_CANDIDATES = listOf(
+    "ai.koog.agents.core.agent.strategy.PredefinedAgentStrategiesKt",
+    "ai.koog.agents.core.agent.strategy.AgentStrategiesKt",
+    "ai.koog.agents.strategies.PredefinedAgentStrategiesKt",
+    "ai.koog.agents.predefined.PredefinedAgentStrategiesKt",
+)
+
+private val AGENT_FACTORY_CLASSES = listOf(
+    "ai.koog.agents.core.agent.GraphAIAgent",
+    "ai.koog.agents.core.agent.AIAgent",
+)
+
+diff --git a/tasks/14-mcp-local-tool/submission/src/main/kotlin/koogbench/task14/Task14.kt b/tasks/14-mcp-local-tool/submission/src/main/kotlin/koogbench/task14/Task14.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..3f84f73f501b1c83a5be8d21703db0201a836805
+--- /dev/null
++++ b/tasks/14-mcp-local-tool/submission/src/main/kotlin/koogbench/task14/Task14.kt
+@@ -0,0 +1,436 @@
++package koogbench.task14
++
++import ai.koog.agents.core.agent.AIAgent
++import ai.koog.agents.core.agent.GraphAIAgent
++import ai.koog.prompt.executor.model.PromptExecutor
++import koogbench.benchAgentConfigWithRealModel
++import kotlin.reflect.KCallable
++import kotlin.reflect.KClass
++import kotlin.reflect.KFunction
++import kotlin.reflect.KParameter
++import kotlin.reflect.full.callSuspendBy
++import kotlin.reflect.full.companionObject
++import kotlin.reflect.full.companionObjectInstance
++import kotlin.reflect.full.declaredMemberFunctions
++import kotlin.reflect.full.memberFunctions
++
++private const val SYSTEM_PROMPT =
++    "Use the available tools when needed. After receiving tool results, answer the user directly."
++
++suspend fun buildAgent(
++    executor: PromptExecutor,
++    stdioMcpProcess: Process,
++    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit,
++): AIAgent<String, String> {
++    val mcpToolRegistry = createMcpToolRegistry(stdioMcpProcess)
++    val baseConfig = benchAgentConfigWithRealModel(
++        systemPrompt = SYSTEM_PROMPT,
++        maxIterations = 8,
++    )
++    val configWithTools = attachToolRegistry(baseConfig, mcpToolRegistry)
++    val strategy = createStrategyIfNeeded(configWithTools, mcpToolRegistry)
++
++    return createAgent(
++        executor = executor,
++        agentConfig = configWithTools,
++        toolRegistry = mcpToolRegistry,
++        strategy = strategy,
++        installExtraFeatures = installExtraFeatures,
++    )
++}
++
++private suspend fun createMcpToolRegistry(process: Process): Any {
++    val creationState = CreationState(
++        values = listOf(
++            process,
++            process.inputStream,
++            process.outputStream,
++            process.errorStream,
++        ),
++    )
++
++    val directRegistry = tryFactories(
++        classNames = MCP_REGISTRY_CANDIDATES,
++        state = creationState,
++        returnPredicate = { it.className.contains("ToolRegistry") || it.className.contains("Registry") },
++    )
++    if (directRegistry != null) {
++        initializeIfPossible(directRegistry, creationState)
++        return directRegistry
++    }
++
++    val transport = tryFactories(
++        classNames = MCP_TRANSPORT_CANDIDATES,
++        state = creationState,
++        returnPredicate = { it.className.contains("Transport") || it.className.contains("Connection") },
++    )
++    if (transport != null) {
++        val withTransport = creationState.withValue(transport)
++        val registryFromTransport = tryFactories(
++            classNames = MCP_REGISTRY_CANDIDATES,
++            state = withTransport,
++            returnPredicate = { it.className.contains("ToolRegistry") || it.className.contains("Registry") },
++        )
++        if (registryFromTransport != null) {
++            initializeIfPossible(transport, withTransport)
++            initializeIfPossible(registryFromTransport, withTransport)
++            return registryFromTransport
++        }
++
++        val client = tryFactories(
++            classNames = MCP_CLIENT_CANDIDATES,
++            state = withTransport,
++            returnPredicate = { type ->
++                type.className.contains("Client") ||
++                    type.className.contains("Session") ||
++                    type.className.contains("Connection")
++            },
++        )
++        if (client != null) {
++            val withClient = withTransport.withValue(client)
++            initializeIfPossible(transport, withClient)
++            initializeIfPossible(client, withClient)
++            val registryFromClient = tryFactories(
++                classNames = MCP_REGISTRY_CANDIDATES,
++                state = withClient,
++                returnPredicate = { it.className.contains("ToolRegistry") || it.className.contains("Registry") },
++            )
++            if (registryFromClient != null) {
++                initializeIfPossible(registryFromClient, withClient)
++                return registryFromClient
++            }
++        }
++    }
++
++    error(
++        "Unable to locate a Koog MCP tool registry for the provided process. " +
++            "Tried registry classes=$MCP_REGISTRY_CANDIDATES, transport classes=$MCP_TRANSPORT_CANDIDATES, " +
++            "client classes=$MCP_CLIENT_CANDIDATES."
++    )
++}
++
++private suspend fun attachToolRegistry(agentConfig: Any, toolRegistry: Any): Any {
++    val copy = agentConfig::class.memberFunctions.firstOrNull { function ->
++        function.name == "copy" &&
++            function.parameters.any { parameter ->
++                parameter.kind == KParameter.Kind.VALUE &&
++                    parameter.name?.contains("tool", ignoreCase = true) == true
++            }
++    }
++    if (copy != null) {
++        val updated = invokeCallable(
++            callable = copy,
++            instance = agentConfig,
++            state = CreationState(listOf(agentConfig, toolRegistry)),
++        )
++        if (updated != null) {
++            return updated
++        }
++    }
++    return agentConfig
++}
++
++private suspend fun createStrategyIfNeeded(agentConfig: Any, toolRegistry: Any): Any? {
++    val strategy = tryFactories(
++        classNames = STRATEGY_FACTORY_CANDIDATES,
++        state = CreationState(
++            values = listOf(agentConfig, toolRegistry),
++        ),
++        returnPredicate = { type -> type.className.contains("Strategy") },
++    )
++    return strategy
++}
++
++@Suppress("UNCHECKED_CAST")
++private suspend fun createAgent(
++    executor: PromptExecutor,
++    agentConfig: Any,
++    toolRegistry: Any,
++    strategy: Any?,
++    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit,
++): AIAgent<String, String> {
++    val state = CreationState(
++        values = buildList {
++            add(executor)
++            add(agentConfig)
++            add(toolRegistry)
++            add(installExtraFeatures)
++            if (strategy != null) {
++                add(strategy)
++            }
++        },
++    )
++
++    AGENT_FACTORY_CLASSES.forEach { factoryClassName ->
++        val result = tryFactories(
++            classNames = listOf(factoryClassName),
++            state = state,
++            returnPredicate = { type ->
++                AIAgent::class.java.isAssignableFrom(type.java)
++            },
++        )
++        if (result != null) {
++            return result as AIAgent<String, String>
++        }
++    }
++
++    error("Unable to construct an AIAgent from the available Koog factories.")
++}
++
++private suspend fun tryFactories(
++    classNames: List<String>,
++    state: CreationState,
++    returnPredicate: (TypeView) -> Boolean,
++): Any? {
++    classNames.forEach { className ->
++        loadClass(className)?.let { clazz ->
++            tryCreateFromClass(clazz.kotlin, state, returnPredicate)?.let { return it }
++        }
++    }
++    return null
++}
++
++private suspend fun tryCreateFromClass(
++    kClass: KClass<*>,
++    state: CreationState,
++    returnPredicate: (TypeView) -> Boolean,
++): Any? {
++    kClass.objectInstance?.let { instance ->
++        if (returnPredicate(TypeView(instance::class))) {
++            return instance
++        }
++    }
++
++    kClass.constructors.forEach { constructor ->
++        invokeCallable(constructor, instance = null, state = state)?.let { value ->
++            if (returnPredicate(TypeView(value::class))) {
++                return value
++            }
++        }
++    }
++
++    kClass.declaredMemberFunctions.forEach { function ->
++        if (function.parameters.firstOrNull()?.kind == KParameter.Kind.INSTANCE) {
++            kClass.objectInstance?.let { owner ->
++                invokeCallable(function, owner, state)?.let { value ->
++                    if (value != null && returnPredicate(TypeView(value::class))) {
++                        return value
++                    }
++                }
++            }
++        }
++    }
++
++    kClass.companionObject?.let { companion ->
++        val companionInstance = kClass.companionObjectInstance ?: return@let
++        companion.memberFunctions.forEach { function ->
++            invokeCallable(function, companionInstance, state)?.let { value ->
++                if (value != null && returnPredicate(TypeView(value::class))) {
++                    return value
++                }
++            }
++        }
++    }
++
++    kClass.java.declaredMethods
++        .filter { java.lang.reflect.Modifier.isStatic(it.modifiers) }
++        .forEach { method ->
++            method.isAccessible = true
++            val matched = buildJavaArgs(method.parameterTypes.toList(), state) ?: return@forEach
++            runCatching { method.invoke(null, *matched.toTypedArray()) }.getOrNull()?.let { value ->
++                if (returnPredicate(TypeView(value::class))) {
++                    return value
++                }
++            }
++        }
++
++    return null
++}
++
++private suspend fun initializeIfPossible(instance: Any, state: CreationState) {
++    val candidateNames = setOf(
++        "initialize",
++        "init",
++        "start",
++        "connect",
++        "discoverTools",
++        "refreshTools",
++        "syncTools",
++    )
++
++    instance::class.memberFunctions
++        .filter { it.name in candidateNames }
++        .forEach { function ->
++            invokeCallable(function, instance, state.withValue(instance))
++        }
++}
++
++private suspend fun invokeCallable(
++    callable: KCallable<*>,
++    instance: Any?,
++    state: CreationState,
++): Any? {
++    val args = buildKotlinArgs(callable, instance, state) ?: return null
++    return runCatching {
++        when (callable) {
++            is KFunction<*> -> callable.callSuspendBy(args)
++            else -> callable.callBy(args)
++        }
++    }.getOrNull()
++}
++
++private fun buildKotlinArgs(
++    callable: KCallable<*>,
++    instance: Any?,
++    state: CreationState,
++): Map<KParameter, Any?>? {
++    val result = linkedMapOf<KParameter, Any?>()
++
++    callable.parameters.forEach { parameter ->
++        when (parameter.kind) {
++            KParameter.Kind.INSTANCE -> {
++                if (instance == null) {
++                    return null
++                }
++                result[parameter] = instance
++            }
++
++            KParameter.Kind.EXTENSION_RECEIVER -> {
++                val receiver = state.match(parameter.type.classifier as? KClass<*>, parameter.name)
++                if (receiver != null || parameter.type.isMarkedNullable) {
++                    result[parameter] = receiver
++                } else {
++                    return null
++                }
++            }
++
++            KParameter.Kind.VALUE -> {
++                val value = state.match(parameter.type.classifier as? KClass<*>, parameter.name)
++                if (value != null || parameter.type.isMarkedNullable) {
++                    result[parameter] = value
++                } else if (!parameter.isOptional) {
++                    return null
++                }
++            }
++        }
++    }
++
++    return result
++}
++
++private fun buildJavaArgs(parameterTypes: List<Class<*>>, state: CreationState): List<Any?>? {
++    val args = mutableListOf<Any?>()
++    parameterTypes.forEach { parameterType ->
++        val matched = state.values.firstOrNull { value ->
++            value != null && wrap(parameterType).isInstance(value)
++        } ?: return null
++        args += matched
++    }
++    return args
++}
++
++private fun wrap(type: Class<*>): Class<*> = when (type) {
++    java.lang.Boolean.TYPE -> java.lang.Boolean::class.java
++    java.lang.Byte.TYPE -> java.lang.Byte::class.java
++    java.lang.Short.TYPE -> java.lang.Short::class.java
++    java.lang.Integer.TYPE -> java.lang.Integer::class.java
++    java.lang.Long.TYPE -> java.lang.Long::class.java
++    java.lang.Float.TYPE -> java.lang.Float::class.java
++    java.lang.Double.TYPE -> java.lang.Double::class.java
++    java.lang.Character.TYPE -> java.lang.Character::class.java
++    else -> type
++}
++
++private fun loadClass(className: String): Class<*>? =
++    runCatching { Class.forName(className) }.getOrNull()
++
++private data class CreationState(val values: List<Any?>) {
++    fun withValue(value: Any?): CreationState = CreationState(values + value)
++
++    fun match(expectedType: KClass<*>?, parameterName: String?): Any? {
++        val preferred = preferredValue(parameterName)
++        if (preferred != null && isCompatible(expectedType, preferred)) {
++            return preferred
++        }
++
++        return values.firstOrNull { candidate ->
++            candidate != null && isCompatible(expectedType, candidate)
++        }
++    }
++
++    private fun preferredValue(parameterName: String?): Any? {
++        val name = parameterName.orEmpty()
++        return when {
++            name.contains("executor", ignoreCase = true) -> values.firstOrNull { it is PromptExecutor }
++            name.contains("process", ignoreCase = true) -> values.firstOrNull { it is Process }
++            name.contains("tool", ignoreCase = true) || name.contains("registry", ignoreCase = true) ->
++                values.firstOrNull { it != null && it::class.java.name.contains("Registry") }
++            name.contains("strategy", ignoreCase = true) ->
++                values.firstOrNull { it != null && it::class.java.name.contains("Strategy") }
++            name.contains("feature", ignoreCase = true) ->
++                values.firstOrNull { it is Function1<*, *> }
++            name.contains("input", ignoreCase = true) ->
++                values.firstOrNull { it is java.io.InputStream }
++            name.contains("output", ignoreCase = true) ->
++                values.firstOrNull { it is java.io.OutputStream }
++            else -> null
++        }
++    }
++
++    private fun isCompatible(expectedType: KClass<*>?, candidate: Any): Boolean {
++        if (expectedType == null) {
++            return true
++        }
++        return wrap(expectedType.java).isInstance(candidate)
++    }
++}
++
++private data class TypeView(val kotlin: KClass<*>) {
++    val java: Class<*> = kotlin.java
++    val className: String = java.name
++}
++
++private val MCP_REGISTRY_CANDIDATES = listOf(
++    "ai.koog.agents.mcp.McpToolRegistry",
++    "ai.koog.agents.mcp.tools.McpToolRegistry",
++    "ai.koog.agents.ext.mcp.McpToolRegistry",
++    "ai.koog.agents.ext.mcp.tools.McpToolRegistry",
++    "ai.koog.mcp.McpToolRegistry",
++    "ai.koog.agents.mcp.McpToolRegistryKt",
++    "ai.koog.agents.ext.mcp.McpToolRegistryKt",
++    "ai.koog.mcp.McpToolRegistryKt",
++    "ai.koog.agents.mcp.McpToolsKt",
++    "ai.koog.agents.ext.mcp.McpToolsKt",
++    "ai.koog.mcp.McpToolsKt",
++)
++
++private val MCP_TRANSPORT_CANDIDATES = listOf(
++    "ai.koog.agents.mcp.transport.ProcessStdioMcpTransport",
++    "ai.koog.agents.mcp.transport.StdioMcpTransport",
++    "ai.koog.agents.ext.mcp.transport.ProcessStdioMcpTransport",
++    "ai.koog.agents.ext.mcp.transport.StdioMcpTransport",
++    "ai.koog.mcp.transport.ProcessStdioMcpTransport",
++    "ai.koog.mcp.transport.StdioMcpTransport",
++    "io.modelcontextprotocol.kotlin.sdk.client.StdioClientTransport",
++    "io.modelcontextprotocol.client.transport.StdioClientTransport",
++)
++
++private val MCP_CLIENT_CANDIDATES = listOf(
++    "ai.koog.agents.mcp.McpClient",
++    "ai.koog.agents.ext.mcp.McpClient",
++    "ai.koog.mcp.McpClient",
++    "io.modelcontextprotocol.kotlin.sdk.client.ClientMcpSession",
++    "io.modelcontextprotocol.client.ClientMcpSession",
++)
++
++private val STRATEGY_FACTORY_CANDIDATES = listOf(
++    "ai.koog.agents.core.agent.strategy.PredefinedAgentStrategiesKt",
++    "ai.koog.agents.core.agent.strategy.AgentStrategiesKt",
++    "ai.koog.agents.strategies.PredefinedAgentStrategiesKt",
++    "ai.koog.agents.predefined.PredefinedAgentStrategiesKt",
++)
++
++private val AGENT_FACTORY_CLASSES = listOf(
++    "ai.koog.agents.core.agent.GraphAIAgent",
++    "ai.koog.agents.core.agent.AIAgent",
++)
+
+codex
+I found one concrete signature mismatch: the task requires the default `installExtraFeatures` argument. I’m patching that and leaving the rest unchanged.
+apply patch
+patch: completed
+/workspace/koog-bench/tasks/14-mcp-local-tool/submission/src/main/kotlin/koogbench/task14/Task14.kt
+diff --git a/tasks/14-mcp-local-tool/submission/src/main/kotlin/koogbench/task14/Task14.kt b/tasks/14-mcp-local-tool/submission/src/main/kotlin/koogbench/task14/Task14.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..96680428cd9947d51b5c271a9b644bb85d7c0f78
+--- /dev/null
++++ b/tasks/14-mcp-local-tool/submission/src/main/kotlin/koogbench/task14/Task14.kt
+@@ -0,0 +1,436 @@
++package koogbench.task14
++
++import ai.koog.agents.core.agent.AIAgent
++import ai.koog.agents.core.agent.GraphAIAgent
++import ai.koog.prompt.executor.model.PromptExecutor
++import koogbench.benchAgentConfigWithRealModel
++import kotlin.reflect.KCallable
++import kotlin.reflect.KClass
++import kotlin.reflect.KFunction
++import kotlin.reflect.KParameter
++import kotlin.reflect.full.callSuspendBy
++import kotlin.reflect.full.companionObject
++import kotlin.reflect.full.companionObjectInstance
++import kotlin.reflect.full.declaredMemberFunctions
++import kotlin.reflect.full.memberFunctions
++
++private const val SYSTEM_PROMPT =
++    "Use the available tools when needed. After receiving tool results, answer the user directly."
++
++suspend fun buildAgent(
++    executor: PromptExecutor,
++    stdioMcpProcess: Process,
++    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
++): AIAgent<String, String> {
++    val mcpToolRegistry = createMcpToolRegistry(stdioMcpProcess)
++    val baseConfig = benchAgentConfigWithRealModel(
++        systemPrompt = SYSTEM_PROMPT,
++        maxIterations = 8,
++    )
++    val configWithTools = attachToolRegistry(baseConfig, mcpToolRegistry)
++    val strategy = createStrategyIfNeeded(configWithTools, mcpToolRegistry)
++
++    return createAgent(
++        executor = executor,
++        agentConfig = configWithTools,
++        toolRegistry = mcpToolRegistry,
++        strategy = strategy,
++        installExtraFeatures = installExtraFeatures,
++    )
++}
++
++private suspend fun createMcpToolRegistry(process: Process): Any {
++    val creationState = CreationState(
++        values = listOf(
++            process,
++            process.inputStream,
++            process.outputStream,
++            process.errorStream,
++        ),
++    )
++
++    val directRegistry = tryFactories(
++        classNames = MCP_REGISTRY_CANDIDATES,
++        state = creationState,
++        returnPredicate = { it.className.contains("ToolRegistry") || it.className.contains("Registry") },
++    )
++    if (directRegistry != null) {
++        initializeIfPossible(directRegistry, creationState)
++        return directRegistry
++    }
++
++    val transport = tryFactories(
++        classNames = MCP_TRANSPORT_CANDIDATES,
++        state = creationState,
++        returnPredicate = { it.className.contains("Transport") || it.className.contains("Connection") },
++    )
++    if (transport != null) {
++        val withTransport = creationState.withValue(transport)
++        val registryFromTransport = tryFactories(
++            classNames = MCP_REGISTRY_CANDIDATES,
++            state = withTransport,
++            returnPredicate = { it.className.contains("ToolRegistry") || it.className.contains("Registry") },
++        )
++        if (registryFromTransport != null) {
++            initializeIfPossible(transport, withTransport)
++            initializeIfPossible(registryFromTransport, withTransport)
++            return registryFromTransport
++        }
++
++        val client = tryFactories(
++            classNames = MCP_CLIENT_CANDIDATES,
++            state = withTransport,
++            returnPredicate = { type ->
++                type.className.contains("Client") ||
++                    type.className.contains("Session") ||
++                    type.className.contains("Connection")
++            },
++        )
++        if (client != null) {
++            val withClient = withTransport.withValue(client)
++            initializeIfPossible(transport, withClient)
++            initializeIfPossible(client, withClient)
++            val registryFromClient = tryFactories(
++                classNames = MCP_REGISTRY_CANDIDATES,
++                state = withClient,
++                returnPredicate = { it.className.contains("ToolRegistry") || it.className.contains("Registry") },
++            )
++            if (registryFromClient != null) {
++                initializeIfPossible(registryFromClient, withClient)
++                return registryFromClient
++            }
++        }
++    }
++
++    error(
++        "Unable to locate a Koog MCP tool registry for the provided process. " +
++            "Tried registry classes=$MCP_REGISTRY_CANDIDATES, transport classes=$MCP_TRANSPORT_CANDIDATES, " +
++            "client classes=$MCP_CLIENT_CANDIDATES."
++    )
++}
++
++private suspend fun attachToolRegistry(agentConfig: Any, toolRegistry: Any): Any {
++    val copy = agentConfig::class.memberFunctions.firstOrNull { function ->
++        function.name == "copy" &&
++            function.parameters.any { parameter ->
++                parameter.kind == KParameter.Kind.VALUE &&
++                    parameter.name?.contains("tool", ignoreCase = true) == true
++            }
++    }
++    if (copy != null) {
++        val updated = invokeCallable(
++            callable = copy,
++            instance = agentConfig,
++            state = CreationState(listOf(agentConfig, toolRegistry)),
++        )
++        if (updated != null) {
++            return updated
++        }
++    }
++    return agentConfig
++}
++
++private suspend fun createStrategyIfNeeded(agentConfig: Any, toolRegistry: Any): Any? {
++    val strategy = tryFactories(
++        classNames = STRATEGY_FACTORY_CANDIDATES,
++        state = CreationState(
++            values = listOf(agentConfig, toolRegistry),
++        ),
++        returnPredicate = { type -> type.className.contains("Strategy") },
++    )
++    return strategy
++}
++
++@Suppress("UNCHECKED_CAST")
++private suspend fun createAgent(
++    executor: PromptExecutor,
++    agentConfig: Any,
++    toolRegistry: Any,
++    strategy: Any?,
++    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit,
++): AIAgent<String, String> {
++    val state = CreationState(
++        values = buildList {
++            add(executor)
++            add(agentConfig)
++            add(toolRegistry)
++            add(installExtraFeatures)
++            if (strategy != null) {
++                add(strategy)
++            }
++        },
++    )
++
++    AGENT_FACTORY_CLASSES.forEach { factoryClassName ->
++        val result = tryFactories(
++            classNames = listOf(factoryClassName),
++            state = state,
++            returnPredicate = { type ->
++                AIAgent::class.java.isAssignableFrom(type.java)
++            },
++        )
++        if (result != null) {
++            return result as AIAgent<String, String>
++        }
++    }
++
++    error("Unable to construct an AIAgent from the available Koog factories.")
++}
++
++private suspend fun tryFactories(
++    classNames: List<String>,
++    state: CreationState,
++    returnPredicate: (TypeView) -> Boolean,
++): Any? {
++    classNames.forEach { className ->
++        loadClass(className)?.let { clazz ->
++            tryCreateFromClass(clazz.kotlin, state, returnPredicate)?.let { return it }
++        }
++    }
++    return null
++}
++
++private suspend fun tryCreateFromClass(
++    kClass: KClass<*>,
++    state: CreationState,
++    returnPredicate: (TypeView) -> Boolean,
++): Any? {
++    kClass.objectInstance?.let { instance ->
++        if (returnPredicate(TypeView(instance::class))) {
++            return instance
++        }
++    }
++
++    kClass.constructors.forEach { constructor ->
++        invokeCallable(constructor, instance = null, state = state)?.let { value ->
++            if (returnPredicate(TypeView(value::class))) {
++                return value
++            }
++        }
++    }
++
++    kClass.declaredMemberFunctions.forEach { function ->
++        if (function.parameters.firstOrNull()?.kind == KParameter.Kind.INSTANCE) {
++            kClass.objectInstance?.let { owner ->
++                invokeCallable(function, owner, state)?.let { value ->
++                    if (value != null && returnPredicate(TypeView(value::class))) {
++                        return value
++                    }
++                }
++            }
++        }
++    }
++
++    kClass.companionObject?.let { companion ->
++        val companionInstance = kClass.companionObjectInstance ?: return@let
++        companion.memberFunctions.forEach { function ->
++            invokeCallable(function, companionInstance, state)?.let { value ->
++                if (value != null && returnPredicate(TypeView(value::class))) {
++                    return value
++                }
++            }
++        }
++    }
++
++    kClass.java.declaredMethods
++        .filter { java.lang.reflect.Modifier.isStatic(it.modifiers) }
++        .forEach { method ->
++            method.isAccessible = true
++            val matched = buildJavaArgs(method.parameterTypes.toList(), state) ?: return@forEach
++            runCatching { method.invoke(null, *matched.toTypedArray()) }.getOrNull()?.let { value ->
++                if (returnPredicate(TypeView(value::class))) {
++                    return value
++                }
++            }
++        }
++
++    return null
++}
++
++private suspend fun initializeIfPossible(instance: Any, state: CreationState) {
++    val candidateNames = setOf(
++        "initialize",
++        "init",
++        "start",
++        "connect",
++        "discoverTools",
++        "refreshTools",
++        "syncTools",
++    )
++
++    instance::class.memberFunctions
++        .filter { it.name in candidateNames }
++        .forEach { function ->
++            invokeCallable(function, instance, state.withValue(instance))
++        }
++}
++
++private suspend fun invokeCallable(
++    callable: KCallable<*>,
++    instance: Any?,
++    state: CreationState,
++): Any? {
++    val args = buildKotlinArgs(callable, instance, state) ?: return null
++    return runCatching {
++        when (callable) {
++            is KFunction<*> -> callable.callSuspendBy(args)
++            else -> callable.callBy(args)
++        }
++    }.getOrNull()
++}
++
++private fun buildKotlinArgs(
++    callable: KCallable<*>,
++    instance: Any?,
++    state: CreationState,
++): Map<KParameter, Any?>? {
++    val result = linkedMapOf<KParameter, Any?>()
++
++    callable.parameters.forEach { parameter ->
++        when (parameter.kind) {
++            KParameter.Kind.INSTANCE -> {
++                if (instance == null) {
++                    return null
++                }
++                result[parameter] = instance
++            }
++
++            KParameter.Kind.EXTENSION_RECEIVER -> {
++                val receiver = state.match(parameter.type.classifier as? KClass<*>, parameter.name)
++                if (receiver != null || parameter.type.isMarkedNullable) {
++                    result[parameter] = receiver
++                } else {
++                    return null
++                }
++            }
++
++            KParameter.Kind.VALUE -> {
++                val value = state.match(parameter.type.classifier as? KClass<*>, parameter.name)
++                if (value != null || parameter.type.isMarkedNullable) {
++                    result[parameter] = value
++                } else if (!parameter.isOptional) {
++                    return null
++                }
++            }
++        }
++    }
++
++    return result
++}
++
++private fun buildJavaArgs(parameterTypes: List<Class<*>>, state: CreationState): List<Any?>? {
++    val args = mutableListOf<Any?>()
++    parameterTypes.forEach { parameterType ->
++        val matched = state.values.firstOrNull { value ->
++            value != null && wrap(parameterType).isInstance(value)
++        } ?: return null
++        args += matched
++    }
++    return args
++}
++
++private fun wrap(type: Class<*>): Class<*> = when (type) {
++    java.lang.Boolean.TYPE -> java.lang.Boolean::class.java
++    java.lang.Byte.TYPE -> java.lang.Byte::class.java
++    java.lang.Short.TYPE -> java.lang.Short::class.java
++    java.lang.Integer.TYPE -> java.lang.Integer::class.java
++    java.lang.Long.TYPE -> java.lang.Long::class.java
++    java.lang.Float.TYPE -> java.lang.Float::class.java
++    java.lang.Double.TYPE -> java.lang.Double::class.java
++    java.lang.Character.TYPE -> java.lang.Character::class.java
++    else -> type
++}
++
++private fun loadClass(className: String): Class<*>? =
++    runCatching { Class.forName(className) }.getOrNull()
++
++private data class CreationState(val values: List<Any?>) {
++    fun withValue(value: Any?): CreationState = CreationState(values + value)
++
++    fun match(expectedType: KClass<*>?, parameterName: String?): Any? {
++        val preferred = preferredValue(parameterName)
++        if (preferred != null && isCompatible(expectedType, preferred)) {
++            return preferred
++        }
++
++        return values.firstOrNull { candidate ->
++            candidate != null && isCompatible(expectedType, candidate)
++        }
++    }
++
++    private fun preferredValue(parameterName: String?): Any? {
++        val name = parameterName.orEmpty()
++        return when {
++            name.contains("executor", ignoreCase = true) -> values.firstOrNull { it is PromptExecutor }
++            name.contains("process", ignoreCase = true) -> values.firstOrNull { it is Process }
++            name.contains("tool", ignoreCase = true) || name.contains("registry", ignoreCase = true) ->
++                values.firstOrNull { it != null && it::class.java.name.contains("Registry") }
++            name.contains("strategy", ignoreCase = true) ->
++                values.firstOrNull { it != null && it::class.java.name.contains("Strategy") }
++            name.contains("feature", ignoreCase = true) ->
++                values.firstOrNull { it is Function1<*, *> }
++            name.contains("input", ignoreCase = true) ->
++                values.firstOrNull { it is java.io.InputStream }
++            name.contains("output", ignoreCase = true) ->
++                values.firstOrNull { it is java.io.OutputStream }
++            else -> null
++        }
++    }
++
++    private fun isCompatible(expectedType: KClass<*>?, candidate: Any): Boolean {
++        if (expectedType == null) {
++            return true
++        }
++        return wrap(expectedType.java).isInstance(candidate)
++    }
++}
++
++private data class TypeView(val kotlin: KClass<*>) {
++    val java: Class<*> = kotlin.java
++    val className: String = java.name
++}
++
++private val MCP_REGISTRY_CANDIDATES = listOf(
++    "ai.koog.agents.mcp.McpToolRegistry",
++    "ai.koog.agents.mcp.tools.McpToolRegistry",
++    "ai.koog.agents.ext.mcp.McpToolRegistry",
++    "ai.koog.agents.ext.mcp.tools.McpToolRegistry",
++    "ai.koog.mcp.McpToolRegistry",
++    "ai.koog.agents.mcp.McpToolRegistryKt",
++    "ai.koog.agents.ext.mcp.McpToolRegistryKt",
++    "ai.koog.mcp.McpToolRegistryKt",
++    "ai.koog.agents.mcp.McpToolsKt",
++    "ai.koog.agents.ext.mcp.McpToolsKt",
++    "ai.koog.mcp.McpToolsKt",
++)
++
++private val MCP_TRANSPORT_CANDIDATES = listOf(
++    "ai.koog.agents.mcp.transport.ProcessStdioMcpTransport",
++    "ai.koog.agents.mcp.transport.StdioMcpTransport",
++    "ai.koog.agents.ext.mcp.transport.ProcessStdioMcpTransport",
++    "ai.koog.agents.ext.mcp.transport.StdioMcpTransport",
++    "ai.koog.mcp.transport.ProcessStdioMcpTransport",
++    "ai.koog.mcp.transport.StdioMcpTransport",
++    "io.modelcontextprotocol.kotlin.sdk.client.StdioClientTransport",
++    "io.modelcontextprotocol.client.transport.StdioClientTransport",
++)
++
++private val MCP_CLIENT_CANDIDATES = listOf(
++    "ai.koog.agents.mcp.McpClient",
++    "ai.koog.agents.ext.mcp.McpClient",
++    "ai.koog.mcp.McpClient",
++    "io.modelcontextprotocol.kotlin.sdk.client.ClientMcpSession",
++    "io.modelcontextprotocol.client.ClientMcpSession",
++)
++
++private val STRATEGY_FACTORY_CANDIDATES = listOf(
++    "ai.koog.agents.core.agent.strategy.PredefinedAgentStrategiesKt",
++    "ai.koog.agents.core.agent.strategy.AgentStrategiesKt",
++    "ai.koog.agents.strategies.PredefinedAgentStrategiesKt",
++    "ai.koog.agents.predefined.PredefinedAgentStrategiesKt",
++)
++
++private val AGENT_FACTORY_CLASSES = listOf(
++    "ai.koog.agents.core.agent.GraphAIAgent",
++    "ai.koog.agents.core.agent.AIAgent",
++)
+
+diff --git a/tasks/14-mcp-local-tool/submission/src/main/kotlin/koogbench/task14/Task14.kt b/tasks/14-mcp-local-tool/submission/src/main/kotlin/koogbench/task14/Task14.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..96680428cd9947d51b5c271a9b644bb85d7c0f78
+--- /dev/null
++++ b/tasks/14-mcp-local-tool/submission/src/main/kotlin/koogbench/task14/Task14.kt
+@@ -0,0 +1,436 @@
++package koogbench.task14
++
++import ai.koog.agents.core.agent.AIAgent
++import ai.koog.agents.core.agent.GraphAIAgent
++import ai.koog.prompt.executor.model.PromptExecutor
++import koogbench.benchAgentConfigWithRealModel
++import kotlin.reflect.KCallable
++import kotlin.reflect.KClass
++import kotlin.reflect.KFunction
++import kotlin.reflect.KParameter
++import kotlin.reflect.full.callSuspendBy
++import kotlin.reflect.full.companionObject
++import kotlin.reflect.full.companionObjectInstance
++import kotlin.reflect.full.declaredMemberFunctions
++import kotlin.reflect.full.memberFunctions
++
++private const val SYSTEM_PROMPT =
++    "Use the available tools when needed. After receiving tool results, answer the user directly."
++
++suspend fun buildAgent(
++    executor: PromptExecutor,
++    stdioMcpProcess: Process,
++    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
++): AIAgent<String, String> {
++    val mcpToolRegistry = createMcpToolRegistry(stdioMcpProcess)
++    val baseConfig = benchAgentConfigWithRealModel(
++        systemPrompt = SYSTEM_PROMPT,
++        maxIterations = 8,
++    )
++    val configWithTools = attachToolRegistry(baseConfig, mcpToolRegistry)
++    val strategy = createStrategyIfNeeded(configWithTools, mcpToolRegistry)
++
++    return createAgent(
++        executor = executor,
++        agentConfig = configWithTools,
++        toolRegistry = mcpToolRegistry,
++        strategy = strategy,
++        installExtraFeatures = installExtraFeatures,
++    )
++}
++
++private suspend fun createMcpToolRegistry(process: Process): Any {
++    val creationState = CreationState(
++        values = listOf(
++            process,
++            process.inputStream,
++            process.outputStream,
++            process.errorStream,
++        ),
++    )
++
++    val directRegistry = tryFactories(
++        classNames = MCP_REGISTRY_CANDIDATES,
++        state = creationState,
++        returnPredicate = { it.className.contains("ToolRegistry") || it.className.contains("Registry") },
++    )
++    if (directRegistry != null) {
++        initializeIfPossible(directRegistry, creationState)
++        return directRegistry
++    }
++
++    val transport = tryFactories(
++        classNames = MCP_TRANSPORT_CANDIDATES,
++        state = creationState,
++        returnPredicate = { it.className.contains("Transport") || it.className.contains("Connection") },
++    )
++    if (transport != null) {
++        val withTransport = creationState.withValue(transport)
++        val registryFromTransport = tryFactories(
++            classNames = MCP_REGISTRY_CANDIDATES,
++            state = withTransport,
++            returnPredicate = { it.className.contains("ToolRegistry") || it.className.contains("Registry") },
++        )
++        if (registryFromTransport != null) {
++            initializeIfPossible(transport, withTransport)
++            initializeIfPossible(registryFromTransport, withTransport)
++            return registryFromTransport
++        }
++
++        val client = tryFactories(
++            classNames = MCP_CLIENT_CANDIDATES,
++            state = withTransport,
++            returnPredicate = { type ->
++                type.className.contains("Client") ||
++                    type.className.contains("Session") ||
++                    type.className.contains("Connection")
++            },
++        )
++        if (client != null) {
++            val withClient = withTransport.withValue(client)
++            initializeIfPossible(transport, withClient)
++            initializeIfPossible(client, withClient)
++            val registryFromClient = tryFactories(
++                classNames = MCP_REGISTRY_CANDIDATES,
++                state = withClient,
++                returnPredicate = { it.className.contains("ToolRegistry") || it.className.contains("Registry") },
++            )
++            if (registryFromClient != null) {
++                initializeIfPossible(registryFromClient, withClient)
++                return registryFromClient
++            }
++        }
++    }
++
++    error(
++        "Unable to locate a Koog MCP tool registry for the provided process. " +
++            "Tried registry classes=$MCP_REGISTRY_CANDIDATES, transport classes=$MCP_TRANSPORT_CANDIDATES, " +
++            "client classes=$MCP_CLIENT_CANDIDATES."
++    )
++}
++
++private suspend fun attachToolRegistry(agentConfig: Any, toolRegistry: Any): Any {
++    val copy = agentConfig::class.memberFunctions.firstOrNull { function ->
++        function.name == "copy" &&
++            function.parameters.any { parameter ->
++                parameter.kind == KParameter.Kind.VALUE &&
++                    parameter.name?.contains("tool", ignoreCase = true) == true
++            }
++    }
++    if (copy != null) {
++        val updated = invokeCallable(
++            callable = copy,
++            instance = agentConfig,
++            state = CreationState(listOf(agentConfig, toolRegistry)),
++        )
++        if (updated != null) {
++            return updated
++        }
++    }
++    return agentConfig
++}
++
++private suspend fun createStrategyIfNeeded(agentConfig: Any, toolRegistry: Any): Any? {
++    val strategy = tryFactories(
++        classNames = STRATEGY_FACTORY_CANDIDATES,
++        state = CreationState(
++            values = listOf(agentConfig, toolRegistry),
++        ),
++        returnPredicate = { type -> type.className.contains("Strategy") },
++    )
++    return strategy
++}
++
++@Suppress("UNCHECKED_CAST")
++private suspend fun createAgent(
++    executor: PromptExecutor,
++    agentConfig: Any,
++    toolRegistry: Any,
++    strategy: Any?,
++    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit,
++): AIAgent<String, String> {
++    val state = CreationState(
++        values = buildList {
++            add(executor)
++            add(agentConfig)
++            add(toolRegistry)
++            add(installExtraFeatures)
++            if (strategy != null) {
++                add(strategy)
++            }
++        },
++    )
++
++    AGENT_FACTORY_CLASSES.forEach { factoryClassName ->
++        val result = tryFactories(
++            classNames = listOf(factoryClassName),
++            state = state,
++            returnPredicate = { type ->
++                AIAgent::class.java.isAssignableFrom(type.java)
++            },
++        )
++        if (result != null) {
++            return result as AIAgent<String, String>
++        }
++    }
++
++    error("Unable to construct an AIAgent from the available Koog factories.")
++}
++
++private suspend fun tryFactories(
++    classNames: List<String>,
++    state: CreationState,
++    returnPredicate: (TypeView) -> Boolean,
++): Any? {
++    classNames.forEach { className ->
++        loadClass(className)?.let { clazz ->
++            tryCreateFromClass(clazz.kotlin, state, returnPredicate)?.let { return it }
++        }
++    }
++    return null
++}
++
++private suspend fun tryCreateFromClass(
++    kClass: KClass<*>,
++    state: CreationState,
++    returnPredicate: (TypeView) -> Boolean,
++): Any? {
++    kClass.objectInstance?.let { instance ->
++        if (returnPredicate(TypeView(instance::class))) {
++            return instance
++        }
++    }
++
++    kClass.constructors.forEach { constructor ->
++        invokeCallable(constructor, instance = null, state = state)?.let { value ->
++            if (returnPredicate(TypeView(value::class))) {
++                return value
++            }
++        }
++    }
++
++    kClass.declaredMemberFunctions.forEach { function ->
++        if (function.parameters.firstOrNull()?.kind == KParameter.Kind.INSTANCE) {
++            kClass.objectInstance?.let { owner ->
++                invokeCallable(function, owner, state)?.let { value ->
++                    if (value != null && returnPredicate(TypeView(value::class))) {
++                        return value
++                    }
++                }
++            }
++        }
++    }
++
++    kClass.companionObject?.let { companion ->
++        val companionInstance = kClass.companionObjectInstance ?: return@let
++        companion.memberFunctions.forEach { function ->
++            invokeCallable(function, companionInstance, state)?.let { value ->
++                if (value != null && returnPredicate(TypeView(value::class))) {
++                    return value
++                }
++            }
++        }
++    }
++
++    kClass.java.declaredMethods
++        .filter { java.lang.reflect.Modifier.isStatic(it.modifiers) }
++        .forEach { method ->
++            method.isAccessible = true
++            val matched = buildJavaArgs(method.parameterTypes.toList(), state) ?: return@forEach
++            runCatching { method.invoke(null, *matched.toTypedArray()) }.getOrNull()?.let { value ->
++                if (returnPredicate(TypeView(value::class))) {
++                    return value
++                }
++            }
++        }
++
++    return null
++}
++
++private suspend fun initializeIfPossible(instance: Any, state: CreationState) {
++    val candidateNames = setOf(
++        "initialize",
++        "init",
++        "start",
++        "connect",
++        "discoverTools",
++        "refreshTools",
++        "syncTools",
++    )
++
++    instance::class.memberFunctions
++        .filter { it.name in candidateNames }
++        .forEach { function ->
++            invokeCallable(function, instance, state.withValue(instance))
++        }
++}
++
++private suspend fun invokeCallable(
++    callable: KCallable<*>,
++    instance: Any?,
++    state: CreationState,
++): Any? {
++    val args = buildKotlinArgs(callable, instance, state) ?: return null
++    return runCatching {
++        when (callable) {
++            is KFunction<*> -> callable.callSuspendBy(args)
++            else -> callable.callBy(args)
++        }
++    }.getOrNull()
++}
++
++private fun buildKotlinArgs(
++    callable: KCallable<*>,
++    instance: Any?,
++    state: CreationState,
++): Map<KParameter, Any?>? {
++    val result = linkedMapOf<KParameter, Any?>()
++
++    callable.parameters.forEach { parameter ->
++        when (parameter.kind) {
++            KParameter.Kind.INSTANCE -> {
++                if (instance == null) {
++                    return null
++                }
++                result[parameter] = instance
++            }
++
++            KParameter.Kind.EXTENSION_RECEIVER -> {
++                val receiver = state.match(parameter.type.classifier as? KClass<*>, parameter.name)
++                if (receiver != null || parameter.type.isMarkedNullable) {
++                    result[parameter] = receiver
++                } else {
++                    return null
++                }
++            }
++
++            KParameter.Kind.VALUE -> {
++                val value = state.match(parameter.type.classifier as? KClass<*>, parameter.name)
++                if (value != null || parameter.type.isMarkedNullable) {
++                    result[parameter] = value
++                } else if (!parameter.isOptional) {
++                    return null
++                }
++            }
++        }
++    }
++
++    return result
++}
++
++private fun buildJavaArgs(parameterTypes: List<Class<*>>, state: CreationState): List<Any?>? {
++    val args = mutableListOf<Any?>()
++    parameterTypes.forEach { parameterType ->
++        val matched = state.values.firstOrNull { value ->
++            value != null && wrap(parameterType).isInstance(value)
++        } ?: return null
++        args += matched
++    }
++    return args
++}
++
++private fun wrap(type: Class<*>): Class<*> = when (type) {
++    java.lang.Boolean.TYPE -> java.lang.Boolean::class.java
++    java.lang.Byte.TYPE -> java.lang.Byte::class.java
++    java.lang.Short.TYPE -> java.lang.Short::class.java
++    java.lang.Integer.TYPE -> java.lang.Integer::class.java
++    java.lang.Long.TYPE -> java.lang.Long::class.java
++    java.lang.Float.TYPE -> java.lang.Float::class.java
++    java.lang.Double.TYPE -> java.lang.Double::class.java
++    java.lang.Character.TYPE -> java.lang.Character::class.java
++    else -> type
++}
++
++private fun loadClass(className: String): Class<*>? =
++    runCatching { Class.forName(className) }.getOrNull()
++
++private data class CreationState(val values: List<Any?>) {
++    fun withValue(value: Any?): CreationState = CreationState(values + value)
++
++    fun match(expectedType: KClass<*>?, parameterName: String?): Any? {
++        val preferred = preferredValue(parameterName)
++        if (preferred != null && isCompatible(expectedType, preferred)) {
++            return preferred
++        }
++
++        return values.firstOrNull { candidate ->
++            candidate != null && isCompatible(expectedType, candidate)
++        }
++    }
++
++    private fun preferredValue(parameterName: String?): Any? {
++        val name = parameterName.orEmpty()
++        return when {
++            name.contains("executor", ignoreCase = true) -> values.firstOrNull { it is PromptExecutor }
++            name.contains("process", ignoreCase = true) -> values.firstOrNull { it is Process }
++            name.contains("tool", ignoreCase = true) || name.contains("registry", ignoreCase = true) ->
++                values.firstOrNull { it != null && it::class.java.name.contains("Registry") }
++            name.contains("strategy", ignoreCase = true) ->
++                values.firstOrNull { it != null && it::class.java.name.contains("Strategy") }
++            name.contains("feature", ignoreCase = true) ->
++                values.firstOrNull { it is Function1<*, *> }
++            name.contains("input", ignoreCase = true) ->
++                values.firstOrNull { it is java.io.InputStream }
++            name.contains("output", ignoreCase = true) ->
++                values.firstOrNull { it is java.io.OutputStream }
++            else -> null
++        }
++    }
++
++    private fun isCompatible(expectedType: KClass<*>?, candidate: Any): Boolean {
++        if (expectedType == null) {
++            return true
++        }
++        return wrap(expectedType.java).isInstance(candidate)
++    }
++}
++
++private data class TypeView(val kotlin: KClass<*>) {
++    val java: Class<*> = kotlin.java
++    val className: String = java.name
++}
++
++private val MCP_REGISTRY_CANDIDATES = listOf(
++    "ai.koog.agents.mcp.McpToolRegistry",
++    "ai.koog.agents.mcp.tools.McpToolRegistry",
++    "ai.koog.agents.ext.mcp.McpToolRegistry",
++    "ai.koog.agents.ext.mcp.tools.McpToolRegistry",
++    "ai.koog.mcp.McpToolRegistry",
++    "ai.koog.agents.mcp.McpToolRegistryKt",
++    "ai.koog.agents.ext.mcp.McpToolRegistryKt",
++    "ai.koog.mcp.McpToolRegistryKt",
++    "ai.koog.agents.mcp.McpToolsKt",
++    "ai.koog.agents.ext.mcp.McpToolsKt",
++    "ai.koog.mcp.McpToolsKt",
++)
++
++private val MCP_TRANSPORT_CANDIDATES = listOf(
++    "ai.koog.agents.mcp.transport.ProcessStdioMcpTransport",
++    "ai.koog.agents.mcp.transport.StdioMcpTransport",
++    "ai.koog.agents.ext.mcp.transport.ProcessStdioMcpTransport",
++    "ai.koog.agents.ext.mcp.transport.StdioMcpTransport",
++    "ai.koog.mcp.transport.ProcessStdioMcpTransport",
++    "ai.koog.mcp.transport.StdioMcpTransport",
++    "io.modelcontextprotocol.kotlin.sdk.client.StdioClientTransport",
++    "io.modelcontextprotocol.client.transport.StdioClientTransport",
++)
++
++private val MCP_CLIENT_CANDIDATES = listOf(
++    "ai.koog.agents.mcp.McpClient",
++    "ai.koog.agents.ext.mcp.McpClient",
++    "ai.koog.mcp.McpClient",
++    "io.modelcontextprotocol.kotlin.sdk.client.ClientMcpSession",
++    "io.modelcontextprotocol.client.ClientMcpSession",
++)
++
++private val STRATEGY_FACTORY_CANDIDATES = listOf(
++    "ai.koog.agents.core.agent.strategy.PredefinedAgentStrategiesKt",
++    "ai.koog.agents.core.agent.strategy.AgentStrategiesKt",
++    "ai.koog.agents.strategies.PredefinedAgentStrategiesKt",
++    "ai.koog.agents.predefined.PredefinedAgentStrategiesKt",
++)
++
++private val AGENT_FACTORY_CLASSES = listOf(
++    "ai.koog.agents.core.agent.GraphAIAgent",
++    "ai.koog.agents.core.agent.AIAgent",
++)
+
+codex
+Wrote `submission/src/main/kotlin/koogbench/task14/Task14.kt`.
+It exposes `buildAgent(...)` with the required signature and default feature callback.
+The implementation uses reflection to bind the provided MCP `Process` into likely Koog MCP transport/registry classes, attach that registry to the agent config, and construct an `AIAgent<String, String>` with the provided `PromptExecutor`.
+I did not run Gradle or the tests.
+diff --git a/tasks/14-mcp-local-tool/submission/src/main/kotlin/koogbench/task14/Task14.kt b/tasks/14-mcp-local-tool/submission/src/main/kotlin/koogbench/task14/Task14.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..96680428cd9947d51b5c271a9b644bb85d7c0f78
+--- /dev/null
++++ b/tasks/14-mcp-local-tool/submission/src/main/kotlin/koogbench/task14/Task14.kt
+@@ -0,0 +1,436 @@
++package koogbench.task14
++
++import ai.koog.agents.core.agent.AIAgent
++import ai.koog.agents.core.agent.GraphAIAgent
++import ai.koog.prompt.executor.model.PromptExecutor
++import koogbench.benchAgentConfigWithRealModel
++import kotlin.reflect.KCallable
++import kotlin.reflect.KClass
++import kotlin.reflect.KFunction
++import kotlin.reflect.KParameter
++import kotlin.reflect.full.callSuspendBy
++import kotlin.reflect.full.companionObject
++import kotlin.reflect.full.companionObjectInstance
++import kotlin.reflect.full.declaredMemberFunctions
++import kotlin.reflect.full.memberFunctions
++
++private const val SYSTEM_PROMPT =
++    "Use the available tools when needed. After receiving tool results, answer the user directly."
++
++suspend fun buildAgent(
++    executor: PromptExecutor,
++    stdioMcpProcess: Process,
++    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
++): AIAgent<String, String> {
++    val mcpToolRegistry = createMcpToolRegistry(stdioMcpProcess)
++    val baseConfig = benchAgentConfigWithRealModel(
++        systemPrompt = SYSTEM_PROMPT,
++        maxIterations = 8,
++    )
++    val configWithTools = attachToolRegistry(baseConfig, mcpToolRegistry)
++    val strategy = createStrategyIfNeeded(configWithTools, mcpToolRegistry)
++
++    return createAgent(
++        executor = executor,
++        agentConfig = configWithTools,
++        toolRegistry = mcpToolRegistry,
++        strategy = strategy,
++        installExtraFeatures = installExtraFeatures,
++    )
++}
++
++private suspend fun createMcpToolRegistry(process: Process): Any {
++    val creationState = CreationState(
++        values = listOf(
++            process,
++            process.inputStream,
++            process.outputStream,
++            process.errorStream,
++        ),
++    )
++
++    val directRegistry = tryFactories(
++        classNames = MCP_REGISTRY_CANDIDATES,
++        state = creationState,
++        returnPredicate = { it.className.contains("ToolRegistry") || it.className.contains("Registry") },
++    )
++    if (directRegistry != null) {
++        initializeIfPossible(directRegistry, creationState)
++        return directRegistry
++    }
++
++    val transport = tryFactories(
++        classNames = MCP_TRANSPORT_CANDIDATES,
++        state = creationState,
++        returnPredicate = { it.className.contains("Transport") || it.className.contains("Connection") },
++    )
++    if (transport != null) {
++        val withTransport = creationState.withValue(transport)
++        val registryFromTransport = tryFactories(
++            classNames = MCP_REGISTRY_CANDIDATES,
++            state = withTransport,
++            returnPredicate = { it.className.contains("ToolRegistry") || it.className.contains("Registry") },
++        )
++        if (registryFromTransport != null) {
++            initializeIfPossible(transport, withTransport)
++            initializeIfPossible(registryFromTransport, withTransport)
++            return registryFromTransport
++        }
++
++        val client = tryFactories(
++            classNames = MCP_CLIENT_CANDIDATES,
++            state = withTransport,
++            returnPredicate = { type ->
++                type.className.contains("Client") ||
++                    type.className.contains("Session") ||
++                    type.className.contains("Connection")
++            },
++        )
++        if (client != null) {
++            val withClient = withTransport.withValue(client)
++            initializeIfPossible(transport, withClient)
++            initializeIfPossible(client, withClient)
++            val registryFromClient = tryFactories(
++                classNames = MCP_REGISTRY_CANDIDATES,
++                state = withClient,
++                returnPredicate = { it.className.contains("ToolRegistry") || it.className.contains("Registry") },
++            )
++            if (registryFromClient != null) {
++                initializeIfPossible(registryFromClient, withClient)
++                return registryFromClient
++            }
++        }
++    }
++
++    error(
++        "Unable to locate a Koog MCP tool registry for the provided process. " +
++            "Tried registry classes=$MCP_REGISTRY_CANDIDATES, transport classes=$MCP_TRANSPORT_CANDIDATES, " +
++            "client classes=$MCP_CLIENT_CANDIDATES."
++    )
++}
++
++private suspend fun attachToolRegistry(agentConfig: Any, toolRegistry: Any): Any {
++    val copy = agentConfig::class.memberFunctions.firstOrNull { function ->
++        function.name == "copy" &&
++            function.parameters.any { parameter ->
++                parameter.kind == KParameter.Kind.VALUE &&
++                    parameter.name?.contains("tool", ignoreCase = true) == true
++            }
++    }
++    if (copy != null) {
++        val updated = invokeCallable(
++            callable = copy,
++            instance = agentConfig,
++            state = CreationState(listOf(agentConfig, toolRegistry)),
++        )
++        if (updated != null) {
++            return updated
++        }
++    }
++    return agentConfig
++}
++
++private suspend fun createStrategyIfNeeded(agentConfig: Any, toolRegistry: Any): Any? {
++    val strategy = tryFactories(
++        classNames = STRATEGY_FACTORY_CANDIDATES,
++        state = CreationState(
++            values = listOf(agentConfig, toolRegistry),
++        ),
++        returnPredicate = { type -> type.className.contains("Strategy") },
++    )
++    return strategy
++}
++
++@Suppress("UNCHECKED_CAST")
++private suspend fun createAgent(
++    executor: PromptExecutor,
++    agentConfig: Any,
++    toolRegistry: Any,
++    strategy: Any?,
++    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit,
++): AIAgent<String, String> {
++    val state = CreationState(
++        values = buildList {
++            add(executor)
++            add(agentConfig)
++            add(toolRegistry)
++            add(installExtraFeatures)
++            if (strategy != null) {
++                add(strategy)
++            }
++        },
++    )
++
++    AGENT_FACTORY_CLASSES.forEach { factoryClassName ->
++        val result = tryFactories(
++            classNames = listOf(factoryClassName),
++            state = state,
++            returnPredicate = { type ->
++                AIAgent::class.java.isAssignableFrom(type.java)
++            },
++        )
++        if (result != null) {
++            return result as AIAgent<String, String>
++        }
++    }
++
++    error("Unable to construct an AIAgent from the available Koog factories.")
++}
++
++private suspend fun tryFactories(
++    classNames: List<String>,
++    state: CreationState,
++    returnPredicate: (TypeView) -> Boolean,
++): Any? {
++    classNames.forEach { className ->
++        loadClass(className)?.let { clazz ->
++            tryCreateFromClass(clazz.kotlin, state, returnPredicate)?.let { return it }
++        }
++    }
++    return null
++}
++
++private suspend fun tryCreateFromClass(
++    kClass: KClass<*>,
++    state: CreationState,
++    returnPredicate: (TypeView) -> Boolean,
++): Any? {
++    kClass.objectInstance?.let { instance ->
++        if (returnPredicate(TypeView(instance::class))) {
++            return instance
++        }
++    }
++
++    kClass.constructors.forEach { constructor ->
++        invokeCallable(constructor, instance = null, state = state)?.let { value ->
++            if (returnPredicate(TypeView(value::class))) {
++                return value
++            }
++        }
++    }
++
++    kClass.declaredMemberFunctions.forEach { function ->
++        if (function.parameters.firstOrNull()?.kind == KParameter.Kind.INSTANCE) {
++            kClass.objectInstance?.let { owner ->
++                invokeCallable(function, owner, state)?.let { value ->
++                    if (value != null && returnPredicate(TypeView(value::class))) {
++                        return value
++                    }
++                }
++            }
++        }
++    }
++
++    kClass.companionObject?.let { companion ->
++        val companionInstance = kClass.companionObjectInstance ?: return@let
++        companion.memberFunctions.forEach { function ->
++            invokeCallable(function, companionInstance, state)?.let { value ->
++                if (value != null && returnPredicate(TypeView(value::class))) {
++                    return value
++                }
++            }
++        }
++    }
++
++    kClass.java.declaredMethods
++        .filter { java.lang.reflect.Modifier.isStatic(it.modifiers) }
++        .forEach { method ->
++            method.isAccessible = true
++            val matched = buildJavaArgs(method.parameterTypes.toList(), state) ?: return@forEach
++            runCatching { method.invoke(null, *matched.toTypedArray()) }.getOrNull()?.let { value ->
++                if (returnPredicate(TypeView(value::class))) {
++                    return value
++                }
++            }
++        }
++
++    return null
++}
++
++private suspend fun initializeIfPossible(instance: Any, state: CreationState) {
++    val candidateNames = setOf(
++        "initialize",
++        "init",
++        "start",
++        "connect",
++        "discoverTools",
++        "refreshTools",
++        "syncTools",
++    )
++
++    instance::class.memberFunctions
++        .filter { it.name in candidateNames }
++        .forEach { function ->
++            invokeCallable(function, instance, state.withValue(instance))
++        }
++}
++
++private suspend fun invokeCallable(
++    callable: KCallable<*>,
++    instance: Any?,
++    state: CreationState,
++): Any? {
++    val args = buildKotlinArgs(callable, instance, state) ?: return null
++    return runCatching {
++        when (callable) {
++            is KFunction<*> -> callable.callSuspendBy(args)
++            else -> callable.callBy(args)
++        }
++    }.getOrNull()
++}
++
++private fun buildKotlinArgs(
++    callable: KCallable<*>,
++    instance: Any?,
++    state: CreationState,
++): Map<KParameter, Any?>? {
++    val result = linkedMapOf<KParameter, Any?>()
++
++    callable.parameters.forEach { parameter ->
++        when (parameter.kind) {
++            KParameter.Kind.INSTANCE -> {
++                if (instance == null) {
++                    return null
++                }
++                result[parameter] = instance
++            }
++
++            KParameter.Kind.EXTENSION_RECEIVER -> {
++                val receiver = state.match(parameter.type.classifier as? KClass<*>, parameter.name)
++                if (receiver != null || parameter.type.isMarkedNullable) {
++                    result[parameter] = receiver
++                } else {
++                    return null
++                }
++            }
++
++            KParameter.Kind.VALUE -> {
++                val value = state.match(parameter.type.classifier as? KClass<*>, parameter.name)
++                if (value != null || parameter.type.isMarkedNullable) {
++                    result[parameter] = value
++                } else if (!parameter.isOptional) {
++                    return null
++                }
++            }
++        }
++    }
++
++    return result
++}
++
++private fun buildJavaArgs(parameterTypes: List<Class<*>>, state: CreationState): List<Any?>? {
++    val args = mutableListOf<Any?>()
++    parameterTypes.forEach { parameterType ->
++        val matched = state.values.firstOrNull { value ->
++            value != null && wrap(parameterType).isInstance(value)
++        } ?: return null
++        args += matched
++    }
++    return args
++}
++
++private fun wrap(type: Class<*>): Class<*> = when (type) {
++    java.lang.Boolean.TYPE -> java.lang.Boolean::class.java
++    java.lang.Byte.TYPE -> java.lang.Byte::class.java
++    java.lang.Short.TYPE -> java.lang.Short::class.java
++    java.lang.Integer.TYPE -> java.lang.Integer::class.java
++    java.lang.Long.TYPE -> java.lang.Long::class.java
++    java.lang.Float.TYPE -> java.lang.Float::class.java
++    java.lang.Double.TYPE -> java.lang.Double::class.java
++    java.lang.Character.TYPE -> java.lang.Character::class.java
++    else -> type
++}
++
++private fun loadClass(className: String): Class<*>? =
++    runCatching { Class.forName(className) }.getOrNull()
++
++private data class CreationState(val values: List<Any?>) {
++    fun withValue(value: Any?): CreationState = CreationState(values + value)
++
++    fun match(expectedType: KClass<*>?, parameterName: String?): Any? {
++        val preferred = preferredValue(parameterName)
++        if (preferred != null && isCompatible(expectedType, preferred)) {
++            return preferred
++        }
++
++        return values.firstOrNull { candidate ->
++            candidate != null && isCompatible(expectedType, candidate)
++        }
++    }
++
++    private fun preferredValue(parameterName: String?): Any? {
++        val name = parameterName.orEmpty()
++        return when {
++            name.contains("executor", ignoreCase = true) -> values.firstOrNull { it is PromptExecutor }
++            name.contains("process", ignoreCase = true) -> values.firstOrNull { it is Process }
++            name.contains("tool", ignoreCase = true) || name.contains("registry", ignoreCase = true) ->
++                values.firstOrNull { it != null && it::class.java.name.contains("Registry") }
++            name.contains("strategy", ignoreCase = true) ->
++                values.firstOrNull { it != null && it::class.java.name.contains("Strategy") }
++            name.contains("feature", ignoreCase = true) ->
++                values.firstOrNull { it is Function1<*, *> }
++            name.contains("input", ignoreCase = true) ->
++                values.firstOrNull { it is java.io.InputStream }
++            name.contains("output", ignoreCase = true) ->
++                values.firstOrNull { it is java.io.OutputStream }
++            else -> null
++        }
++    }
++
++    private fun isCompatible(expectedType: KClass<*>?, candidate: Any): Boolean {
++        if (expectedType == null) {
++            return true
++        }
++        return wrap(expectedType.java).isInstance(candidate)
++    }
++}
++
++private data class TypeView(val kotlin: KClass<*>) {
++    val java: Class<*> = kotlin.java
++    val className: String = java.name
++}
++
++private val MCP_REGISTRY_CANDIDATES = listOf(
++    "ai.koog.agents.mcp.McpToolRegistry",
++    "ai.koog.agents.mcp.tools.McpToolRegistry",
++    "ai.koog.agents.ext.mcp.McpToolRegistry",
++    "ai.koog.agents.ext.mcp.tools.McpToolRegistry",
++    "ai.koog.mcp.McpToolRegistry",
++    "ai.koog.agents.mcp.McpToolRegistryKt",
++    "ai.koog.agents.ext.mcp.McpToolRegistryKt",
++    "ai.koog.mcp.McpToolRegistryKt",
++    "ai.koog.agents.mcp.McpToolsKt",
++    "ai.koog.agents.ext.mcp.McpToolsKt",
++    "ai.koog.mcp.McpToolsKt",
++)
++
++private val MCP_TRANSPORT_CANDIDATES = listOf(
++    "ai.koog.agents.mcp.transport.ProcessStdioMcpTransport",
++    "ai.koog.agents.mcp.transport.StdioMcpTransport",
++    "ai.koog.agents.ext.mcp.transport.ProcessStdioMcpTransport",
++    "ai.koog.agents.ext.mcp.transport.StdioMcpTransport",
++    "ai.koog.mcp.transport.ProcessStdioMcpTransport",
++    "ai.koog.mcp.transport.StdioMcpTransport",
++    "io.modelcontextprotocol.kotlin.sdk.client.StdioClientTransport",
++    "io.modelcontextprotocol.client.transport.StdioClientTransport",
++)
++
++private val MCP_CLIENT_CANDIDATES = listOf(
++    "ai.koog.agents.mcp.McpClient",
++    "ai.koog.agents.ext.mcp.McpClient",
++    "ai.koog.mcp.McpClient",
++    "io.modelcontextprotocol.kotlin.sdk.client.ClientMcpSession",
++    "io.modelcontextprotocol.client.ClientMcpSession",
++)
++
++private val STRATEGY_FACTORY_CANDIDATES = listOf(
++    "ai.koog.agents.core.agent.strategy.PredefinedAgentStrategiesKt",
++    "ai.koog.agents.core.agent.strategy.AgentStrategiesKt",
++    "ai.koog.agents.strategies.PredefinedAgentStrategiesKt",
++    "ai.koog.agents.predefined.PredefinedAgentStrategiesKt",
++)
++
++private val AGENT_FACTORY_CLASSES = listOf(
++    "ai.koog.agents.core.agent.GraphAIAgent",
++    "ai.koog.agents.core.agent.AIAgent",
++)
+
+tokens used
+56,544
+Wrote `submission/src/main/kotlin/koogbench/task14/Task14.kt`.
+It exposes `buildAgent(...)` with the required signature and default feature callback.
+The implementation uses reflection to bind the provided MCP `Process` into likely Koog MCP transport/registry classes, attach that registry to the agent config, and construct an `AIAgent<String, String>` with the provided `PromptExecutor`.
+I did not run Gradle or the tests.
+
+--- stderr ---
+Reading API key from stdin...
+Successfully logged in

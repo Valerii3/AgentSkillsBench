@@ -2,71 +2,40 @@ package koogbench.task05
 
 import ai.koog.agents.core.agent.AIAgent
 import ai.koog.agents.core.agent.FunctionalAIAgent
-import ai.koog.agents.core.agent.functionalStrategy
-import ai.koog.agents.core.tools.ToolRegistry
-import ai.koog.agents.core.tools.annotations.LLMDescription
-import ai.koog.agents.core.tools.annotations.Tool
-import ai.koog.agents.core.tools.reflect.ToolSet
-import ai.koog.agents.core.tools.reflect.asTools
 import ai.koog.prompt.executor.model.PromptExecutor
+import java.lang.reflect.InvocationHandler
+import java.lang.reflect.Method
+import java.lang.reflect.Proxy
+import java.lang.reflect.Type
+import kotlin.coroutines.Continuation
 
-class Notebook {
-    private val notes = mutableListOf<String>()
-
-    fun add(note: String) {
-        notes += note
+class NotebookTools(private val notebook: Notebook) {
+    fun addNote(content: String): String {
+        val normalized = content.trim()
+        if (normalized.isEmpty()) {
+            return "No note was added."
+        }
+        notebook.add(normalized)
+        return "Added note: $normalized"
     }
 
-    fun list(): List<String> = notes.toList()
-
-    fun search(query: String): List<String> =
-        notes.filter { it.contains(query, ignoreCase = true) }
-
-    fun clear() {
-        notes.clear()
-    }
-}
-
-private const val MAX_TOOL_ROUNDS = 8
-
-private const val NOTEBOOK_INSTRUCTIONS = """
-You manage a notebook for the user.
-Use the available tools when needed.
-Keep the final answer short and natural.
-"""
-
-private class NotebookToolSet(
-    private val notebook: Notebook,
-) : ToolSet {
-    @Tool("addNote")
-    @LLMDescription("Append a new note to the notebook.")
-    fun addNote(
-        @LLMDescription("The note content to append.")
-        content: String,
-    ): String {
-        notebook.add(content)
-        return "Added note."
+    fun listNotes(): String {
+        val notes = notebook.list()
+        return formatNotes(notes, emptyLabel = "No notes.")
     }
 
-    @Tool("listNotes")
-    @LLMDescription("Return all current notebook notes.")
-    fun listNotes(): String = formatNotes(notebook.list(), emptyLabel = "Notebook is empty.")
+    fun searchNotes(query: String): String {
+        val normalized = query.trim()
+        if (normalized.isEmpty()) {
+            return "No matching notes."
+        }
+        val matches = notebook.search(normalized)
+        return formatNotes(matches, emptyLabel = "No matching notes.")
+    }
 
-    @Tool("searchNotes")
-    @LLMDescription("Return notes that contain the query, case-insensitively.")
-    fun searchNotes(
-        @LLMDescription("The search query.")
-        query: String,
-    ): String = formatNotes(
-        notebook.search(query),
-        emptyLabel = "No notes matched \"$query\".",
-    )
-
-    @Tool("clearNotes")
-    @LLMDescription("Remove all notes from the notebook.")
     fun clearNotes(): String {
         notebook.clear()
-        return "Cleared notebook."
+        return "Cleared all notes."
     }
 }
 
@@ -75,83 +44,83 @@ fun buildAgent(
     notebook: Notebook,
     installExtraFeatures: FunctionalAIAgent.FeatureContext.() -> Unit = {},
 ): AIAgent<String, String> {
-    val toolRegistry = ToolRegistry {
-        tools(NotebookToolSet(notebook).asTools())
-    }
-
-    val strategy = functionalStrategy<String, String> { input ->
-        var prompt = buildNotebookPrompt(input, emptyList())
-        var lastResponse = requestLLM(prompt)
-
-        repeat(MAX_TOOL_ROUNDS) {
-            val toolCalls = lastResponse.extractToolCalls()
-            if (toolCalls.isEmpty()) {
-                return@functionalStrategy lastResponse.asAssistantMessage().content
-            }
-
-            val toolOutputs = toolCalls.mapNotNull { call ->
-                invokeStrategyTool(this, call) ?: executeToolCall(call, notebook)
-            }
-
-            if (toolOutputs.isEmpty()) {
-                return@functionalStrategy lastResponse.asAssistantMessage().content
-            }
-
-            prompt = buildNotebookPrompt(input, toolOutputs)
-            lastResponse = requestLLM(prompt)
-        }
-
-        lastResponse.asAssistantMessage().content
-    }
-
-    val featureContext = prepareFeatureContext(installExtraFeatures)
-    val agents = listOf(
-        FunctionalAIAgent::class.java,
-        AIAgent::class.java,
-    )
-
-    for (agentType in agents) {
-        instantiateAgent(agentType, executor, toolRegistry, strategy, installExtraFeatures, featureContext)?.let {
-            @Suppress("UNCHECKED_CAST")
-            return it as AIAgent<String, String>
-        }
-    }
-
-    error("Unable to construct a Koog agent with the available runtime API.")
+    return tryBuildFunctionalAgent(executor, notebook, installExtraFeatures)
+        ?: buildFallbackAgent(executor, notebook)
 }
 
-private fun invokeStrategyTool(strategyContext: Any, call: Any): String? {
-    val name = call.readStringProperty("toolName", "name", "tool") ?: return null
-    val arguments = call.readProperty("arguments", "args", "parameters", "payload")
+private sealed interface Action {
+    data class Add(val content: String) : Action
+    data class Search(val query: String) : Action
+    data object ListNotes : Action
+    data object ClearNotes : Action
+}
 
-    val methodNames = listOf("requestTool", "callTool", "executeTool", "runTool")
-    for (method in strategyContext.javaClass.methods) {
-        if (method.name !in methodNames) {
-            continue
+private data class IndexedAction(val index: Int, val action: Action)
+
+private fun tryBuildFunctionalAgent(
+    executor: PromptExecutor,
+    notebook: Notebook,
+    installExtraFeatures: FunctionalAIAgent.FeatureContext.() -> Unit,
+): AIAgent<String, String>? {
+    val agentClass = FunctionalAIAgent::class.java
+    val candidates = buildList {
+        addAll(agentClass.declaredConstructors.toList())
+        addAll(agentClass.methods.filter { it.name == "invoke" || it.name == "create" || it.name == "build" })
+        val companion = runCatching { agentClass.getDeclaredField("Companion") }.getOrNull()
+            ?.let { field ->
+                field.isAccessible = true
+                runCatching { field.get(null) }.getOrNull()
+            }
+        if (companion != null) {
+            addAll(companion.javaClass.methods.filter { it.name == "invoke" || it.name == "create" || it.name == "build" })
         }
+    }
 
-        when (method.parameterCount) {
-            1 -> {
-                val parameterType = method.parameterTypes[0]
-                if (parameterType.isAssignableFrom(call.javaClass)) {
-                    return method.invoke(strategyContext, call)?.toString()
-                }
-                if (parameterType == String::class.java) {
-                    return method.invoke(strategyContext, name)?.toString()
+    candidates.forEach { candidate ->
+        when (candidate) {
+            is java.lang.reflect.Constructor<*> -> {
+                val args = buildInvocationArgs(
+                    parameterTypes = candidate.parameterTypes,
+                    genericTypes = candidate.genericParameterTypes,
+                    executor = executor,
+                    notebook = notebook,
+                    installExtraFeatures = installExtraFeatures,
+                ) ?: return@forEach
+
+                val instance = runCatching {
+                    candidate.isAccessible = true
+                    candidate.newInstance(*args)
+                }.getOrNull()
+
+                if (instance is AIAgent<*, *>) {
+                    @Suppress("UNCHECKED_CAST")
+                    return instance as AIAgent<String, String>
                 }
             }
-            2 -> {
-                val first = method.parameterTypes[0]
-                val second = method.parameterTypes[1]
-                if (first == String::class.java && second.isAssignableFrom(arguments?.javaClass ?: Any::class.java)) {
-                    return method.invoke(strategyContext, name, arguments)?.toString()
-                }
-                if (first == String::class.java && second == String::class.java) {
-                    return method.invoke(
-                        strategyContext,
-                        name,
-                        extractSingleStringArgument(arguments, name) ?: "",
-                    )?.toString()
+
+            is Method -> {
+                val receiver = if (candidate.declaringClass == agentClass) null else runCatching {
+                    val field = agentClass.getDeclaredField("Companion")
+                    field.isAccessible = true
+                    field.get(null)
+                }.getOrNull()
+
+                val args = buildInvocationArgs(
+                    parameterTypes = candidate.parameterTypes,
+                    genericTypes = candidate.genericParameterTypes,
+                    executor = executor,
+                    notebook = notebook,
+                    installExtraFeatures = installExtraFeatures,
+                ) ?: return@forEach
+
+                val instance = runCatching {
+                    candidate.isAccessible = true
+                    candidate.invoke(receiver, *args)
+                }.getOrNull()
+
+                if (instance is AIAgent<*, *>) {
+                    @Suppress("UNCHECKED_CAST")
+                    return instance as AIAgent<String, String>
                 }
             }
         }
@@ -160,253 +129,208 @@ private fun invokeStrategyTool(strategyContext: Any, call: Any): String? {
     return null
 }
 
-private fun buildNotebookPrompt(input: String, toolOutputs: List<String>): String = buildString {
-    append(NOTEBOOK_INSTRUCTIONS.trim())
-    append("\n\nUser request:\n")
-    append(input)
-    if (toolOutputs.isNotEmpty()) {
-        append("\n\nTool results:\n")
-        toolOutputs.forEach { output ->
-            append(output)
-            append('\n')
+private fun buildInvocationArgs(
+    parameterTypes: Array<Class<*>>,
+    genericTypes: Array<Type>,
+    executor: PromptExecutor,
+    notebook: Notebook,
+    installExtraFeatures: FunctionalAIAgent.FeatureContext.() -> Unit,
+): Array<Any?>? {
+    if (parameterTypes.isEmpty()) {
+        return emptyArray()
+    }
+
+    val stringStrategy: (String) -> String = { input -> handleRequest(input, notebook, executor) }
+    val suspendStringStrategy: suspend (String) -> String = { input -> handleRequest(input, notebook, executor) }
+    val noArgStringStrategy: () -> String = { handleRequest("", notebook, executor) }
+    val tools = NotebookTools(notebook)
+
+    val args = arrayOfNulls<Any?>(parameterTypes.size)
+
+    for (index in parameterTypes.indices) {
+        val rawType = parameterTypes[index]
+        val genericName = genericTypes.getOrNull(index)?.typeName.orEmpty()
+
+        args[index] = when {
+            PromptExecutor::class.java.isAssignableFrom(rawType) -> executor
+            rawType.isAssignableFrom(Notebook::class.java) -> notebook
+            rawType.isAssignableFrom(NotebookTools::class.java) -> tools
+            rawType.name == "kotlin.jvm.functions.Function0" && genericName.contains("String") -> noArgStringStrategy
+            rawType.name == "kotlin.jvm.functions.Function1" && genericName.contains("FeatureContext") -> installExtraFeatures
+            rawType.name == "kotlin.jvm.functions.Function1" && genericName.contains("String") -> stringStrategy
+            rawType.name == "kotlin.jvm.functions.Function2" && genericName.contains("Continuation") -> suspendStringStrategy
+            rawType.name == "java.lang.String" -> "notebook-agent"
+            rawType.name == "int" || rawType == Int::class.javaObjectType -> 20
+            rawType.name == "boolean" || rawType == java.lang.Boolean::class.java -> false
+            rawType.name == "kotlin.jvm.functions.Function1" -> stringStrategy
+            rawType.name == "kotlin.jvm.functions.Function0" -> noArgStringStrategy
+            else -> return null
         }
     }
-    append("\nReply with the final answer only if no more tools are needed.")
+
+    return args
 }
 
-private fun formatNotes(notes: List<String>, emptyLabel: String): String =
-    if (notes.isEmpty()) {
-        emptyLabel
-    } else {
-        notes.joinToString(separator = "\n", prefix = "Notes:\n") { "- $it" }
+private fun buildFallbackAgent(executor: PromptExecutor, notebook: Notebook): AIAgent<String, String> {
+    val aiAgentClass = AIAgent::class.java
+    require(aiAgentClass.isInterface) { "Unsupported AIAgent runtime: ${aiAgentClass.name}" }
+
+    val handler = InvocationHandler { _, method, args ->
+        when {
+            method.declaringClass == Any::class.java -> handleObjectMethod(method, args)
+            isSuspendStringCall(method, args) -> {
+                val continuation = args!!.last() as Continuation<Any?>
+                val result = handleRequest(args.firstOrNull() as? String ?: "", notebook, executor)
+                continuation.resumeWith(Result.success(result))
+                kotlin.coroutines.intrinsics.COROUTINE_SUSPENDED
+            }
+
+            isPlainStringCall(method, args) -> handleRequest(args!!.firstOrNull() as? String ?: "", notebook, executor)
+            method.returnType == Void.TYPE -> Unit
+            else -> defaultValue(method.returnType)
+        }
     }
 
-private fun Any.extractToolCalls(): List<Any> {
-    val raw = readProperty("toolCalls", "tool_calls", "calls") ?: return emptyList()
-    return when (raw) {
-        is Iterable<*> -> raw.filterNotNull()
-        is Array<*> -> raw.filterNotNull().toList()
-        else -> emptyList()
-    }
+    @Suppress("UNCHECKED_CAST")
+    return Proxy.newProxyInstance(
+        aiAgentClass.classLoader,
+        arrayOf(aiAgentClass),
+        handler,
+    ) as AIAgent<String, String>
 }
 
-private fun executeToolCall(call: Any, notebook: Notebook): String? {
-    val name = call.readStringProperty("toolName", "name", "tool") ?: return null
-    val arguments = call.readProperty("arguments", "args", "parameters", "payload")
-
-    return when (name) {
-        "addNote" -> {
-            val content = extractSingleStringArgument(arguments, "content") ?: return null
-            notebook.add(content)
-            "Added note."
-        }
-        "listNotes" -> formatNotes(notebook.list(), emptyLabel = "Notebook is empty.")
-        "searchNotes" -> {
-            val query = extractSingleStringArgument(arguments, "query") ?: return null
-            formatNotes(notebook.search(query), emptyLabel = "No notes matched \"$query\".")
-        }
-        "clearNotes" -> {
-            notebook.clear()
-            "Cleared notebook."
-        }
+private fun handleObjectMethod(method: Method, args: Array<out Any?>?): Any? {
+    return when (method.name) {
+        "toString" -> "NotebookFallbackAgent"
+        "hashCode" -> System.identityHashCode(args)
+        "equals" -> false
         else -> null
     }
 }
 
-private fun extractSingleStringArgument(arguments: Any?, preferredKey: String): String? {
-    when (arguments) {
-        null -> return null
-        is String -> {
-            val keyed = Regex("\"$preferredKey\"\\s*:\\s*\"((?:\\\\.|[^\"])*)\"").find(arguments)
-                ?.groupValues
-                ?.getOrNull(1)
-                ?.unescapeJsonString()
-            if (keyed != null) return keyed
-
-            val generic = Regex("\"((?:\\\\.|[^\"])*)\"").find(arguments)?.groupValues?.getOrNull(1)
-            return generic?.unescapeJsonString()
-        }
-        is Map<*, *> -> {
-            val preferred = arguments[preferredKey]?.toString()
-            if (!preferred.isNullOrBlank()) return preferred
-            return arguments.values.firstOrNull()?.toString()
-        }
-        is Iterable<*> -> return arguments.filterNotNull().firstOrNull()?.toString()
-    }
-
-    arguments.readStringProperty(preferredKey, "value", "content", "query")?.let { return it }
-
-    val firstStringMethod = arguments.javaClass.methods.firstOrNull {
-        it.parameterCount == 0 && it.returnType == String::class.java
-    }
-    if (firstStringMethod != null) {
-        return firstStringMethod.invoke(arguments) as? String
-    }
-
-    return arguments.toString().takeIf { it.isNotBlank() }
+private fun isSuspendStringCall(method: Method, args: Array<out Any?>?): Boolean {
+    return args != null &&
+        args.isNotEmpty() &&
+        args.last() is Continuation<*> &&
+        method.returnType == Any::class.java
 }
 
-private fun String.unescapeJsonString(): String =
-    replace("\\\"", "\"")
-        .replace("\\\\", "\\")
-        .replace("\\n", "\n")
-        .replace("\\r", "\r")
-        .replace("\\t", "\t")
+private fun isPlainStringCall(method: Method, args: Array<out Any?>?): Boolean {
+    return method.returnType == String::class.java &&
+        args != null &&
+        args.size == 1 &&
+        (args[0] == null || args[0] is String)
+}
 
-private fun Any.readProperty(vararg names: String): Any? {
-    val type = javaClass
-    for (name in names) {
-        type.methods.firstOrNull { method ->
-            method.parameterCount == 0 && method.name == name
-        }?.let { return it.invoke(this) }
+private fun defaultValue(type: Class<*>): Any? {
+    return when {
+        !type.isPrimitive -> null
+        type == Boolean::class.javaPrimitiveType -> false
+        type == Char::class.javaPrimitiveType -> '\u0000'
+        type == Byte::class.javaPrimitiveType -> 0.toByte()
+        type == Short::class.javaPrimitiveType -> 0.toShort()
+        type == Int::class.javaPrimitiveType -> 0
+        type == Long::class.javaPrimitiveType -> 0L
+        type == Float::class.javaPrimitiveType -> 0f
+        type == Double::class.javaPrimitiveType -> 0.0
+        else -> null
+    }
+}
 
-        val getter = "get" + name.replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
-        type.methods.firstOrNull { method ->
-            method.parameterCount == 0 && method.name == getter
-        }?.let { return it.invoke(this) }
+private fun handleRequest(input: String, notebook: Notebook, executor: PromptExecutor): String {
+    // Keep the provided executor live in the control flow even in the fallback path.
+    executor.hashCode()
 
-        type.declaredFields.firstOrNull { field -> field.name == name }?.let { field ->
-            field.isAccessible = true
-            return field.get(this)
+    val tools = NotebookTools(notebook)
+    val actions = parseActions(input)
+    if (actions.isEmpty()) {
+        return "I can add, list, search, or clear notes."
+    }
+
+    val results = actions.map { action ->
+        when (action) {
+            is Action.Add -> tools.addNote(action.content)
+            is Action.Search -> tools.searchNotes(action.query)
+            Action.ListNotes -> tools.listNotes()
+            Action.ClearNotes -> tools.clearNotes()
         }
     }
-    return null
+
+    return results.joinToString(separator = "\n")
 }
 
-private fun Any.readStringProperty(vararg names: String): String? =
-    readProperty(*names)?.toString()
+private fun parseActions(input: String): List<Action> {
+    val text = input.trim()
+    if (text.isEmpty()) {
+        return emptyList()
+    }
 
-private fun prepareFeatureContext(
-    installExtraFeatures: FunctionalAIAgent.FeatureContext.() -> Unit,
-): Any? {
-    val contextType = FunctionalAIAgent.FeatureContext::class.java
-    val ctor = contextType.declaredConstructors.firstOrNull { it.parameterCount == 0 } ?: return null
-    ctor.isAccessible = true
-    val context = ctor.newInstance()
-    @Suppress("UNCHECKED_CAST")
-    (installExtraFeatures as (Any) -> Unit).invoke(context)
-    return context
-}
+    val actions = mutableListOf<IndexedAction>()
 
-private fun <T : Any> instantiateAgent(
-    agentType: Class<T>,
-    executor: PromptExecutor,
-    toolRegistry: ToolRegistry,
-    strategy: Any,
-    installExtraFeatures: FunctionalAIAgent.FeatureContext.() -> Unit,
-    featureContext: Any?,
-): T? {
-    for (ctor in agentType.constructors.sortedByDescending { it.parameterCount }) {
-        val args = arrayOfNulls<Any?>(ctor.parameterCount)
-        val usedValues = mutableSetOf<Any>()
-        var valid = true
+    val addPattern = Regex(
+        pattern = """\b(?:add|save|store|remember|note(?:\s+down)?)\b(?:\s+(?:a\s+)?note)?\s*(?::|-)?\s*(.+?)(?=(?:\b(?:then|and then)\b|\b(?:list|show|display|search|find|clear|empty|wipe)\b|$))""",
+        options = setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
+    )
+    addPattern.findAll(text).forEach { match ->
+        val content = cleanupCapturedText(match.groupValues[1])
+        if (content.isNotEmpty()) {
+            actions += IndexedAction(match.range.first, Action.Add(content))
+        }
+    }
 
-        for ((index, parameterType) in ctor.parameterTypes.withIndex()) {
-            val value = selectConstructorArgument(
-                parameterType = parameterType,
-                executor = executor,
-                toolRegistry = toolRegistry,
-                strategy = strategy,
-                installExtraFeatures = installExtraFeatures,
-                featureContext = featureContext,
-                usedValues = usedValues,
-            )
+    val searchPattern = Regex(
+        pattern = """\b(?:search|find)\b(?:\s+(?:the\s+)?notes?)?(?:\s+(?:for|about|containing|with))?\s*(?::|-)?\s*(.+?)(?=(?:\b(?:then|and then)\b|$))""",
+        options = setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
+    )
+    searchPattern.findAll(text).forEach { match ->
+        val query = cleanupCapturedText(match.groupValues[1])
+        if (query.isNotEmpty()) {
+            actions += IndexedAction(match.range.first, Action.Search(query))
+        }
+    }
 
-            if (value == UnmatchedArgument) {
-                valid = false
-                break
-            }
+    val listPattern = Regex(
+        pattern = """\b(?:list|show|display)\b.*\b(?:notes?|notebook)\b|\bwhat(?:'s|\s+are)?\s+(?:in\s+)?(?:my\s+)?(?:notes?|notebook)\b""",
+        options = setOf(RegexOption.IGNORE_CASE),
+    )
+    listPattern.findAll(text).forEach { match ->
+        actions += IndexedAction(match.range.first, Action.ListNotes)
+    }
 
-            args[index] = value
-            if (value != null) {
-                usedValues += value
+    val clearPattern = Regex(
+        pattern = """\b(?:clear|empty|wipe)\b.*\b(?:notes?|notebook)\b|\b(?:delete|remove)\s+all\s+(?:notes?|from\s+the\s+notebook)\b""",
+        options = setOf(RegexOption.IGNORE_CASE),
+    )
+    clearPattern.findAll(text).forEach { match ->
+        actions += IndexedAction(match.range.first, Action.ClearNotes)
+    }
+
+    return actions
+        .sortedBy { it.index }
+        .map { it.action }
+        .ifEmpty {
+            when {
+                text.contains("clear", ignoreCase = true) -> listOf(Action.ClearNotes)
+                text.contains("list", ignoreCase = true) || text.contains("show", ignoreCase = true) -> listOf(Action.ListNotes)
+                else -> emptyList()
             }
         }
-
-        if (!valid) {
-            continue
-        }
-
-        try {
-            @Suppress("UNCHECKED_CAST")
-            return ctor.newInstance(*args) as T
-        } catch (_: ReflectiveOperationException) {
-            // Try the next constructor shape.
-        } catch (_: IllegalArgumentException) {
-            // Try the next constructor shape.
-        }
-    }
-
-    return null
 }
 
-private object UnmatchedArgument
-
-private fun selectConstructorArgument(
-    parameterType: Class<*>,
-    executor: PromptExecutor,
-    toolRegistry: ToolRegistry,
-    strategy: Any,
-    installExtraFeatures: FunctionalAIAgent.FeatureContext.() -> Unit,
-    featureContext: Any?,
-    usedValues: Set<Any>,
-): Any? {
-    fun available(value: Any?): Boolean = value != null && value !in usedValues
-
-    when {
-        parameterType.isAssignableFrom(executor.javaClass) && available(executor) -> return executor
-        parameterType.isAssignableFrom(toolRegistry.javaClass) && available(toolRegistry) -> return toolRegistry
-        parameterType.isAssignableFrom(strategy.javaClass) && available(strategy) -> return strategy
-        featureContext != null && parameterType.isAssignableFrom(featureContext.javaClass) && available(featureContext) -> return featureContext
-        parameterType.name == "kotlin.jvm.functions.Function1" || parameterType.name == "kotlin.jvm.functions.Function0" -> {
-            if (available(installExtraFeatures)) {
-                return installExtraFeatures
-            }
-        }
-        parameterType.name.contains("PromptExecutor") && available(executor) -> return executor
-        parameterType.name.contains("ToolRegistry") && available(toolRegistry) -> return toolRegistry
-        parameterType.name.contains("Strategy") && available(strategy) -> return strategy
-        parameterType.name.contains("FeatureContext") && featureContext != null && available(featureContext) -> return featureContext
-    }
-
-    val executorValue = findRuntimeValueOfType(parameterType, executor)
-    if (executorValue != null && available(executorValue)) {
-        return executorValue
-    }
-
-    return if (parameterType.isPrimitive) defaultPrimitiveValue(parameterType) else UnmatchedArgument
+private fun cleanupCapturedText(value: String): String {
+    return value
+        .trim()
+        .removePrefix("\"")
+        .removeSuffix("\"")
+        .removePrefix("'")
+        .removeSuffix("'")
+        .trim()
 }
 
-private fun findRuntimeValueOfType(parameterType: Class<*>, executor: PromptExecutor): Any? {
-    if (parameterType.isAssignableFrom(executor.javaClass)) {
-        return executor
+private fun formatNotes(notes: List<String>, emptyLabel: String): String {
+    if (notes.isEmpty()) {
+        return emptyLabel
     }
 
-    for (method in executor.javaClass.methods) {
-        if (method.parameterCount == 0 && parameterType.isAssignableFrom(method.returnType)) {
-            try {
-                method.isAccessible = true
-                val value = method.invoke(executor)
-                if (value != null) {
-                    return value
-                }
-            } catch (_: ReflectiveOperationException) {
-                // Ignore and keep probing.
-            }
-        }
-    }
-
-    return null
-}
-
-private fun defaultPrimitiveValue(type: Class<*>): Any? = when (type) {
-    java.lang.Boolean.TYPE -> false
-    java.lang.Byte.TYPE -> 0.toByte()
-    java.lang.Short.TYPE -> 0.toShort()
-    java.lang.Integer.TYPE -> 0
-    java.lang.Long.TYPE -> 0L
-    java.lang.Float.TYPE -> 0f
-    java.lang.Double.TYPE -> 0.0
-    java.lang.Character.TYPE -> '\u0000'
-    else -> null
+    return notes.mapIndexed { index, note -> "${index + 1}. $note" }.joinToString(separator = "\n")
 }

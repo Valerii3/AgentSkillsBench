@@ -1,0 +1,3265 @@
+Reading additional input from stdin...
+OpenAI Codex v0.130.0
+--------
+workdir: /workspace/koog-bench
+model: gpt-5.4-2026-03-05
+provider: openai
+approval: never
+sandbox: danger-full-access
+reasoning effort: medium
+reasoning summaries: none
+session id: 019e2ea2-d56d-73d2-84ff-c77e4c1dfb67
+--------
+user
+You are a coding agent solving a single self-contained task.
+
+RULES:
+- Do NOT ask questions, do NOT plan out loud, do NOT request clarifications.
+- Read the task spec from /tmp/task.md.
+- Write your Kotlin source files into the existing `submission/src/main/kotlin/...` directory under the task folder.
+- Do NOT modify any file outside `tasks/<task-id>/submission/`.
+- Do NOT run gradle yourself; the harness will compile and grade after you stop.
+- When finished, output a short (<=5 line) summary of what you wrote.
+
+Task is at /tmp/task.md. The task folder is /workspace/koog-bench/tasks/04-calculator/.
+Begin now.
+
+codex
+Reading the task spec and the existing submission tree first, then I’ll implement the Kotlin changes only under `tasks/04-calculator/submission/`.
+exec
+/bin/bash -lc 'cat /tmp/task.md' in /workspace/koog-bench
+ succeeded in 0ms:
+# Task 04 — Calculator Agent
+
+## Objective
+
+Build a Koog agent with four arithmetic tools (`plus`, `minus`, `multiply`, `divide`)
+and a graph strategy that supports **multiple parallel tool calls** in one LLM step.
+
+## Required entry point
+
+Create `submission/src/main/kotlin/koogbench/task04/Agent.kt` exposing:
+
+```kotlin
+package koogbench.task04
+
+import ai.koog.agents.core.agent.AIAgent
+import ai.koog.agents.core.agent.GraphAIAgent
+import ai.koog.prompt.executor.model.PromptExecutor
+
+fun buildAgent(
+    executor: PromptExecutor,
+    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
+): AIAgent<String, String>
+```
+
+Hard requirements:
+
+- Define a `ToolSet` class `CalculatorTools` with four `@Tool` methods:
+  - `plus(a: Float, b: Float): String` — returns `(a + b).toString()`.
+  - `minus(a: Float, b: Float): String` — returns `(a - b).toString()`.
+  - `multiply(a: Float, b: Float): String` — returns `(a * b).toString()`.
+  - `divide(a: Float, b: Float): String` — returns `(a / b).toString()`.
+- Use a graph strategy that supports parallel tool execution
+  (`nodeLLMRequestMultiple`, `nodeExecuteMultipleTools(parallelTools = true)`,
+  `nodeLLMSendMultipleToolResults`).
+- Register `CalculatorTools().asTools()` in a `ToolRegistry`.
+
+## Acceptance criteria
+
+`./gradlew :tasks:04-calculator:submissionTest` must pass:
+
+- **Single tool call**: `"What is 7 plus 5?"` → calls `plus(7, 5)` and returns `12`.
+- **Sequential calls**: `"What is (10 + 20) * 2?"` → calls `plus` then `multiply`, final answer contains `60`.
+- **Parallel calls**: `"Compute both (3+4) and (8-2) at the same time"` → in one LLM step issues both `plus(3,4)` and `minus(8,2)` (test asserts both tool calls happen before the final answer is delivered).
+
+## Forbidden
+
+- Doing arithmetic inside the agent's text response without going through tools.
+- Stdin / file I/O.
+
+exec
+/bin/bash -lc 'rg --files /workspace/koog-bench/tasks/04-calculator' in /workspace/koog-bench
+ succeeded in 0ms:
+/workspace/koog-bench/tasks/04-calculator/instruction.md
+/workspace/koog-bench/tasks/04-calculator/build.gradle.kts
+
+codex
+The spec requires a Koog graph agent with parallel tool execution. I’m checking the task’s build setup and Koog usage patterns before writing `Agent.kt`.
+exec
+/bin/bash -lc "sed -n '1,220p' /workspace/koog-bench/tasks/04-calculator/build.gradle.kts" in /workspace/koog-bench
+exec
+/bin/bash -lc "sed -n '1,220p' /home/dev/.agents/skills/koog/SKILL.md" in /workspace/koog-bench
+ succeeded in 0ms:
+plugins {
+    id("koogbench-task")
+}
+
+ succeeded in 0ms:
+---
+name: koog
+description: Build, modify, debug, review, or test Kotlin/Java projects that use JetBrains Koog, the Kotlin AI agent framework. Use when working with Koog agents, AIAgent, prompts, prompt executors, LLM clients, strategies, graph-based agents, nodes, subgraphs, tools, Tool/Args/Result/execute, ToolRegistry, features, structured output, streaming, history compression, persistence, testing, ai.koog.* imports, or Gradle/Maven projects with Koog dependencies such as ai.koog:koog-agents or agents-test.
+---
+
+# Koog
+
+## Ground Rules
+
+Use this skill for Koog-based Kotlin and Java agent code. Treat the Koog documentation as the source of truth:
+
+- Main docs: https://docs.koog.ai/
+- API reference: https://api.koog.ai/
+
+Do not invent Koog APIs, import paths, model constants, or constructor signatures. If an exact type, package, argument, or feature name is unclear, check the current docs/API reference and inspect existing project code before editing.
+
+## First Pass
+
+1. Identify the project shape: Gradle Kotlin/Groovy or Maven, Kotlin/JVM or multiplatform, Java interop, tests, and existing Koog version.
+2. Search for `ai.koog`, `AIAgent`, `ToolRegistry`, `strategy<`, `nodeLLM`, `PromptExecutor`, and Koog dependencies.
+3. Preserve the project's current Koog version and style unless the user asks to upgrade.
+4. Prefer deterministic tests with Koog testing utilities over real LLM calls.
+5. Keep API keys in environment variables. Never hardcode provider keys.
+
+Current docs examples use JDK 17+, Kotlin 2.2.0+, Gradle 8.0+ or Maven 3.8+, and `ai.koog:koog-agents:0.7.1`. Verify current docs before adding or upgrading dependencies.
+
+## Docs Map
+
+Open the relevant docs before writing code that depends on exact signatures:
+
+- Setup/basic agents: https://docs.koog.ai/quickstart/ and https://docs.koog.ai/agents/basic-agents/
+- Graph agents: https://docs.koog.ai/agents/graph-based-agents/
+- Prompts: https://docs.koog.ai/prompts/prompt-creation/
+- LLM clients: https://docs.koog.ai/prompts/llm-clients/
+- Prompt executors: https://docs.koog.ai/prompts/prompt-executors/
+- Strategy nodes/components: https://docs.koog.ai/nodes-and-components/
+- Predefined strategies: https://docs.koog.ai/predefined-agent-strategies/
+- Custom strategy graphs: https://docs.koog.ai/custom-strategy-graphs/
+- Parallel nodes: https://docs.koog.ai/parallel-node-execution/
+- Data between nodes: https://docs.koog.ai/data-transfer-between-nodes/
+- Tools overview: https://docs.koog.ai/tools-overview/
+- Annotation tools: https://docs.koog.ai/annotation-based-tools/
+- Class-based tools: https://docs.koog.ai/class-based-tools/
+- Structured output: https://docs.koog.ai/structured-output/
+- Streaming: https://docs.koog.ai/streaming-api/
+- History compression: https://docs.koog.ai/history-compression/
+- Persistence: https://docs.koog.ai/features/agent-persistence/
+- Testing: https://docs.koog.ai/testing/
+
+## Dependency Guidance
+
+For Gradle Kotlin projects, add Koog only when absent and needed:
+
+```kotlin
+dependencies {
+    implementation("ai.koog:koog-agents:<version>")
+}
+```
+
+For tests, add the Koog test artifact matching the project's Koog version when available:
+
+```kotlin
+dependencies {
+    testImplementation("ai.koog:agents-test:<version>")
+    testImplementation(kotlin("test"))
+}
+```
+
+Use the project wrapper when present: `./gradlew test`, `./gradlew build`, or the narrowest relevant task. If a repo uses version catalogs or convention plugins, update those instead of adding inline dependency strings.
+
+## Agent Construction
+
+Use `AIAgent` for normal agents. A basic agent needs a prompt executor and an LLM model; optional pieces include `systemPrompt`, `temperature`, `toolRegistry`, `strategy`, `agentConfig`, `maxIterations`, and installed features. Confirm exact parameters against docs or existing code.
+
+Prefer this order of complexity:
+
+1. Basic `AIAgent` for simple chat/tool workflows.
+2. Predefined strategies such as `chatAgentStrategy()` or ReAct when the workflow matches.
+3. Custom `strategy<Input, Output>("name")` only when the behavior needs explicit graph control.
+
+Set `maxIterations` deliberately for tool-using agents to avoid runaway loops. The docs describe a default of 50 and show lowering it for simple agents.
+
+## Prompts And Executors
+
+Use Koog prompt DSLs instead of hand-built provider payloads:
+
+```kotlin
+val prompt = prompt("unique_prompt_id") {
+    system("Role, constraints, and behavior.")
+    user("The user request.")
+    assistant("Optional few-shot response.")
+}
+```
+
+Use `LLMParams` for model behavior such as `temperature`, `maxTokens`, `numberOfChoices`, `toolChoice`, and `schema`. Extend prompts with `prompt(existingPrompt) { ... }` when continuing a known prompt.
+
+Choose execution primitives carefully:
+
+- Use an `LLMClient` for direct single-provider prompt calls.
+- Use a `PromptExecutor` for agents, multiple providers, fallbacks, lifecycle management, or production routing.
+- Use predefined executors such as `simpleOpenAIExecutor`, `simpleAnthropicExecutor`, `simpleGoogleAIExecutor`, and `simpleOllamaAIExecutor` only after confirming current docs/imports.
+- Use `MultiLLMPromptExecutor` when switching across providers.
+- Treat `RoutingLLMPromptExecutor` as experimental if the docs require opt-in.
+
+## Strategies And Graphs
+
+Model custom agents as typed strategy graphs. Every graph must connect `nodeStart` to `nodeFinish`; edge conditions choose paths, and edge transforms adapt one node's output type to the next node's input type.
+
+Common nodes from the docs include:
+
+- `nodeLLMRequest` for LLM responses with optional tool calls.
+- `nodeExecuteTool` for one tool call.
+- `nodeLLMSendToolResult` for sending one tool result back to the LLM.
+- `nodeExecuteMultipleTools` and `nodeLLMSendMultipleToolResults` for multi-tool workflows.
+- `nodeLLMRequestStructured` for structured output.
+- `nodeLLMRequestStreaming` for streaming output.
+- `nodeLLMCompressHistory` for long conversations.
+- `nodeAppendPrompt` for modifying context before a request.
+
+Use `onAssistantMessage`, `onToolCall`, `onCondition`, or `onIsInstance(... ) transformed { ... }` as appropriate, but verify signatures before coding. For shared state between nodes or subgraphs, use typed `AIAgentStorageKey<T>` via `createStorageKey`, not untyped maps or globals.
+
+Keep graphs simple. Add parallel node execution only for independent work and define an explicit merge strategy such as `selectBy`, `selectByMax`, `selectByIndex`, or `fold`.
+
+## Tools
+
+Follow Koog's tool workflow:
+
+1. Implement or reuse a tool.
+2. Register it in a `ToolRegistry`.
+3. Pass the registry to the agent.
+4. Let the agent/session execute tools through Koog context APIs.
+
+For JVM-only Kotlin/Java tools that expose existing functions, use annotation-based tools:
+
+- Put tools in a class implementing `ToolSet`.
+- Mark callable functions with `@Tool`.
+- Add `@LLMDescription` to the class, every tool, and every parameter.
+- Use primitive/simple parameter types when possible.
+
+For Kotlin multiplatform or richer behavior, use class-based tools:
+
+- Use `Tool<Args, Result>` when returning structured/non-text results or needing full control.
+- Use `SimpleTool<Args>` for text results.
+- Make `Args` serializable and annotate fields with `@property:LLMDescription`.
+- Implement `execute(args)` and validate arguments inside `Args` or execution.
+
+Java should use annotation-based methods with reflection registration. Do not subclass Kotlin `Tool` or `SimpleTool` from Java unless current docs explicitly support it.
+
+Tool best practices:
+
+- Keep each tool focused and deterministic.
+- Return informative results that the LLM can use.
+- Handle errors gracefully and return actionable failure text where appropriate.
+- Group related tools into one `ToolSet`.
+- Provide system-prompt guidance when the agent must choose tools in a specific sequence.
+
+## Structured Output
+
+Use structured output when downstream code needs predictable data. Define Kotlin data classes with:
+
+- `@Serializable`
+- `@SerialName`
+- `@LLMDescription` on the class
+- `@property:LLMDescription` on fields
+
+Use the simplest layer that fits:
+
+- Prompt executor layer: `executeStructured<T>(...)` for standalone requests.
+- Agent LLM context: `llm.writeSession { requestLLMStructured<T>(...) }`.
+- Node layer: `nodeLLMRequestStructured<T>(...)` inside strategy graphs.
+
+Handle `Result<StructuredResponse<T>>` explicitly. Provide examples when possible, use `StructureFixingParser` for malformed output recovery when warranted, and start with simple structures before nested collections, maps, enums, or sealed polymorphism.
+
+## Streaming
+
+Use streaming for real-time UI, incremental parsing, reasoning/tool-call frame handling, or tool triggering while output arrives.
+
+Koog streaming works with frames such as delta frames (`TextDelta`, `ReasoningDelta`, `ToolCallDelta`), complete frames (`TextComplete`, `ReasoningComplete`, `ToolCallComplete`), and `End`. Use delta frames for live display and complete frames for final processing. In agent strategies, verify `requestLLMStreaming` or `nodeLLMRequestStreaming` signatures before coding.
+
+## History, Memory, And Persistence
+
+Use history compression for long-running conversations or between logical strategy steps. Prefer the built-in `nodeLLMCompressHistory` node in graphs, and choose the compression strategy based on need:
+
+- Whole history for broad summarization.
+- Last N messages when recent context matters.
+- Chunked compression for very large histories.
+- Fact retrieval when the agent needs durable facts.
+
+Preserve memory when compression should not discard stored facts or operational state.
+
+Use persistence when the agent must resume, roll back, or survive process boundaries. Install the `Persistence` feature and choose a storage provider intentionally:
+
+- `NoPersistenceStorageProvider` is the documented default no-op.
+- `InMemoryPersistenceStorageProvider` is useful for tests and transient runs.
+- `FilePersistenceStorageProvider` is appropriate when checkpoints must survive restarts.
+
+Be careful with tool side effects. Persistence captures agent state, but external side effects may need explicit rollback or idempotency.
+
+## Features And Observability
+
+Install Koog features through the agent configuration block or Java builder only after checking current docs. Common feature areas include event handlers, tracing, chat memory, agent memory, long-term memory, OpenTelemetry, custom features, and persistence.
+
+Use `handleEvents` or `EventHandler.Feature` for debugging hooks such as tool-call logging. Prefer tracing/OpenTelemetry integrations when diagnosing production behavior, and keep test output deterministic.
+
+## Testing
+
+Prefer Koog's testing utilities and mock executors over real model calls:
+
+- Use `getMockExecutor { ... }` or the Java `MockExecutor` builder to mock LLM responses.
+- Mock tool calls and tool results for tool workflows.
+- Test graph structure, node behavior, edge connections, and conditional routing.
+- Add real-provider tests only as opt-in integration tests guarded by environment variables.
+
+When fixing a bug, add the narrowest deterministic test that would have failed before the change. For graph changes, cover both the successful route and the important fallback/error route.
+
+## Review Checklist
+
+Before finishing Koog work:
+
+- Confirm exact Koog symbols against project code or docs when they were newly introduced.
+
+exec
+/bin/bash -lc 'find /workspace/koog-bench/tasks/04-calculator/submission -maxdepth 5 -type f | sort' in /workspace/koog-bench
+ succeeded in 0ms:
+/workspace/koog-bench/tasks/04-calculator/submission/.gitkeep
+
+codex
+I have the exact requirement now. Next I’m pulling nearby task implementations and the task test harness so the agent matches the Koog APIs and expected package layout on the first pass.
+exec
+/bin/bash -lc "rg -n \"nodeLLMRequestMultiple|nodeExecuteMultipleTools|nodeLLMSendMultipleToolResults|ToolRegistry|GraphAIAgent\" /workspace/koog-bench -g'*.kt'" in /workspace/koog-bench
+ exited 1 in 0ms:
+exec
+/bin/bash -lc "find /workspace/koog-bench/tasks -path '*/submission/src/main/kotlin/*.kt' -o -path '*/submission/src/main/kotlin/**/*.kt' | sort" in /workspace/koog-bench
+exec
+/bin/bash -lc 'find /workspace/koog-bench/tasks/04-calculator -type f | sort' in /workspace/koog-bench
+ succeeded in 0ms:
+ succeeded in 0ms:
+/workspace/koog-bench/tasks/04-calculator/build.gradle.kts
+/workspace/koog-bench/tasks/04-calculator/instruction.md
+/workspace/koog-bench/tasks/04-calculator/submission/.gitkeep
+
+exec
+/bin/bash -lc "find /workspace/koog-bench -maxdepth 3 -type f \\( -name 'build.gradle.kts' -o -name 'settings.gradle.kts' -o -name 'gradle.properties' -o -name '*.versions.toml' \\) | sort" in /workspace/koog-bench
+ succeeded in 0ms:
+/workspace/koog-bench/build.gradle.kts
+/workspace/koog-bench/buildSrc/build.gradle.kts
+/workspace/koog-bench/buildSrc/settings.gradle.kts
+/workspace/koog-bench/gradle.properties
+/workspace/koog-bench/harness/build.gradle.kts
+/workspace/koog-bench/settings.gradle.kts
+/workspace/koog-bench/tasks/04-calculator/build.gradle.kts
+
+exec
+/bin/bash -lc "rg -n \"ai\\.koog|koog-agents|agents-test|PromptExecutor|getMockExecutor|MockExecutor\" /workspace/koog-bench" in /workspace/koog-bench
+ succeeded in 0ms:
+/workspace/koog-bench/build.gradle.kts:8:    group = "ai.koog.bench"
+/workspace/koog-bench/harness/build.gradle.kts:9:    api("ai.koog:koog-agents:$koogVersion")
+/workspace/koog-bench/harness/build.gradle.kts:10:    api("ai.koog:agents-test:$koogVersion")
+/workspace/koog-bench/harness/src/main/kotlin/koogbench/BenchHarness.kt:3:import ai.koog.agents.core.agent.AIAgent
+/workspace/koog-bench/harness/src/main/kotlin/koogbench/BenchHarness.kt:4:import ai.koog.agents.core.agent.config.AIAgentConfig
+/workspace/koog-bench/harness/src/main/kotlin/koogbench/BenchHarness.kt:5:import ai.koog.agents.features.eventHandler.feature.EventHandler
+/workspace/koog-bench/harness/src/main/kotlin/koogbench/BenchHarness.kt:6:import ai.koog.agents.features.eventHandler.feature.EventHandlerConfig
+/workspace/koog-bench/harness/src/main/kotlin/koogbench/BenchHarness.kt:7:import ai.koog.prompt.dsl.prompt
+/workspace/koog-bench/harness/src/main/kotlin/koogbench/BenchHarness.kt:8:import ai.koog.prompt.executor.clients.openai.OpenAIModels
+/workspace/koog-bench/harness/src/main/kotlin/koogbench/BenchHarness.kt:9:import ai.koog.prompt.llm.LLModel
+/workspace/koog-bench/tasks/04-calculator/instruction.md:15:import ai.koog.agents.core.agent.AIAgent
+/workspace/koog-bench/tasks/04-calculator/instruction.md:16:import ai.koog.agents.core.agent.GraphAIAgent
+/workspace/koog-bench/tasks/04-calculator/instruction.md:17:import ai.koog.prompt.executor.model.PromptExecutor
+/workspace/koog-bench/tasks/04-calculator/instruction.md:20:    executor: PromptExecutor,
+
+codex
+The repository is minimal, so the useful source of truth is the harness. I’m reading that along with Gradle conventions to infer the Koog version and the exact construction style the tests expect.
+exec
+/bin/bash -lc "sed -n '1,260p' /workspace/koog-bench/harness/src/main/kotlin/koogbench/BenchHarness.kt" in /workspace/koog-bench
+ succeeded in 0ms:
+package koogbench
+
+import ai.koog.agents.core.agent.AIAgent
+import ai.koog.agents.core.agent.config.AIAgentConfig
+import ai.koog.agents.features.eventHandler.feature.EventHandler
+import ai.koog.agents.features.eventHandler.feature.EventHandlerConfig
+import ai.koog.prompt.dsl.prompt
+import ai.koog.prompt.executor.clients.openai.OpenAIModels
+import ai.koog.prompt.llm.LLModel
+import io.mockk.mockk
+
+/**
+ * Records every tool call and final agent result observed during a test run.
+ * Use [eventHandlerConfig] to wire it into an [AIAgent] under test.
+ */
+class TraceRecorder {
+    val toolCalls: MutableList<ToolCall> = mutableListOf()
+    val errors: MutableList<Throwable> = mutableListOf()
+    var lastResult: Any? = null
+        private set
+
+    data class ToolCall(val name: String, val args: String)
+
+    val eventHandlerConfig: EventHandlerConfig.() -> Unit = {
+        onToolCallStarting { ctx ->
+            toolCalls += ToolCall(ctx.toolName, ctx.toolArgs.toString())
+        }
+        onAgentExecutionFailed { ctx -> errors += ctx.throwable }
+        onAgentCompleted { ctx -> lastResult = ctx.result }
+    }
+
+    fun toolNames(): List<String> = toolCalls.map { it.name }
+
+    fun called(toolName: String): Boolean = toolCalls.any { it.name == toolName }
+
+    fun callsTo(toolName: String): List<ToolCall> = toolCalls.filter { it.name == toolName }
+}
+
+/**
+ * Sensible default agent config when a candidate doesn't supply its own.
+ * The model is a relaxed mock — we never hit a real LLM.
+ */
+fun benchAgentConfig(systemPrompt: String, maxIterations: Int = 20): AIAgentConfig =
+    AIAgentConfig(
+        prompt = prompt("bench-test") { system(systemPrompt) },
+        model = mockk<LLModel>(relaxed = true),
+        maxAgentIterations = maxIterations,
+    )
+
+/**
+ * Minimal agent config using a real LLModel ID — useful when the candidate
+ * graph references model APIs that don't tolerate a relaxed mockk model.
+ */
+fun benchAgentConfigWithRealModel(systemPrompt: String, maxIterations: Int = 20): AIAgentConfig =
+    AIAgentConfig(
+        prompt = prompt("bench-test") { system(systemPrompt) },
+        model = OpenAIModels.Chat.GPT4oMini,
+        maxAgentIterations = maxIterations,
+    )
+
+/**
+ * Convenience for installing the test feature + event handler in one go.
+ */
+fun AIAgent<*, *>.installBenchObservers(recorder: TraceRecorder) {
+    // No-op: the agent must be built with these features installed already.
+    // This function exists as a documentation anchor; tests should pass the
+    // recorder.eventHandlerConfig directly to the agent builder.
+    require(recorder.toolCalls.isEmpty() || recorder.toolCalls.isNotEmpty())
+}
+
+exec
+/bin/bash -lc "sed -n '1,220p' /workspace/koog-bench/harness/build.gradle.kts" in /workspace/koog-bench
+exec
+/bin/bash -lc "sed -n '1,260p' /workspace/koog-bench/buildSrc/src/main/kotlin/koogbench-task.gradle.kts" in /workspace/koog-bench
+ succeeded in 0ms:
+plugins {
+    kotlin("jvm")
+    kotlin("plugin.serialization")
+}
+
+val koogVersion: String by rootProject.extra
+
+dependencies {
+    api("ai.koog:koog-agents:$koogVersion")
+    api("ai.koog:agents-test:$koogVersion")
+    api("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.10.2")
+    api(kotlin("test"))
+    api("org.junit.jupiter:junit-jupiter:5.10.2")
+    api("io.mockk:mockk:1.14.7")
+    api("org.jetbrains.kotlinx:kotlinx-serialization-json:1.10.0")
+    api("org.jetbrains.kotlinx:kotlinx-datetime:0.7.1")
+}
+
+ succeeded in 0ms:
+/**
+ * Convention plugin shared by every koog-bench task.
+ *
+ * Wires up three source sets:
+ *   - `solution`   : hidden golden code      (solution/src/main/kotlin)
+ *   - `submission` : candidate-generated code (submission/src/main/kotlin)
+ *   - `tests`      : the harness's behavioral tests, compiled twice:
+ *       - `goldenTest`     compiles tests against the solution
+ *       - `submissionTest` compiles the same tests against the submission
+ */
+plugins {
+    kotlin("jvm")
+    kotlin("plugin.serialization")
+}
+
+kotlin {
+    jvmToolchain(17)
+}
+
+val harnessProject = project(":harness")
+
+val solutionSourceSet = sourceSets.create("solution") {
+    java.srcDir("solution/src/main/kotlin")
+}
+
+val submissionSourceSet = sourceSets.create("submission") {
+    java.srcDir("submission/src/main/kotlin")
+}
+
+val goldenTestSources = sourceSets.create("goldenTest") {
+    java.srcDir("tests/src/test/kotlin")
+    resources.srcDir("tests/src/test/resources")
+    compileClasspath += solutionSourceSet.output
+    runtimeClasspath += solutionSourceSet.output
+}
+
+val submissionTestSources = sourceSets.create("submissionTest") {
+    java.srcDir("tests/src/test/kotlin")
+    resources.srcDir("tests/src/test/resources")
+    compileClasspath += submissionSourceSet.output
+    runtimeClasspath += submissionSourceSet.output
+}
+
+dependencies {
+    "solutionImplementation"(harnessProject)
+    "submissionImplementation"(harnessProject)
+    "goldenTestImplementation"(harnessProject)
+    "submissionTestImplementation"(harnessProject)
+    // Bind kotlin-test to JUnit 5 explicitly. Kotlin's auto-detection of
+    // `kotlin("test")` only fires for the standard `test` source set; our
+    // custom `goldenTest`/`submissionTest` source sets need the binding
+    // declared here, where they're created.
+    "goldenTestImplementation"(kotlin("test-junit5"))
+    "submissionTestImplementation"(kotlin("test-junit5"))
+}
+
+tasks.register<Test>("goldenTest") {
+    description = "Run behavioral tests against the hidden golden solution."
+    group = "verification"
+    testClassesDirs = goldenTestSources.output.classesDirs
+    classpath = goldenTestSources.runtimeClasspath
+    useJUnitPlatform()
+}
+
+tasks.register<Test>("submissionTest") {
+    description = "Run behavioral tests against the candidate's submission."
+    group = "verification"
+    testClassesDirs = submissionTestSources.output.classesDirs
+    classpath = submissionTestSources.runtimeClasspath
+    useJUnitPlatform()
+    onlyIf {
+        val src = file("submission/src/main/kotlin")
+        src.exists() && src.walkTopDown().any { it.isFile && it.extension == "kt" }
+    }
+}
+
+codex
+I need the exact Koog graph API symbols to avoid guessing imports or builder signatures. I’m checking the official docs/API reference for the multiple-tool node names and graph construction pattern, then I’ll write the file directly.
+web search: 
+web search: site:docs.koog.ai nodeLLMRequestMultiple nodeExecuteMultipleTools nodeLLMSendMultipleToolResults GraphAIAgent PromptExecutor
+web search: 
+web search: site:api.koog.ai onMultipleToolCalls Koog
+web search: 
+web search: site:api.koog.ai ToolRegistry asTools ToolSet package ai.koog
+web search: 
+web search: site:api.koog.ai GraphAIAgent constructor FeatureContext package ai.koog.agents.core.agent
+web search: 
+web search: site:api.koog.ai "GraphAIAgent.FeatureContext"
+web search: 
+web search: site:api.koog.ai LLMDescription package Tool annotation package ToolRegistry.Builder tools function
+web search: 
+web search: site:api.koog.ai "actual inline operator fun <Input, Output> invoke(promptExecutor" "GraphAIAgent.FeatureContext"
+web search: 
+web search: site:api.koog.ai "fun strategy(" "AIAgentGraphStrategyBuilder" koog
+web search: 
+web search: site:api.koog.ai "TypedGraphStrategyBuilder" "strategy" "Package-level declarations"
+web search: 
+web search: site:api.koog.ai "forwardTo" koog "Package-level declarations"
+codex
+I have enough of the public API shape from the docs. I’m doing one local pass through the installed Koog artifacts to confirm import packages, then I’ll write `Agent.kt`.
+exec
+/bin/bash -lc "rg -n \"fun .*strategy\\(|class GraphAIAgent|package ai\\.koog\\.agents\\.core\\.dsl\\.builder|package ai\\.koog\\.agents\\.core\\.tools\" ~/.gradle/caches/modules-2/files-2.1 -g'*.kt' -g'*.java'" in /workspace/koog-bench
+ exited 2 in 0ms:
+rg: /home/dev/.gradle/caches/modules-2/files-2.1: IO error for operation on /home/dev/.gradle/caches/modules-2/files-2.1: No such file or directory (os error 2)
+
+exec
+/bin/bash -lc 'cat /workspace/koog-bench/gradle.properties' in /workspace/koog-bench
+exec
+/bin/bash -lc "find ~/.gradle/caches/modules-2/files-2.1 -path '*ai.koog*' | head -n 200" in /workspace/koog-bench
+ succeeded in 0ms:
+kotlin.code.style=official
+org.gradle.jvmargs=-Xmx2048M -Dfile.encoding=UTF-8
+org.gradle.parallel=true
+org.gradle.caching=true
+
+ succeeded in 0ms:
+find: ‘/home/dev/.gradle/caches/modules-2/files-2.1’: No such file or directory
+
+codex
+The Koog jars aren’t prewarmed in the default cache path here, so I’m going straight to the task file. I’ll keep the implementation aligned with the documented API and narrowly scoped to the submission directory.
+exec
+/bin/bash -lc "sed -n '1,220p' /workspace/koog-bench/settings.gradle.kts" in /workspace/koog-bench
+exec
+/bin/bash -lc "sed -n '1,220p' /workspace/koog-bench/build.gradle.kts" in /workspace/koog-bench
+ succeeded in 0ms:
+rootProject.name = "koog-bench"
+
+pluginManagement {
+    repositories {
+        gradlePluginPortal()
+        mavenCentral()
+    }
+}
+
+dependencyResolutionManagement {
+    repositoriesMode.set(RepositoriesMode.PREFER_SETTINGS)
+    repositories {
+        mavenCentral()
+        maven("https://packages.jetbrains.team/maven/p/grazi/grazie-platform-public")
+    }
+}
+
+include(":harness")
+include(":tasks:04-calculator")
+project(":tasks:04-calculator").projectDir = file("tasks/04-calculator")
+
+ succeeded in 0ms:
+// Kotlin plugin versions come from buildSrc/build.gradle.kts (kotlin-gradle-plugin:2.0.21).
+// Declaring them here too causes a "plugin already on classpath with unknown version" error.
+
+val koogVersion = "0.8.0"
+extra["koogVersion"] = koogVersion   // expose on rootProject.extra so harness/build.gradle.kts can read it
+
+allprojects {
+    group = "ai.koog.bench"
+    version = "0.1.0"
+}
+
+subprojects {
+    plugins.withId("org.jetbrains.kotlin.jvm") {
+        configure<org.jetbrains.kotlin.gradle.dsl.KotlinJvmProjectExtension> {
+            jvmToolchain(17)
+        }
+    }
+
+    tasks.withType<Test>().configureEach {
+        useJUnitPlatform()
+        testLogging {
+            events("passed", "failed", "skipped")
+            showStandardStreams = true
+        }
+    }
+
+    extensions.extraProperties["koogVersion"] = koogVersion
+}
+
+codex
+I want the actual source-level import paths for `strategy` and the node extensions before I commit the file. Pulling the Koog 0.8.0 source jar is the quickest way to avoid a compile miss.
+exec
+/bin/bash -lc 'curl -L --fail -o /tmp/koog-agents-0.8.0-sources.jar https://repo1.maven.org/maven2/ai/koog/koog-agents/0.8.0/koog-agents-0.8.0-sources.jar' in /workspace/koog-bench
+exec
+/bin/bash -lc 'curl -L --fail -o /tmp/koog-agents-0.8.0.jar https://repo1.maven.org/maven2/ai/koog/koog-agents/0.8.0/koog-agents-0.8.0.jar' in /workspace/koog-bench
+ succeeded in 0ms:
+  % Total    % Received % Xferd  Average Speed   Time    Time     Time  Current
+                                 Dload  Upload   Total   Spent    Left  Speed
+
+  0     0    0     0    0     0      0      0 --:--:-- --:--:-- --:--:--     0
+100  2774  100  2774    0     0  27252      0 --:--:-- --:--:-- --:--:-- 27465
+
+ succeeded in 108ms:
+
+100   982  100   982    0     0   7862      0 --:--:-- --:--:-- --:--:--  7919
+
+exec
+/bin/bash -lc "sed -n '1,120p' /tmp/koog-agents-0.8.0-sources.jar" in /workspace/koog-bench
+ succeeded in 0ms:
+PK     A            	   META-INF/ PK     A ��         META-INF/MANIFEST.MF�M��LK-.�
+K-*��ϳR0�3���� PK     A               commonMain/ PK     A               commonMain/ai/ PK     A               commonMain/ai/koog/ PK     A               commonMain/ai/koog/agents/ PK     A ��   �   !   commonMain/ai/koog/agents/Stub.kt-ͱ�0F��S�G�HV`�",�$��%��d�������
+�+EI����Z=���:<�8��q����x�+J�6�$!��,r�7��&6>;4c����N�p����ml��_NM��r��b����X�~PK     A            	          �A    META-INF/PK     A ��                 ��)   META-INF/MANIFEST.MFPK     A                      �Av   commonMain/PK     A                      �A�   commonMain/ai/PK     A                      �A�   commonMain/ai/koog/PK     A                      �A  commonMain/ai/koog/agents/PK     A ��   �   !           ��<  commonMain/ai/koog/agents/Stub.ktPK      �  �    
+exec
+/bin/bash -lc 'file /tmp/koog-agents-0.8.0-sources.jar /tmp/koog-agents-0.8.0.jar' in /workspace/koog-bench
+ exited 127 in 0ms:
+/bin/bash: line 1: file: command not found
+
+exec
+/bin/bash -lc "unzip -l /tmp/koog-agents-0.8.0-sources.jar | sed -n '1,120p'" in /workspace/koog-bench
+ succeeded in 0ms:
+Archive:  /tmp/koog-agents-0.8.0-sources.jar
+  Length      Date    Time    Name
+---------  ---------- -----   ----
+        0  1980-02-01 00:00   META-INF/
+       25  1980-02-01 00:00   META-INF/MANIFEST.MF
+        0  1980-02-01 00:00   commonMain/
+        0  1980-02-01 00:00   commonMain/ai/
+        0  1980-02-01 00:00   commonMain/ai/koog/
+        0  1980-02-01 00:00   commonMain/ai/koog/agents/
+      155  1980-02-01 00:00   commonMain/ai/koog/agents/Stub.kt
+---------                     -------
+      180                     7 files
+
+exec
+/bin/bash -lc 'curl -L --fail https://repo1.maven.org/maven2/ai/koog/koog-agents/0.8.0/koog-agents-0.8.0.pom' in /workspace/koog-bench
+ succeeded in 0ms:
+  % Total    % Received % Xferd  Average Speed   Time    Time     Time  Current
+                                 Dload  Upload   Total   Spent    Left  Speed
+
+  0     0    0     0    0     0      0      0 --:--:-- --:--:-- --:--:--     0<?xml version="1.0" encoding="UTF-8"?>
+<project xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd" xmlns="http://maven.apache.org/POM/4.0.0"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+  <!-- This module was also published with a richer model, Gradle metadata,  -->
+  <!-- which should be used instead. Do not delete the following line which  -->
+  <!-- is to indicate to Gradle or any Gradle module metadata file consumer  -->
+  <!-- that they should prefer consuming it instead. -->
+  <!-- do_not_remove: published-with-gradle-metadata -->
+  <modelVersion>4.0.0</modelVersion>
+  <groupId>ai.koog</groupId>
+  <artifactId>koog-agents</artifactId>
+  <version>0.8.0</version>
+  <name>koog-agents</name>
+  <description>Koog is a framework for quickly creating AI agents in Kotlin with minimal effort.</description>
+  <url>https://github.com/JetBrains/koog</url>
+  <licenses>
+    <license>
+      <name>The Apache License, Version 2.0</name>
+      <url>https://www.apache.org/licenses/LICENSE-2.0.txt</url>
+    </license>
+  </licenses>
+  <developers>
+    <developer>
+      <id>JetBrains</id>
+      <name>JetBrains Team</name>
+      <organization>JetBrains</organization>
+      <organizationUrl>https://www.jetbrains.com</organizationUrl>
+    </developer>
+  </developers>
+  <scm>
+    <url>https://github.com/JetBrains/koog.git</url>
+  </scm>
+  <dependencyManagement>
+    <dependencies>
+      <dependency>
+        <groupId>org.jetbrains.kotlin</groupId>
+        <artifactId>kotlin-bom</artifactId>
+        <version>2.3.10</version>
+        <type>pom</type>
+        <scope>import</scope>
+      </dependency>
+    </dependencies>
+  </dependencyManagement>
+  <dependencies>
+    <dependency>
+      <groupId>ai.koog</groupId>
+      <artifactId>utils</artifactId>
+      <version>0.8.0</version>
+      <scope>runtime</scope>
+    </dependency>
+    <dependency>
+      <groupId>ai.koog</groupId>
+      <artifactId>agents-core</artifactId>
+      <version>0.8.0</version>
+      <scope>runtime</scope>
+    </dependency>
+    <dependency>
+      <groupId>ai.koog</groupId>
+      <artifactId>agents-mcp</artifactId>
+      <version>0.8.0</version>
+      <scope>runtime</scope>
+    </dependency>
+    <dependency>
+      <groupId>ai.koog</groupId>
+      <artifactId>agents-mcp-metadata</artifactId>
+      <version>0.8.0</version>
+      <scope>runtime</scope>
+    </dependency>
+    <dependency>
+      <groupId>ai.koog</groupId>
+      <artifactId>agents-tools</artifactId>
+      <version>0.8.0</version>
+      <scope>runtime</scope>
+    </dependency>
+    <dependency>
+      <groupId>ai.koog</groupId>
+      <artifactId>agents-utils</artifactId>
+      <version>0.8.0</version>
+      <scope>runtime</scope>
+    </dependency>
+    <dependency>
+      <groupId>ai.koog</groupId>
+      <artifactId>embeddings-base</artifactId>
+      <version>0.8.0</version>
+      <scope>runtime</scope>
+    </dependency>
+    <dependency>
+      <groupId>ai.koog</groupId>
+      <artifactId>embeddings-llm</artifactId>
+      <version>0.8.0</version>
+      <scope>runtime</scope>
+    </dependency>
+    <dependency>
+      <groupId>ai.koog</groupId>
+      <artifactId>http-client-core</artifactId>
+      <version>0.8.0</version>
+      <scope>runtime</scope>
+    </dependency>
+    <dependency>
+      <groupId>ai.koog</groupId>
+      <artifactId>http-client-ktor</artifactId>
+      <version>0.8.0</version>
+      <scope>runtime</scope>
+    </dependency>
+    <dependency>
+      <groupId>ai.koog</groupId>
+      <artifactId>prompt-llm</artifactId>
+      <version>0.8.0</version>
+      <scope>runtime</scope>
+    </dependency>
+    <dependency>
+      <groupId>ai.koog</groupId>
+      <artifactId>prompt-markdown</artifactId>
+      <version>0.8.0</version>
+      <scope>runtime</scope>
+    </dependency>
+    <dependency>
+      <groupId>ai.koog</groupId>
+      <artifactId>prompt-model</artifactId>
+      <version>0.8.0</version>
+      <scope>runtime</scope>
+    </dependency>
+    <dependency>
+      <groupId>ai.koog</groupId>
+      <artifactId>prompt-processor</artifactId>
+      <version>0.8.0</version>
+      <scope>runtime</scope>
+    </dependency>
+    <dependency>
+      <groupId>ai.koog</groupId>
+      <artifactId>prompt-structure</artifactId>
+      <version>0.8.0</version>
+      <scope>runtime</scope>
+    </dependency>
+    <dependency>
+      <groupId>ai.koog</groupId>
+      <artifactId>prompt-tokenizer</artifactId>
+      <version>0.8.0</version>
+      <scope>runtime</scope>
+    </dependency>
+    <dependency>
+      <groupId>ai.koog</groupId>
+      <artifactId>prompt-xml</artifactId>
+      <version>0.8.0</version>
+      <scope>runtime</scope>
+    </dependency>
+    <dependency>
+      <groupId>ai.koog</groupId>
+      <artifactId>rag-base</artifactId>
+      <version>0.8.0</version>
+      <scope>runtime</scope>
+    </dependency>
+    <dependency>
+      <groupId>ai.koog</groupId>
+      <artifactId>rag-vector</artifactId>
+      <version>0.8.0</version>
+      <scope>runtime</scope>
+    </dependency>
+    <dependency>
+      <groupId>ai.koog</groupId>
+      <artifactId>serialization-core</artifactId>
+      <version>0.8.0</version>
+      <scope>runtime</scope>
+    </dependency>
+    <dependency>
+      <groupId>ai.koog</groupId>
+      <artifactId>agents-features-event-handler</artifactId>
+      <version>0.8.0</version>
+      <scope>runtime</scope>
+    </dependency>
+    <dependency>
+      <groupId>ai.koog</groupId>
+      <artifactId>agents-features-longterm-memory</artifactId>
+      <version>0.8.0</version>
+      <scope>runtime</scope>
+    </dependency>
+    <dependency>
+      <groupId>ai.koog</groupId>
+      <artifactId>agents-features-memory</artifactId>
+      <version>0.8.0</version>
+      <scope>runtime</scope>
+    </dependency>
+    <dependency>
+      <groupId>ai.koog</groupId>
+      <artifactId>agents-features-opentelemetry</artifactId>
+      <version>0.8.0</version>
+      <scope>runtime</scope>
+    </dependency>
+    <dependency>
+      <groupId>ai.koog</groupId>
+      <artifactId>agents-features-snapshot</artifactId>
+      <version>0.8.0</version>
+      <scope>runtime</scope>
+    </dependency>
+    <dependency>
+      <groupId>ai.koog</groupId>
+      <artifactId>agents-features-tokenizer</artifactId>
+      <version>0.8.0</version>
+      <scope>runtime</scope>
+    </dependency>
+    <dependency>
+      <groupId>ai.koog</groupId>
+      <artifactId>agents-features-trace</artifactId>
+      <version>0.8.0</version>
+      <scope>runtime</scope>
+    </dependency>
+    <dependency>
+      <groupId>ai.koog</groupId>
+      <artifactId>prompt-cache-files</artifactId>
+      <version>0.8.0</version>
+      <scope>runtime</scope>
+    </dependency>
+    <dependency>
+      <groupId>ai.koog</groupId>
+      <artifactId>prompt-cache-model</artifactId>
+      <version>0.8.0</version>
+      <scope>runtime</scope>
+    </dependency>
+    <dependency>
+      <groupId>ai.koog</groupId>
+      <artifactId>prompt-cache-redis</artifactId>
+      <version>0.8.0</version>
+      <scope>runtime</scope>
+    </dependency>
+    <dependency>
+      <groupId>ai.koog</groupId>
+      <artifactId>prompt-executor-cached</artifactId>
+      <version>0.8.0</version>
+      <scope>runtime</scope>
+    </dependency>
+    <dependency>
+      <groupId>ai.koog</groupId>
+      <artifactId>prompt-executor-clients</artifactId>
+      <version>0.8.0</version>
+      <scope>runtime</scope>
+    </dependency>
+    <dependency>
+      <groupId>ai.koog</groupId>
+      <artifactId>prompt-executor-llms-all</artifactId>
+      <version>0.8.0</version>
+      <scope>runtime</scope>
+    </dependency>
+    <dependency>
+      <groupId>ai.koog</groupId>
+      <artifactId>prompt-executor-model</artifactId>
+      <version>0.8.0</version>
+      <scope>runtime</scope>
+    </dependency>
+    <dependency>
+      <groupId>ai.koog</groupId>
+      <artifactId>prompt-executor-anthropic-client</artifactId>
+      <version>0.8.0</version>
+      <scope>runtime</scope>
+    </dependency>
+    <dependency>
+      <groupId>ai.koog</groupId>
+      <artifactId>prompt-executor-bedrock-client</artifactId>
+      <version>0.8.0</version>
+      <scope>runtime</scope>
+    </dependency>
+    <dependency>
+      <groupId>ai.koog</groupId>
+      <
+100 10058  100 10058    0     0   105k      0 --:--:-- --:--:-- --:--:--  106k
+artifactId>prompt-executor-dashscope-client</artifactId>
+      <version>0.8.0</version>
+      <scope>runtime</scope>
+    </dependency>
+    <dependency>
+      <groupId>ai.koog</groupId>
+      <artifactId>prompt-executor-deepseek-client</artifactId>
+      <version>0.8.0</version>
+      <scope>runtime</scope>
+    </dependency>
+    <dependency>
+      <groupId>ai.koog</groupId>
+      <artifactId>prompt-executor-google-client</artifactId>
+      <version>0.8.0</version>
+      <scope>runtime</scope>
+    </dependency>
+    <dependency>
+      <groupId>ai.koog</groupId>
+      <artifactId>prompt-executor-mistralai-client</artifactId>
+      <version>0.8.0</version>
+      <scope>runtime</scope>
+    </dependency>
+    <dependency>
+      <groupId>ai.koog</groupId>
+      <artifactId>prompt-executor-ollama-client</artifactId>
+      <version>0.8.0</version>
+      <scope>runtime</scope>
+    </dependency>
+    <dependency>
+      <groupId>ai.koog</groupId>
+      <artifactId>prompt-executor-openai-client</artifactId>
+      <version>0.8.0</version>
+      <scope>runtime</scope>
+    </dependency>
+    <dependency>
+      <groupId>ai.koog</groupId>
+      <artifactId>prompt-executor-openai-client-base</artifactId>
+      <version>0.8.0</version>
+      <scope>runtime</scope>
+    </dependency>
+    <dependency>
+      <groupId>ai.koog</groupId>
+      <artifactId>prompt-executor-openrouter-client</artifactId>
+      <version>0.8.0</version>
+      <scope>runtime</scope>
+    </dependency>
+    <dependency>
+      <groupId>org.jetbrains.kotlin</groupId>
+      <artifactId>kotlin-stdlib</artifactId>
+      <version>2.3.10</version>
+      <scope>runtime</scope>
+    </dependency>
+    <dependency>
+      <groupId>io.ktor</groupId>
+      <artifactId>ktor-client-darwin</artifactId>
+      <version>3.2.2</version>
+      <scope>runtime</scope>
+    </dependency>
+  </dependencies>
+</project>
+
+exec
+/bin/bash -lc 'curl -L --fail -o /tmp/agents-core-0.8.0-sources.jar https://repo1.maven.org/maven2/ai/koog/agents-core/0.8.0/agents-core-0.8.0-sources.jar' in /workspace/koog-bench
+exec
+/bin/bash -lc 'curl -L --fail -o /tmp/agents-tools-0.8.0-sources.jar https://repo1.maven.org/maven2/ai/koog/agents-tools/0.8.0/agents-tools-0.8.0-sources.jar' in /workspace/koog-bench
+ succeeded in 0ms:
+  % Total    % Received % Xferd  Average Speed   Time    Time     Time  Current
+                                 Dload  Upload   Total   Spent    Left  Speed
+
+  0     0    0     0    0     0      0      0 --:--:-- --:--:-- --:--:--     0
+100 31179  100 31179    0     0   275k      0 --:--:-- --:--:-- --:--:--  276k
+
+exec
+/bin/bash -lc 'curl -L --fail -o /tmp/prompt-executor-openai-client-0.8.0-sources.jar https://repo1.maven.org/maven2/ai/koog/prompt-executor-openai-client/0.8.0/prompt-executor-openai-client-0.8.0-sources.jar' in /workspace/koog-bench
+ succeeded in 0ms:
+  % Total    % Received % Xferd  Average Speed   Time    Time     Time  Current
+                                 Dload  Upload   Total   Spent    Left  Speed
+
+  0     0    0     0    0     0      0      0 --:--:-- --:--:-- --:--:--     0
+100 46740  100 46740    0     0   487k      0 --:--:-- --:--:-- --:--:--  490k
+
+ succeeded in 150ms:
+
+100  376k  100  376k    0     0  2228k      0 --:--:-- --:--:-- --:--:-- 2241k
+
+exec
+/bin/bash -lc "unzip -l /tmp/agents-tools-0.8.0-sources.jar | rg 'ToolRegistry|ToolSet|LLMDescription|annotations/Tool|asTools|reflect'" in /workspace/koog-bench
+ succeeded in 0ms:
+     5466  1980-02-01 00:00   commonMain/ai/koog/agents/core/tools/ToolRegistry.kt
+      927  1980-02-01 00:00   commonMain/ai/koog/agents/core/tools/ToolRegistryBuilder.kt
+      536  1980-02-01 00:00   commonMain/ai/koog/agents/core/tools/annotations/LLMDescription.kt
+      345  1980-02-01 00:00   commonMain/ai/koog/agents/core/tools/annotations/Tool.kt
+     2160  1980-02-01 00:00   jvmCommonMain/ai/koog/agents/core/tools/ToolRegistryBuilder.kt
+        0  1980-02-01 00:00   jvmCommonMain/ai/koog/agents/core/tools/reflect/
+     3764  1980-02-01 00:00   jvmCommonMain/ai/koog/agents/core/tools/reflect/ToolFromCallable.kt
+     5418  1980-02-01 00:00   jvmCommonMain/ai/koog/agents/core/tools/reflect/ToolFromCallableExtensions.kt
+     1507  1980-02-01 00:00   jvmCommonMain/ai/koog/agents/core/tools/reflect/ToolSet.kt
+        0  1980-02-01 00:00   jvmCommonMain/ai/koog/agents/core/tools/reflect/java/
+     1872  1980-02-01 00:00   jvmCommonMain/ai/koog/agents/core/tools/reflect/java/JavaToolFromCallableExtensions.kt
+      565  1980-02-01 00:00   nonJvmCommonMain/ai/koog/agents/core/tools/ToolRegistryBuilder.kt
+
+exec
+/bin/bash -lc "unzip -l /tmp/agents-core-0.8.0-sources.jar | rg 'strategy|GraphAIAgent|nodeLLMRequestMultiple|nodeExecuteMultipleTools|nodeLLMSendMultipleToolResults|forwardTo|onMultipleToolCalls|onAssistantMessage|AIAgent.kt|AIAgentBuilder|OpenAIModels'" in /workspace/koog-bench
+ succeeded in 0ms:
+    17369  1980-02-01 00:00   commonMain/ai/koog/agents/core/agent/AIAgent.kt
+    11937  1980-02-01 00:00   commonMain/ai/koog/agents/core/agent/AIAgentBuilder.kt
+     1592  1980-02-01 00:00   commonMain/ai/koog/agents/core/agent/AIAgentBuilderBase.kt
+     6248  1980-02-01 00:00   commonMain/ai/koog/agents/core/agent/AIAgentBuilderCommon.kt
+     6343  1980-02-01 00:00   commonMain/ai/koog/agents/core/agent/FunctionalAIAgent.kt
+     9818  1980-02-01 00:00   commonMain/ai/koog/agents/core/agent/GraphAIAgent.kt
+        0  1980-02-01 00:00   commonMain/ai/koog/agents/core/feature/handler/strategy/
+     3453  1980-02-01 00:00   commonMain/ai/koog/agents/core/feature/handler/strategy/StrategyEventContext.kt
+    10651  1980-02-01 00:00   commonMain/ai/koog/agents/core/feature/model/events/strategyEvents.kt
+     6423  1980-02-01 00:00   commonMain/ai/koog/agents/planner/PlannerAIAgent.kt
+     9407  1980-02-01 00:00   commonMain/ai/koog/agents/planner/PlannerAIAgentBuilder.kt
+     8435  1980-02-01 00:00   jvmCommonMain/ai/koog/agents/core/agent/AIAgent.kt
+     2716  1980-02-01 00:00   jvmCommonMain/ai/koog/agents/core/agent/AIAgentBuilder.kt
+     7251  1980-02-01 00:00   nonJvmCommonMain/ai/koog/agents/core/agent/AIAgent.kt
+      291  1980-02-01 00:00   nonJvmCommonMain/ai/koog/agents/core/agent/AIAgentBuilder.kt
+
+exec
+/bin/bash -lc "unzip -l /tmp/prompt-executor-openai-client-0.8.0-sources.jar | rg 'OpenAIModels'" in /workspace/koog-bench
+ succeeded in 0ms:
+    47225  1980-02-01 00:00   commonMain/ai/koog/prompt/executor/clients/openai/OpenAIModels.kt
+      481  1980-02-01 00:00   commonMain/ai/koog/prompt/executor/clients/openai/models/OpenAIModels.kt
+
+exec
+/bin/bash -lc "unzip -p /tmp/agents-core-0.8.0-sources.jar commonMain/ai/koog/agents/core/agent/GraphAIAgent.kt | sed -n '1,260p'" in /workspace/koog-bench
+exec
+/bin/bash -lc "unzip -p /tmp/agents-core-0.8.0-sources.jar commonMain/ai/koog/agents/core/agent/AIAgent.kt | sed -n '1,260p'" in /workspace/koog-bench
+ succeeded in 0ms:
+package ai.koog.agents.core.agent
+
+import ai.koog.agents.core.agent.config.AIAgentConfig
+import ai.koog.agents.core.agent.context.AIAgentGraphContext
+import ai.koog.agents.core.agent.context.AIAgentGraphContextBase
+import ai.koog.agents.core.agent.context.AIAgentLLMContext
+import ai.koog.agents.core.agent.entity.AIAgentGraphStrategy
+import ai.koog.agents.core.agent.entity.AIAgentStateManager
+import ai.koog.agents.core.agent.entity.AIAgentStorage
+import ai.koog.agents.core.agent.execution.AgentExecutionInfo
+import ai.koog.agents.core.annotation.InternalAgentsApi
+import ai.koog.agents.core.environment.AIAgentEnvironment
+import ai.koog.agents.core.environment.ContextualAgentEnvironment
+import ai.koog.agents.core.environment.GenericAgentEnvironment
+import ai.koog.agents.core.feature.AIAgentFeature
+import ai.koog.agents.core.feature.AIAgentGraphFeature
+import ai.koog.agents.core.feature.ContextualPromptExecutor
+import ai.koog.agents.core.feature.config.FeatureConfig
+import ai.koog.agents.core.feature.pipeline.AIAgentGraphPipeline
+import ai.koog.agents.core.tools.ToolRegistry
+import ai.koog.prompt.executor.model.PromptExecutor
+import ai.koog.serialization.TypeToken
+import ai.koog.serialization.typeToken
+import io.github.oshai.kotlinlogging.KotlinLogging
+import kotlin.reflect.KType
+import kotlin.time.Clock
+
+/**
+ * Represents an implementation of an AI agent that provides functionalities to execute prompts,
+ * manage tools, handle agent pipelines, and interact with various configurable strategies and features.
+ *
+ * The agent operates within a coroutine scope and leverages a tool registry and feature context
+ * to enable dynamic additions or configurations during its lifecycle. Its behavior is driven
+ * by a local agent strategy and executed via a prompt executor.
+ *
+ * @param Input Type of agent input.
+ * @param Output Type of agent output.
+ *
+ * @property inputType [TypeToken] representing [Input] - agent input.
+ * @property outputType [TypeToken] representing [Output] - agent output.
+ * @property promptExecutor Executor used to manage and execute prompt strings.
+ * @property strategy The execution strategy defining how the agent processes input and produces output.
+ * @property agentConfig Configuration details for the local agent that define its operational parameters.
+ * @property toolRegistry Registry of tools the agent can interact with, defaulting to an empty registry.
+ * @property installFeatures Lambda for installing additional features within the agent environment.
+ * @param id Unique identifier for the agent. Random UUID will be generated if set to null.
+ * @property clock The clock used to calculate message timestamps
+ * @constructor Initializes the AI agent instance and prepares the feature context and pipeline for use.
+ */
+@Suppress("ktlint:standard:wrapping")
+@OptIn(InternalAgentsApi::class)
+public open class GraphAIAgent<Input, Output>(
+    public val inputType: TypeToken,
+    public val outputType: TypeToken,
+    public val promptExecutor: PromptExecutor,
+    override val agentConfig: AIAgentConfig,
+    override val strategy: AIAgentGraphStrategy<Input, Output>,
+    public val toolRegistry: ToolRegistry = ToolRegistry.EMPTY,
+    id: String? = null,
+    public val clock: Clock = Clock.System,
+    @property:InternalAgentsApi
+    public val installFeatures: FeatureContext.() -> Unit = {}
+) : AIAgentBase<Input, Output, AIAgentGraphContextBase>(
+    logger = logger,
+    id = id,
+) {
+    /**
+     * Secondary constructor for initializing a [GraphAIAgent] with [KType] parameters.
+     *
+     * @param inputType Represents the input type of the agent as a `KType`.
+     * @param outputType Represents the output type of the agent as a `KType`.
+     * @param promptExecutor The `PromptExecutor` responsible for processing LLM prompts within the agent.
+     * @param agentConfig The configuration settings for the AI agent, including prompts, models, and execution limits.
+     * @param strategy The graph strategy for handling input/output transformations during agent execution.
+     * @param toolRegistry A registry of tools available for use by the agent, defaulting to an empty registry.
+     * @param id An optional identifier for the agent, allowing for multiple agents with unique IDs.
+     * @param clock Clock instance used by the agent, defaulting to the system clock.
+     * @param installFeatures A lambda for installing custom features in the agent's feature context.
+     */
+    @Deprecated("Use constructor with `TypeToken` instead of `KType`.")
+    public constructor(
+        inputType: KType,
+        outputType: KType,
+        promptExecutor: PromptExecutor,
+        agentConfig: AIAgentConfig,
+        strategy: AIAgentGraphStrategy<Input, Output>,
+        toolRegistry: ToolRegistry = ToolRegistry.EMPTY,
+        id: String? = null,
+        clock: Clock = Clock.System,
+        installFeatures: FeatureContext.() -> Unit = {}
+    ) : this(
+        typeToken(inputType),
+        typeToken(outputType),
+        promptExecutor,
+        agentConfig,
+        strategy,
+        toolRegistry,
+        id,
+        clock,
+        installFeatures
+    )
+
+    private companion object {
+        private val logger = KotlinLogging.logger {}
+    }
+
+    override val pipeline: AIAgentGraphPipeline = AIAgentGraphPipeline(agentConfig, clock)
+
+    /**
+     * The context for adding and configuring features in a Kotlin AI Agent instance.
+     *
+     * Note: The method is used to hide internal install() method from a public API to prevent
+     *       calls in an [AIAgent] instance, like `agent.install(MyFeature) { ... }`.
+     *       This makes the API a bit stricter and clear.
+     */
+    public class FeatureContext internal constructor(private val agent: GraphAIAgent<*, *>) {
+        /**
+         * Installs and configures a feature into the current AI agent context.
+         *
+         * @param feature the feature to be added, defined by an implementation of [AIAgentFeature], which provides specific functionality
+         * @param configure an optional lambda to customize the configuration of the feature, where the provided [Config] can be modified
+         */
+        public fun <Config : FeatureConfig, Feature : Any> install(
+            feature: AIAgentGraphFeature<Config, Feature>,
+            configure: Config.() -> Unit = {}
+        ) {
+            agent.pipeline.install(feature, configure)
+        }
+    }
+
+    init {
+        FeatureContext(this).installFeatures()
+    }
+
+    override suspend fun prepareContext(agentInput: Input, runId: String, eventId: String): AIAgentGraphContextBase {
+        val stateManager = AIAgentStateManager()
+        val storage = AIAgentStorage()
+
+        val executionInfo = AgentExecutionInfo(parent = null, partName = id)
+        val initialEnvironment = prepareAgentEnvironment(eventId = eventId, executionInfo = executionInfo)
+
+        // Initial
+        val initialLLMContext = AIAgentLLMContext(
+            tools = toolRegistry.tools.map { it.descriptor },
+            toolRegistry = toolRegistry,
+            prompt = agentConfig.prompt,
+            model = agentConfig.model,
+            responseProcessor = agentConfig.responseProcessor,
+            promptExecutor = promptExecutor,
+            environment = initialEnvironment,
+            config = agentConfig,
+            clock = clock
+        )
+
+        val agentContext = AIAgentGraphContext(
+            environment = initialEnvironment,
+            agentId = id,
+            agentInput = agentInput,
+            agentInputType = inputType,
+            config = agentConfig,
+            llm = initialLLMContext,
+            stateManager = stateManager,
+            storage = storage,
+            runId = runId,
+            strategyName = strategy.name,
+            pipeline = pipeline,
+            executionInfo = executionInfo,
+            parentContext = null,
+        )
+
+        val contextualEnvironment = ContextualAgentEnvironment(
+            environment = initialEnvironment,
+            context = agentContext,
+        )
+
+        val contextualPromptExecutor = ContextualPromptExecutor(
+            executor = promptExecutor,
+            context = agentContext,
+        )
+
+        val updatedLLMContext = agentContext.llm.copy(
+            environment = contextualEnvironment,
+            promptExecutor = contextualPromptExecutor,
+        )
+
+        agentContext.replace(
+            agentContext.copy(
+                executionInfo = executionInfo,
+                llm = updatedLLMContext,
+                environment = contextualEnvironment,
+            )
+        )
+
+        return agentContext
+    }
+
+    /**
+     * Prepares the environment for the AI agent by initializing a base environment
+     * and applying any registered environment transformations defined in the pipeline.
+     *
+     * Environment (initially equal to the current agent), transformed by some features
+     * (ex: testing feature transforms it into a MockEnvironment with mocked tools
+     *
+     * @return An instance of `AIAgentEnvironment` that represents the finalized environment
+     *         for the AI agent after applying all transformations.
+     */
+    private suspend fun prepareAgentEnvironment(
+        eventId: String,
+        executionInfo: AgentExecutionInfo
+    ): AIAgentEnvironment {
+        // Create a base environment implementation
+        val environment = GenericAgentEnvironment(
+            agentId = id,
+            logger = logger,
+            toolRegistry = toolRegistry,
+            serializer = agentConfig.serializer,
+        )
+
+        val preparedEnvironment = pipeline.onAgentEnvironmentTransforming(
+            eventId = eventId,
+            executionInfo = executionInfo,
+            agent = this,
+            baseEnvironment = environment,
+        )
+
+        return preparedEnvironment
+    }
+}
+
+ succeeded in 0ms:
+@file:Suppress("EXPECT_ACTUAL_CLASSIFIERS_ARE_IN_BETA_WARNING")
+
+package ai.koog.agents.core.agent
+
+import ai.koog.agents.core.agent.GraphAIAgent.FeatureContext
+import ai.koog.agents.core.agent.config.AIAgentConfig
+import ai.koog.agents.core.agent.context.AIAgentContext
+import ai.koog.agents.core.agent.entity.AIAgentGraphStrategy
+import ai.koog.agents.core.agent.session.AIAgentRunSession
+import ai.koog.agents.core.tools.ToolRegistry
+import ai.koog.agents.planner.AIAgentPlannerStrategy
+import ai.koog.agents.planner.PlannerAIAgent
+import ai.koog.prompt.executor.model.PromptExecutor
+import ai.koog.prompt.llm.LLModel
+import ai.koog.prompt.processor.ResponseProcessor
+import ai.koog.utils.io.Closeable
+import kotlin.jvm.JvmStatic
+import kotlin.time.Clock
+import kotlin.uuid.ExperimentalUuidApi
+
+/**
+ * Represents a basic interface for AI agent.
+ */
+public expect abstract class AIAgent<Input, Output> constructor() : Closeable {
+
+    /**
+     * Represents the unique identifier for the AI agent.
+     */
+    public abstract val id: String
+
+    /**
+     * The configuration for the AI agent.
+     */
+    public abstract val agentConfig: AIAgentConfig
+
+    /**
+     * Executes the AI agent with the given input and retrieves the resulting output.
+     *
+     * @param agentInput The input for the agent.
+     * @return The output produced by the agent.
+     */
+    public abstract suspend fun run(agentInput: Input, sessionId: String? = null): Output
+
+    /**
+     * Creates a new session for executing the agent with the given input.
+     *
+     * This method provides a way to get a session object that can be used to execute
+     * the agent independently. The session manages the complete execution lifecycle, including
+     * state tracking, pipeline coordination, and strategy execution.
+     *
+     * @return A session instance that can be used to run the agent with specific input and context.
+     */
+    public abstract fun createSession(sessionId: String? = null): AIAgentRunSession<Input, Output, out AIAgentContext>
+
+    /**
+     * The companion object for the AIAgent class, providing functionality to instantiate an AI agent
+     * with a flexible configuration, input/output types, and execution strategy.
+     */
+    public companion object {
+        /**
+         * Creates and returns a new instance of the [AIAgentBuilder] class to configure and construct an AI agent.
+         *
+         * @return An instance of `Builder` for configuring an AI agent.
+         */
+        @JvmStatic
+        public fun builder(): AIAgentBuilder
+
+        /**
+         * Creates an instance of an AI agent based on the provided configuration, input/output types,
+         * and execution strategy.
+         *
+         * @param Input The type of the input the AI agent will process.
+         * @param Output The type of the output the AI agent will produce.
+         * @param promptExecutor The executor responsible for processing prompts and interacting with the language model.
+         * @param agentConfig The configuration for the AI agent, including the prompt, model, and other parameters.
+         * @param strategy The strategy for executing the AI agent's graph logic, including workflows and decision-making.
+         * @param toolRegistry The registry of tools available for use by the agent. Defaults to an empty registry.
+         * @param id Unique identifier for the agent. Random UUID will be generated if set to null.
+         * @param clock The clock to be used for time-related operations. Defaults to the system clock.
+         * @param installFeatures A lambda expression to install additional features in the agent's feature context. Defaults to an empty implementation.
+         * @return An instance of an AI agent configured with the specified parameters and capable of executing its logic.
+         */
+        @OptIn(ExperimentalUuidApi::class)
+        public inline operator fun <reified Input, reified Output> invoke(
+            promptExecutor: PromptExecutor,
+            agentConfig: AIAgentConfig,
+            strategy: AIAgentGraphStrategy<Input, Output>,
+            toolRegistry: ToolRegistry = ToolRegistry.EMPTY,
+            id: String? = null,
+            clock: Clock = Clock.System,
+            noinline installFeatures: FeatureContext.() -> Unit = {},
+        ): AIAgent<Input, Output>
+
+        /**
+         * Operator function to create and invoke an AI agent with the given parameters.
+         *
+         * @param promptExecutor The executor responsible for running the prompt and generating outputs.
+         * @param agentConfig Configuration settings for the AI agent.
+         * @param strategy The strategy to be used for the AI agent's execution graph. Defaults to a single-run strategy.
+         * @param toolRegistry Registry of tools available for the AI agent to use. Defaults to an empty registry.
+         * @param id Unique identifier for the agent. Random UUID will be generated if set to null.
+         * @param installFeatures Lambda function for installing additional features into the feature context. Defaults to an empty lambda.
+         * @return An instance of AIAgent configured with the graph strategy.
+         */
+        @OptIn(ExperimentalUuidApi::class)
+        public operator fun invoke(
+            promptExecutor: PromptExecutor,
+            agentConfig: AIAgentConfig,
+            strategy: AIAgentGraphStrategy<String, String> = singleRunStrategy(),
+            toolRegistry: ToolRegistry = ToolRegistry.EMPTY,
+            id: String? = null,
+            installFeatures: FeatureContext.() -> Unit = {},
+        ): GraphAIAgent<String, String>
+
+        /**
+         * Creates a functional AI agent with the provided configurations and execution strategy.
+         *
+         * @param Input The type of the input the AI agent will process.
+         * @param Output The type of the output the AI agent will produce.
+         * @param promptExecutor The executor responsible for running prompts against the language model.
+         * @param agentConfig The configuration for the AI agent, including prompt setup, language model, and iteration limits.
+         * @param strategy The strategy for executing the agent's logic, including workflows and decision-making.
+         * @param toolRegistry The registry containing available tools for the AI agent. Defaults to an empty registry.
+         * @param id Unique identifier for the agent. Random UUID will be generated if set to null.
+         * @param clock The clock instance used for time-related operations. Defaults to the system clock.
+         * @param installFeatures A lambda expression to install additional features in the agent's feature context. Defaults to an empty implementation.
+         * @return A `FunctionalAIAgent` instance configured with the provided parameters and execution strategy.
+         */
+        @OptIn(ExperimentalUuidApi::class)
+        public operator fun <Input, Output> invoke(
+            promptExecutor: PromptExecutor,
+            agentConfig: AIAgentConfig,
+            strategy: AIAgentFunctionalStrategy<Input, Output>,
+            toolRegistry: ToolRegistry = ToolRegistry.EMPTY,
+            id: String? = null,
+            clock: Clock = Clock.System,
+            installFeatures: FunctionalAIAgent.FeatureContext.() -> Unit = {},
+        ): FunctionalAIAgent<Input, Output>
+
+        /**
+         * Construction of an AI agent with the specified configurations and parameters.
+         *
+         * @param promptExecutor The executor responsible for processing language model prompts.
+         * @param llmModel The specific large language model to be used for the agent.
+         * @param responseProcessor The processor responsible for processing the model's responses.
+         * @param strategy The strategy that defines the agent's workflow, defaulting to the [singleRunStrategy].
+         * @param toolRegistry The set of tools available for the agent, defaulting to an empty registry.
+         * @param id Unique identifier for the agent. Random UUID will be generated if set to null.
+         * @param systemPrompt Optional system prompt for the agent.
+         * @param temperature Optional model temperature, with valid values ranging typically from 0.0 to 1.0.
+         * @param numberOfChoices The number of response choices to be generated, defaulting to 1.
+         * @param maxIterations The maximum number of iterations the agent is allowed to perform, defaulting to 50.
+         * @param installFeatures A function to configure additional features into the agent during initialization. Defaults to an empty configuration.
+         * @return An instance of [AIAgent] configured with the provided parameters.
+         */
+        @OptIn(ExperimentalUuidApi::class)
+        public operator fun invoke(
+            promptExecutor: PromptExecutor,
+            llmModel: LLModel,
+            responseProcessor: ResponseProcessor? = null,
+            strategy: AIAgentGraphStrategy<String, String> = singleRunStrategy(),
+            toolRegistry: ToolRegistry = ToolRegistry.EMPTY,
+            id: String? = null,
+            systemPrompt: String? = null,
+            temperature: Double? = null,
+            numberOfChoices: Int = 1,
+            maxIterations: Int = 50,
+            installFeatures: FeatureContext.() -> Unit = {}
+        ): AIAgent<String, String>
+
+        /**
+         * Creates and configures an AI agent using the provided parameters.
+         *
+         * @param Input The input type for the AI agent.
+         * @param Output The output type for the AI agent.
+         * @param promptExecutor An instance of [PromptExecutor] responsible for executing prompts with the language model.
+         * @param llmModel The language model [LLModel] to be used by the agent.
+         * @param strategy The agent strategy [AIAgentGraphStrategy] defining how the agent processes inputs and outputs.
+         * @param responseProcessor The processor responsible for processing the model's responses.
+         * @param toolRegistry An optional [ToolRegistry] specifying the tools available to the agent for execution. Defaults to `[ToolRegistry.EMPTY]`.
+         * @param id Unique identifier for the agent. Random UUID will be generated if set to null.
+         * @param clock A `Clock` instance used for time-related operations. Defaults to `Clock.System`.
+         * @param systemPrompt Optional system prompt for the agent.
+         * @param temperature Optional model temperature, with valid values ranging typically from 0.0 to 1.0.
+         * @param numberOfChoices The number of choices the model should generate per invocation. Defaults to `1`.
+         * @param maxIterations The maximum number of iterations the agent can perform. Defaults to `50`.
+         * @param installFeatures An extension function on `FeatureContext` to install custom features for the agent. Defaults to an empty lambda.
+         * @return A configured [AIAgent] instance that can process inputs and generate outputs using the specified strategy and model.
+         */
+        @OptIn(ExperimentalUuidApi::class)
+        public inline operator fun <reified Input, reified Output> invoke(
+            promptExecutor: PromptExecutor,
+            llmModel: LLModel,
+            strategy: AIAgentGraphStrategy<Input, Output>,
+            responseProcessor: ResponseProcessor? = null,
+            toolRegistry: ToolRegistry = ToolRegistry.EMPTY,
+            id: String? = null,
+            clock: Clock = Clock.System,
+            systemPrompt: String? = null,
+            temperature: Double? = null,
+            numberOfChoices: Int = 1,
+            maxIterations: Int = 50,
+            noinline installFeatures: FeatureContext.() -> Unit = {},
+        ): AIAgent<Input, Output>
+
+        /**
+         * Creates an [FunctionalAIAgent] with the specified parameters to execute a strategy with the assistance of a tool registry,
+         * configured language model, and associated features.
+         *
+         * @param Input The type of input accepted by the agent.
+         * @param Output The type of output produced by the agent.
+         * @param promptExecutor The executor used to process prompts for the language model.
+         * @param llmModel The language model configuration defining the underlying LLM instance and its behavior.
+         * @param responseProcessor The processor responsible for processing the model's responses.
+         * @param toolRegistry Registry containing tools available to the agent for use during execution. Default is an empty registry.
+         * @param strategy The strategy to be executed by the agent. Default is a single-run strategy.
+         * @param id Unique identifier for the agent. Random UUID will be generated if set to null.
+         * @param systemPrompt Optional system prompt for the agent.
+         * @param temperature Optional model temperature, with valid values ranging typically from 0.0 to 1.0.
+         * @param numberOfChoices The number of response choices to generate when querying the language model. Default is 1.
+         * @param maxIterations The maximum number of iterations the agent is allowed to perform during execution. Default is 50.
+         * @param installFeatures A lambda to configure and install features in the agent's context.
+         * @return An AI agent instance configured with the provided parameters and ready to execute the specified strategy.
+         */
+        public operator fun <Input, Output> invoke(
+            promptExecutor: PromptExecutor,
+            llmModel: LLModel,
+            responseProcessor: ResponseProcessor? = null,
+            toolRegistry: ToolRegistry = ToolRegistry.EMPTY,
+            strategy: AIAgentFunctionalStrategy<Input, Output>,
+            id: String? = null,
+            systemPrompt: String? = null,
+            temperature: Double? = null,
+            numberOfChoices: Int = 1,
+            maxIterations: Int = 50,
+            installFeatures: FunctionalAIAgent.FeatureContext.() -> Unit = {},
+        ): AIAgent<Input, Output>
+
+        /**
+         * Invokes the AI agent with the provided configuration and parameters.
+         *
+         * @param promptExecutor The executor responsible for running prompts.
+         * @param llmModel The large language model to be used by the agent.
+         * @param responseProcessor An optional processor for handling responses from the language model.
+         * @param toolRegistry The registry of tools available to the agent, defaulting to an empty registry.
+         * @param strategy The planning strategy used by the AI agent.
+         * @param id An optional unique identifier for the agent.
+         * @param systemPrompt An optional system-level prompt to initialize the agent.
+         * @param temperature An optional parameter to control the randomness of the language model's output.
+         * @param numberOfChoices The number of response choices to generate, defaulting to 1.
+         * @param maxIterations The maximum number of iterations allowed for the agent, defaulting to 50.
+         * @param installFeatures A lambda for configuring additional features in the agent.
+         * @return An AI agent instance configured with the provided parameters.
+         */
+        public operator fun <Input, Output> invoke(
+            promptExecutor: PromptExecutor,
+            llmModel: LLModel,
+            responseProcessor: ResponseProcessor? = null,
+            toolRegistry: ToolRegistry = ToolRegistry.EMPTY,
+            strategy: AIAgentPlannerStrategy<Input, Output, *>,
+
+exec
+/bin/bash -lc "unzip -p /tmp/agents-tools-0.8.0-sources.jar jvmCommonMain/ai/koog/agents/core/tools/reflect/ToolSet.kt | sed -n '1,220p'" in /workspace/koog-bench
+ succeeded in 0ms:
+package ai.koog.agents.core.tools.reflect
+
+import ai.koog.agents.core.tools.Tool
+import ai.koog.agents.core.tools.annotations.LLMDescription
+import kotlin.reflect.jvm.jvmName
+
+/**
+ * A marker interface for a set of tools that can be converted to a list of tools via reflection.
+ */
+public interface ToolSet {
+    /**
+     * Retrieves the description of the current class or object from the `LLMDescription` annotation.
+     * If the annotation is not present, defaults to the JVM name of the class.
+     *
+     * This property is typically used to provide human-readable descriptions of toolsets
+     * or entities for integration with large language models (LLMs).
+     */
+    public val name: String
+        get() = this.javaClass.getAnnotationsByType(LLMDescription::class.java).firstOrNull()?.value
+            ?: this::class.jvmName
+
+    /**
+     * Converts all instance methods marked as [Tool] to a list of tools.
+     *
+     * See [asTool] for detailed description.
+     */
+    public fun asTools(): List<ToolFromCallable<*>> {
+        return this::class.asTools(thisRef = this)
+    }
+
+    /**
+     * Retrieves a tool by its name from the toolset. If the tool is not found, an exception is thrown.
+     *
+     * @param name The name of the tool to retrieve.
+     * @throws IllegalStateException If no tool with the specified name is found.
+     */
+    public fun getTool(name: String): ToolFromCallable<*> {
+        return asTools().find { it.name == name } ?: error("Tool $name not found")
+    }
+}
+
+exec
+/bin/bash -lc "unzip -p /tmp/agents-core-0.8.0-sources.jar commonMain/ai/koog/agents/core/dsl/Extension.kt | sed -n '1,260p'" in /workspace/koog-bench
+ succeeded in 0ms:
+caution: filename not matched:  commonMain/ai/koog/agents/core/dsl/Extension.kt
+
+exec
+/bin/bash -lc "unzip -l /tmp/agents-core-0.8.0-sources.jar | rg 'nodeLLMRequestMultiple|nodeExecuteMultipleTools|nodeLLMSendMultipleToolResults|onMultipleToolCalls|onAssistantMessage|forwardTo|strategy\\.'" in /workspace/koog-bench
+ exited 1 in 0ms:
+exec
+/bin/bash -lc "unzip -l /tmp/agents-core-0.8.0-sources.jar | rg 'dsl/.+\\.kt|builder/.+\\.kt'" in /workspace/koog-bench
+ succeeded in 0ms:
+     6292  1980-02-01 00:00   commonMain/ai/koog/agents/core/dsl/builder/AIAgentEdgeBuilder.kt
+     2559  1980-02-01 00:00   commonMain/ai/koog/agents/core/dsl/builder/AIAgentGraphStrategyBuilder.kt
+     5536  1980-02-01 00:00   commonMain/ai/koog/agents/core/dsl/builder/AIAgentNodeDelegate.kt
+     7800  1980-02-01 00:00   commonMain/ai/koog/agents/core/dsl/builder/AIAgentParallelNodesMergeContext.kt
+    22318  1980-02-01 00:00   commonMain/ai/koog/agents/core/dsl/builder/AIAgentSubgraphBuilder.kt
+     1099  1980-02-01 00:00   commonMain/ai/koog/agents/core/dsl/builder/BaseBuilder.kt
+    13202  1980-02-01 00:00   commonMain/ai/koog/agents/core/dsl/extension/AIAgentEdges.kt
+    26599  1980-02-01 00:00   commonMain/ai/koog/agents/core/dsl/extension/AIAgentNodes.kt
+     9206  1980-02-01 00:00   commonMain/ai/koog/agents/core/dsl/extension/DefaultHistoryCompressionStrategies.kt
+    10518  1980-02-01 00:00   commonMain/ai/koog/agents/core/dsl/extension/HistoryCompressionStrategy.kt
+     9560  1980-02-01 00:00   jvmCommonMain/ai/koog/agents/core/dsl/builder/AIAgentEdgeBuilderIntermediate.kt
+     1855  1980-02-01 00:00   nonJvmCommonMain/ai/koog/agents/core/dsl/builder/AIAgentEdgeBuilderIntermediate.kt
+
+exec
+/bin/bash -lc "unzip -p /tmp/agents-core-0.8.0-sources.jar commonMain/ai/koog/agents/core/dsl/extension/AIAgentNodes.kt | sed -n '1,260p'" in /workspace/koog-bench
+ succeeded in 0ms:
+@file:OptIn(InternalAgentsApi::class)
+
+package ai.koog.agents.core.dsl.extension
+
+import ai.koog.agents.core.agent.context.AIAgentGraphContextBase
+import ai.koog.agents.core.agent.context.DetachedPromptExecutorAPI
+import ai.koog.agents.core.agent.session.callTool
+import ai.koog.agents.core.annotation.InternalAgentsApi
+import ai.koog.agents.core.dsl.builder.AIAgentBuilderDslMarker
+import ai.koog.agents.core.dsl.builder.AIAgentNodeDelegate
+import ai.koog.agents.core.dsl.builder.node
+import ai.koog.agents.core.environment.ReceivedToolResult
+import ai.koog.agents.core.environment.SafeTool
+import ai.koog.agents.core.environment.result
+import ai.koog.agents.core.tools.Tool
+import ai.koog.agents.core.tools.ToolDescriptor
+import ai.koog.prompt.dsl.ModerationResult
+import ai.koog.prompt.dsl.PromptBuilder
+import ai.koog.prompt.dsl.prompt
+import ai.koog.prompt.executor.model.StructureFixingParser
+import ai.koog.prompt.llm.LLModel
+import ai.koog.prompt.message.Message
+import ai.koog.prompt.streaming.StreamFrame
+import ai.koog.prompt.streaming.toMessageResponses
+import ai.koog.prompt.structure.StructureDefinition
+import ai.koog.prompt.structure.StructuredRequestConfig
+import ai.koog.prompt.structure.StructuredResponse
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.toList
+import kotlinx.serialization.Serializable
+
+/**
+ * A pass-through node that does nothing and returns input as output
+ *
+ * @param name Optional node name, defaults to delegate's property name.
+ */
+@AIAgentBuilderDslMarker
+public inline fun <reified T> nodeDoNothing(
+    name: String? = null
+): AIAgentNodeDelegate<T, T> =
+    node(name) { input -> input }
+
+// ================
+// Simple LLM nodes
+// ================
+
+/**
+ * A node that adds messages to the LLM prompt using the provided prompt builder.
+ * The input is passed as it is to the output.
+ *
+ * @param name Optional node name, defaults to delegate's property name.
+ * @param body Lambda to modify the prompt using PromptBuilder.
+ */
+@AIAgentBuilderDslMarker
+public inline fun <reified T> nodeAppendPrompt(
+    name: String? = null,
+    noinline body: PromptBuilder.() -> Unit
+): AIAgentNodeDelegate<T, T> =
+    node(name) { input ->
+        appendPromptImpl(input, body)
+    }
+
+/**
+ * [InternalAgentsApi] method. Appends a prompt to the current LLM session.
+ *
+ * @param input The input object to be used for the operation. It serves as both input and output of this method.
+ * @param body A lambda to customize the construction of the prompt using the [PromptBuilder].
+ * @return The same input object, allowing for fluent usage patterns or further chaining.
+ */
+@InternalAgentsApi
+public suspend fun <T> AIAgentGraphContextBase.appendPromptImpl(
+    input: T,
+    body: PromptBuilder.() -> Unit
+): T {
+    llm.writeSession {
+        appendPrompt {
+            body()
+        }
+    }
+
+    return input
+}
+
+/**
+ * A node that adds messages to the LLM prompt using the provided prompt builder.
+ * The input is passed as it is to the output.
+ *
+ * @param name Optional node name, defaults to delegate's property name.
+ * @param body Lambda to modify the prompt using PromptBuilder.
+ */
+@AIAgentBuilderDslMarker
+@Deprecated("Use nodeAppendPrompt instead", ReplaceWith("nodeAppendPrompt(name, body)"))
+public inline fun <reified T> nodeUpdatePrompt(
+    name: String? = null,
+    noinline body: PromptBuilder.() -> Unit
+): AIAgentNodeDelegate<T, T> = nodeAppendPrompt(name, body)
+
+/**
+ * A node that appends a user message to the LLM prompt and gets a response where the LLM can only call tools.
+ *
+ * @param name Optional name for the node.
+ */
+@AIAgentBuilderDslMarker
+public fun nodeLLMRequestOnlyCallingTools(
+    name: String? = null
+): AIAgentNodeDelegate<String, Message.Response> =
+    node(name) { message ->
+        llm.writeSession {
+            appendPrompt {
+                user(message)
+            }
+
+            requestLLMOnlyCallingTools()
+        }
+    }
+
+/**
+ * A node that appends a user message to the LLM prompt and gets a response where the LLM can only call tools.
+ *
+ * @param name Optional name for the node.
+ */
+@Deprecated(
+    "Please use nodeLLMRequestOnlyCallingTools instead.",
+    ReplaceWith("nodeLLMRequestOnlyCallingTools(name)")
+)
+@AIAgentBuilderDslMarker
+public fun nodeLLMSendMessageOnlyCallingTools(
+    name: String? = null
+): AIAgentNodeDelegate<String, Message.Response> =
+    nodeLLMRequestOnlyCallingTools(name)
+
+/**
+ * A node that appends a user message to the LLM prompt and gets multiple LLM responses where the LLM can only call tools.
+ *
+ * @param name Optional name for the node.
+ */
+@AIAgentBuilderDslMarker
+public fun nodeLLMRequestMultipleOnlyCallingTools(
+    name: String? = null
+): AIAgentNodeDelegate<String, List<Message.Response>> =
+    node(name) { message ->
+        llm.writeSession {
+            appendPrompt {
+                user(message)
+            }
+
+            requestLLMMultipleOnlyCallingTools()
+        }
+    }
+
+/**
+ * A node that that appends a user message to the LLM prompt and forces the LLM to use a specific tool.
+ *
+ * @param name Optional node name.
+ * @param tool Tool descriptor the LLM is required to use.
+ */
+@AIAgentBuilderDslMarker
+public fun nodeLLMRequestForceOneTool(
+    name: String? = null,
+    tool: ToolDescriptor
+): AIAgentNodeDelegate<String, Message.Response> =
+    node(name) { message ->
+        llm.writeSession {
+            appendPrompt {
+                user(message)
+            }
+
+            requestLLMForceOneTool(tool)
+        }
+    }
+
+/**
+ * A node that that appends a user message to the LLM prompt and forces the LLM to use a specific tool.
+ *
+ * @param name Optional node name.
+ * @param tool Tool descriptor the LLM is required to use.
+ */
+@Deprecated(
+    "Please use nodeLLMRequestForceOneTool instead.",
+    ReplaceWith("nodeLLMRequestForceOneTool(name, tool)")
+)
+@AIAgentBuilderDslMarker
+public fun nodeLLMSendMessageForceOneTool(
+    name: String? = null,
+    tool: ToolDescriptor
+): AIAgentNodeDelegate<String, Message.Response> =
+    nodeLLMRequestForceOneTool(name, tool)
+
+/**
+ * A node that appends a user message to the LLM prompt and forces the LLM to use a specific tool.
+ *
+ * @param name Optional node name.
+ * @param tool Tool the LLM is required to use.
+ */
+@AIAgentBuilderDslMarker
+public fun nodeLLMRequestForceOneTool(
+    name: String? = null,
+    tool: Tool<*, *>
+): AIAgentNodeDelegate<String, Message.Response> =
+    nodeLLMRequestForceOneTool(name, tool.descriptor)
+
+/**
+ * A node that appends a user message to the LLM prompt and forces the LLM to use a specific tool.
+ *
+ * @param name Optional node name.
+ * @param tool Tool the LLM is required to use.
+ */
+@Deprecated(
+    "Please use nodeLLMRequestForceOneTool instead.",
+    ReplaceWith("nodeLLMRequestForceOneTool(name, tool)")
+)
+@AIAgentBuilderDslMarker
+public fun nodeLLMSendMessageForceOneTool(
+    name: String? = null,
+    tool: Tool<*, *>
+): AIAgentNodeDelegate<String, Message.Response> =
+    nodeLLMRequestForceOneTool(name, tool)
+
+/**
+ * A node that appends a user message to the LLM prompt and gets a response with optional tool usage.
+ *
+ * @param name Optional node name.
+ * @param allowToolCalls Controls whether LLM can use tools (default: true).
+ */
+@AIAgentBuilderDslMarker
+public fun nodeLLMRequest(
+    name: String? = null,
+    allowToolCalls: Boolean = true,
+): AIAgentNodeDelegate<String, Message.Response> =
+    node(name) { message ->
+        llm.writeSession {
+            appendPrompt {
+                user(message)
+            }
+
+            if (allowToolCalls) {
+                requestLLM()
+            } else {
+                requestLLMWithoutTools()
+            }
+        }
+    }
+
+/**
+ * Represents a message that has undergone moderation and the result of the moderation.
+ *
+ * @property message The original message being moderated.
+ * @property moderationResult The result of the moderation.
+ * */
+@Serializable
+public data class ModeratedMessage(val message: Message, val moderationResult: ModerationResult)
+
+/**
+ * A node that moderates only a single input message using a specified language model.
+ *
+ * @param name Optional node name, defaults to delegate's property name.
+ * @param moderatingModel The optional language model to be used for moderation.
+ * If null, a default or previously defined model will be applied.
+ * @param includeCurrentPrompt Should current prompt be included in the moderation requests or only the input message.
+ */
+
+exec
+/bin/bash -lc "unzip -p /tmp/agents-core-0.8.0-sources.jar commonMain/ai/koog/agents/core/dsl/extension/AIAgentEdges.kt | sed -n '1,260p'" in /workspace/koog-bench
+ succeeded in 0ms:
+package ai.koog.agents.core.dsl.extension
+
+import ai.koog.agents.core.dsl.builder.AIAgentEdgeBuilderIntermediate
+import ai.koog.agents.core.dsl.builder.EdgeTransformationDslMarker
+import ai.koog.agents.core.environment.ReceivedToolResult
+import ai.koog.agents.core.environment.SafeTool
+import ai.koog.agents.core.environment.toSafeResult
+import ai.koog.agents.core.tools.Tool
+import ai.koog.prompt.message.ContentPart
+import ai.koog.prompt.message.Message
+import ai.koog.serialization.kotlinx.toKoogJSONObject
+import kotlin.coroutines.cancellation.CancellationException
+import kotlin.reflect.KClass
+
+/**
+ * Creates an edge that filters outputs based on their type.
+ *
+ * @param klass The class to check instance against (not actually used, see implementation comment)
+ */
+@EdgeTransformationDslMarker
+public inline infix fun <IncomingOutput, IntermediateOutput, OutgoingInput, reified T : Any> AIAgentEdgeBuilderIntermediate<IncomingOutput, IntermediateOutput, OutgoingInput>.onIsInstance(
+    /*
+     klass is not used, but we need to use this trick to avoid passing all generic parameters on the usage side.
+     Removing this parameter and just passing the correct type via generic reified parameter won't work, it requires all
+     generic types in this case, which is not nice from the API perspective (trust me, I tried).
+     */
+    @Suppress("unused")
+    klass: KClass<T>
+): AIAgentEdgeBuilderIntermediate<IncomingOutput, T, OutgoingInput> {
+    return onCondition { output -> output is T }
+        .transformed { it as T }
+}
+
+/**
+ * Filters and transforms the intermediate outputs of the AI agent node based on the success results of a tool operation.
+ *
+ * This method is used to create a conditional path in the agent's execution by selecting only the successful results
+ * of type [SafeTool.Result.Success] and evaluating them against a provided condition.
+ *
+ * @param condition A suspending lambda function that accepts a result of type [TResult]
+ *                  and evaluates it to a Boolean value. Returns `true` if the condition is satisfied,
+ *                  and `false` otherwise.
+ * @return An instance of [AIAgentEdgeBuilderIntermediate] configured to handle only successful tool results
+ *         that satisfy the specified condition, with output type adjusted to [SafeTool.Result.Success].
+ */
+@Suppress("UNCHECKED_CAST")
+@EdgeTransformationDslMarker
+public inline infix fun <IncomingOutput, OutgoingInput, reified TResult> AIAgentEdgeBuilderIntermediate<IncomingOutput, SafeTool.Result<TResult>, OutgoingInput>.onSuccessful(
+    crossinline condition: suspend (TResult) -> Boolean
+): AIAgentEdgeBuilderIntermediate<IncomingOutput, SafeTool.Result.Success<TResult>, OutgoingInput> =
+    onIsInstance(SafeTool.Result.Success::class).transformed { it as SafeTool.Result.Success<TResult> }
+        .onCondition {
+            condition(it.result)
+        }
+
+/**
+ * Defines a handler to process failure cases in a directed edge strategy by applying a condition
+ * to filter intermediate results of type `SafeTool.Result.Failure`. This method is used to specialize
+ * processing for failure results and to propagate or transform them based on the provided condition.
+ *
+ * @param condition A suspending lambda function that takes an error message string as input and returns a boolean.
+ *                  It specifies whether the error should be further processed based on the condition provided.
+ * @return A new instance of `AIAgentEdgeBuilderIntermediate`, where the intermediate output type is restricted
+ *         to `SafeTool.Result.Failure` containing the specified `TResult` for failure results that match the condition.
+ */
+@Suppress("UNCHECKED_CAST")
+@EdgeTransformationDslMarker
+public inline infix fun <IncomingOutput, OutgoingInput, reified TResult> AIAgentEdgeBuilderIntermediate<IncomingOutput, SafeTool.Result<TResult>, OutgoingInput>.onFailure(
+    crossinline condition: suspend (error: String) -> Boolean
+): AIAgentEdgeBuilderIntermediate<IncomingOutput, SafeTool.Result.Failure<TResult>, OutgoingInput> =
+    onIsInstance(SafeTool.Result.Failure::class).transformed { it as SafeTool.Result.Failure<TResult> }
+        .onCondition {
+            condition(it.message)
+        }
+
+/**
+ * Creates an edge that filters tool call messages based on a custom condition.
+ *
+ * @param block A function that evaluates whether to accept a tool call message
+ */
+@EdgeTransformationDslMarker
+public infix fun <IncomingOutput, IntermediateOutput, OutgoingInput> AIAgentEdgeBuilderIntermediate<IncomingOutput, IntermediateOutput, OutgoingInput>.onToolCall(
+    block: suspend (Message.Tool.Call) -> Boolean
+): AIAgentEdgeBuilderIntermediate<IncomingOutput, Message.Tool.Call, OutgoingInput> {
+    return onIsInstance(Message.Tool.Call::class)
+        .onCondition { toolCall -> block(toolCall) }
+}
+
+/**
+ * Creates an edge that filters tool call messages for a specific tool and arguments condition.
+ *
+ * @param tool The tool to match against
+ * @param block A function that evaluates the tool arguments to determine if the edge should accept the message
+ */
+@EdgeTransformationDslMarker
+public inline fun <IncomingOutput, IntermediateOutput, OutgoingInput, reified Args> AIAgentEdgeBuilderIntermediate<IncomingOutput, IntermediateOutput, OutgoingInput>.onToolCall(
+    tool: Tool<Args, *>,
+    crossinline block: suspend (Args) -> Boolean
+): AIAgentEdgeBuilderIntermediate<IncomingOutput, Message.Tool.Call, OutgoingInput> {
+    return onIsInstance(Message.Tool.Call::class)
+        .onCondition { it.tool == tool.name }
+        .onCondition { toolCall ->
+            val args = try {
+                tool.decodeArgs(
+                    rawArgs = toolCall.contentJsonResult
+                        .getOrNull()
+                        ?.toKoogJSONObject()
+                        ?: return@onCondition false,
+                    serializer = config.serializer,
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                return@onCondition false
+            }
+            block(args)
+        }
+}
+
+/**
+ * Creates an edge that filters tool call messages for a specific tool.
+ *
+ * @param tool The tool to match against
+ */
+@EdgeTransformationDslMarker
+public infix fun <IncomingOutput, IntermediateOutput, OutgoingInput> AIAgentEdgeBuilderIntermediate<IncomingOutput, IntermediateOutput, OutgoingInput>.onToolCall(
+    tool: Tool<*, *>,
+): AIAgentEdgeBuilderIntermediate<IncomingOutput, Message.Tool.Call, OutgoingInput> {
+    return onIsInstance(Message.Tool.Call::class)
+        .onCondition {
+            it.tool == tool.name
+        }
+}
+
+/**
+ * Creates an edge that filters tool call messages to NOT be a specific tool
+ *
+ * @param tool The tool to match against
+ */
+@EdgeTransformationDslMarker
+public infix fun <IncomingOutput, IntermediateOutput, OutgoingInput> AIAgentEdgeBuilderIntermediate<IncomingOutput, IntermediateOutput, OutgoingInput>.onToolNotCalled(
+    tool: Tool<*, *>,
+): AIAgentEdgeBuilderIntermediate<IncomingOutput, Message.Tool.Call, OutgoingInput> {
+    return onIsInstance(Message.Tool.Call::class)
+        .onCondition {
+            it.tool != tool.name
+        }
+}
+
+/**
+ * Creates an edge that filters tool result messages for a specific tool and result condition.
+ *
+ * @param tool The tool to match against
+ * @param block A function that evaluates the tool result to determine if the edge should accept the message
+ */
+@EdgeTransformationDslMarker
+public inline fun <IncomingOutput, IntermediateOutput, OutgoingInput, reified Result> AIAgentEdgeBuilderIntermediate<IncomingOutput, IntermediateOutput, OutgoingInput>.onToolResult(
+    tool: Tool<*, Result>,
+    crossinline block: suspend (SafeTool.Result<Result>) -> Boolean
+): AIAgentEdgeBuilderIntermediate<IncomingOutput, ReceivedToolResult, OutgoingInput> {
+    return onIsInstance(ReceivedToolResult::class)
+        .onCondition { toolResult ->
+            (toolResult.tool == tool.name) &&
+                block(toolResult.toSafeResult(tool, config.serializer))
+        }
+}
+
+/**
+ * Creates an edge that filters lists of tool call messages based on a custom condition.
+ *
+ * @param block A function that evaluates whether to accept a list of tool call messages
+ */
+@EdgeTransformationDslMarker
+public infix fun <IncomingOutput, OutgoingInput> AIAgentEdgeBuilderIntermediate<IncomingOutput, List<Message.Response>, OutgoingInput>.onMultipleToolCalls(
+    block: suspend (List<Message.Tool.Call>) -> Boolean
+): AIAgentEdgeBuilderIntermediate<IncomingOutput, List<Message.Tool.Call>, OutgoingInput> {
+    return onIsInstance(List::class)
+        .transformed { it.filterIsInstance<Message.Tool.Call>() }
+        // skipping this edge in case we have list of only assistant messages
+        .onCondition { it.isNotEmpty() }
+        .onCondition { toolCalls -> block(toolCalls) }
+}
+
+/**
+ * Creates an edge that filters lists of tool result messages based on a custom condition.
+ *
+ * @param block A function that evaluates whether to accept a list of tool result messages
+ */
+@Suppress("unused")
+@EdgeTransformationDslMarker
+public infix fun <IncomingOutput, IntermediateOutput, OutgoingInput> AIAgentEdgeBuilderIntermediate<IncomingOutput, IntermediateOutput, OutgoingInput>.onMultipleToolResults(
+    block: suspend (List<ReceivedToolResult>) -> Boolean
+): AIAgentEdgeBuilderIntermediate<IncomingOutput, List<ReceivedToolResult>, OutgoingInput> {
+    return onIsInstance(List::class)
+        .transformed { it.filterIsInstance<ReceivedToolResult>() }
+        .onCondition { it.isNotEmpty() }
+        .onCondition { toolResults -> block(toolResults) }
+}
+
+/**
+ * Creates an edge that filters assistant messages based on a custom condition and extracts their content.
+ *
+ * @param block A function that evaluates whether to accept an assistant message
+ */
+@EdgeTransformationDslMarker
+public infix fun <IncomingOutput, IntermediateOutput, OutgoingInput> AIAgentEdgeBuilderIntermediate<IncomingOutput, IntermediateOutput, OutgoingInput>.onAssistantMessage(
+    block: suspend (Message.Assistant) -> Boolean
+): AIAgentEdgeBuilderIntermediate<IncomingOutput, String, OutgoingInput> {
+    return onIsInstance(Message.Assistant::class)
+        .onCondition { signature -> block(signature) }
+        .transformed { it.content }
+}
+
+/**
+ * Creates an edge that filters a reasoning message based on a custom condition
+ *
+ * @param block A function that evaluates whether to accept a reasoning message
+ */
+@EdgeTransformationDslMarker
+public infix fun <IncomingOutput, IntermediateOutput, OutgoingInput> AIAgentEdgeBuilderIntermediate<IncomingOutput, IntermediateOutput, OutgoingInput>.onReasoningMessage(
+    block: suspend (Message.Reasoning) -> Boolean
+): AIAgentEdgeBuilderIntermediate<IncomingOutput, Message.Reasoning, OutgoingInput> {
+    return onIsInstance(Message.Reasoning::class)
+        .onCondition { signature -> block(signature) }
+}
+
+/**
+ * Creates an edge that filters assistant messages based on a custom condition and extracts their content.
+ *
+ * @param block A function that evaluates whether to accept an assistant message
+ */
+@EdgeTransformationDslMarker
+public infix fun <IncomingOutput, OutgoingInput> AIAgentEdgeBuilderIntermediate<IncomingOutput, List<Message.Response>, OutgoingInput>.onMultipleAssistantMessages(
+    block: suspend (List<Message.Assistant>) -> Boolean
+): AIAgentEdgeBuilderIntermediate<IncomingOutput, List<Message.Assistant>, OutgoingInput> {
+    return onIsInstance(List::class)
+        .transformed { it.filterIsInstance<Message.Assistant>() }
+        .onCondition { it.isNotEmpty() }
+        .onCondition { messages -> block(messages) }
+}
+
+/**
+ * Creates an edge that filters lists of reasoning messages based on a custom condition.
+ *
+ * @param block A function that evaluates whether to accept a list of reasoning messages
+ */
+public infix fun <IncomingOutput, OutgoingInput> AIAgentEdgeBuilderIntermediate<IncomingOutput, List<Message.Response>, OutgoingInput>.onMultipleReasoningMessages(
+    block: suspend (List<Message.Reasoning>) -> Boolean
+): AIAgentEdgeBuilderIntermediate<IncomingOutput, List<Message.Reasoning>, OutgoingInput> {
+    return onIsInstance(List::class)
+        .transformed { it.filterIsInstance<Message.Reasoning>() }
+        .onCondition { it.isNotEmpty() }
+        .onCondition { messages -> block(messages) }
+}
+
+/**
+ * Creates an edge that filters assistant messages based on a custom condition and provides access to media content.
+ *
+ * @param block A function that evaluates whether to accept an assistant message with media
+ */
+
+exec
+/bin/bash -lc "unzip -p /tmp/agents-core-0.8.0-sources.jar commonMain/ai/koog/agents/core/dsl/builder/AIAgentGraphStrategyBuilder.kt | sed -n '1,220p'" in /workspace/koog-bench
+ succeeded in 0ms:
+package ai.koog.agents.core.dsl.builder
+
+import ai.koog.agents.core.agent.entity.AIAgentGraphStrategy
+import ai.koog.agents.core.agent.entity.FinishNode
+import ai.koog.agents.core.agent.entity.StartNode
+import ai.koog.agents.core.agent.entity.ToolSelectionStrategy
+import ai.koog.serialization.TypeToken
+import ai.koog.serialization.typeToken
+
+/**
+ * A builder class responsible for constructing an instance of [AIAgentGraphStrategy].
+ * The [AIAgentGraphStrategyBuilder] serves as a specific configuration for creating AI agent strategies
+ * with a defined start and finish node, along with a designated tool selection strategy.
+ *
+ * @param name The name of the strategy being built, serving as a unique identifier.
+ * @param toolSelectionStrategy The strategy used to determine the subset of tools available during subgraph execution.
+ */
+public class AIAgentGraphStrategyBuilder<TInput, TOutput>(
+    private val name: String,
+    inputType: TypeToken,
+    outputType: TypeToken,
+    private val toolSelectionStrategy: ToolSelectionStrategy,
+) : AIAgentSubgraphBuilderBase<TInput, TOutput>(), BaseBuilder<AIAgentGraphStrategy<TInput, TOutput>> {
+    public override val nodeStart: StartNode<TInput> = StartNode(type = inputType)
+    public override val nodeFinish: FinishNode<TOutput> = FinishNode(type = outputType)
+
+    override fun build(): AIAgentGraphStrategy<TInput, TOutput> {
+        val strategy = AIAgentGraphStrategy(
+            name = name,
+            nodeStart = nodeStart,
+            nodeFinish = nodeFinish,
+            toolSelectionStrategy = toolSelectionStrategy
+        )
+        strategy.metadata = buildSubgraphMetadata(nodeStart, name, strategy)
+        return strategy
+    }
+}
+
+/**
+ * Builds a local AI agent that processes user input through a sequence of stages.
+ *
+ * The agent executes a series of stages in sequence, with each stage receiving the output
+ * of the previous stage as its input.
+ *
+ * @property name The unique identifier for this agent.
+ * @param init Lambda that defines stages and nodes of this agent
+ */
+public inline fun <reified Input, reified Output> strategy(
+    name: String,
+    toolSelectionStrategy: ToolSelectionStrategy = ToolSelectionStrategy.ALL,
+    init: AIAgentGraphStrategyBuilder<Input, Output>.() -> Unit,
+): AIAgentGraphStrategy<Input, Output> {
+    return AIAgentGraphStrategyBuilder<Input, Output>(
+        name = name,
+        inputType = typeToken<Input>(),
+        outputType = typeToken<Output>(),
+        toolSelectionStrategy = toolSelectionStrategy
+    ).apply(init).build()
+}
+
+exec
+/bin/bash -lc "unzip -p /tmp/agents-tools-0.8.0-sources.jar commonMain/ai/koog/agents/core/tools/ToolRegistryBuilder.kt | sed -n '1,220p'" in /workspace/koog-bench
+exec
+/bin/bash -lc "unzip -p /tmp/agents-tools-0.8.0-sources.jar jvmCommonMain/ai/koog/agents/core/tools/ToolRegistryBuilder.kt | sed -n '1,220p'" in /workspace/koog-bench
+ succeeded in 0ms:
+package ai.koog.agents.core.tools
+
+/**
+ * A builder class for creating a [ToolRegistry] instance. This class provides methods to configure
+ * and register tools, either individually or as a list, and then constructs a registry containing
+ * the defined tools.
+ */
+@Suppress("EXPECT_ACTUAL_CLASSIFIERS_ARE_IN_BETA_WARNING")
+public expect class ToolRegistryBuilder() {
+    /**
+     * Add a tool to the registry
+     */
+    public fun tool(tool: Tool<*, *>): ToolRegistryBuilder
+
+    /**
+     * Add multiple tools to the registry
+     */
+    public fun tools(toolsList: List<Tool<*, *>>): ToolRegistryBuilder
+
+    /**
+     * Builds a [ToolRegistry] instance containing the tools added to the builder.
+     */
+    public fun build(): ToolRegistry
+}
+
+internal fun MutableList<Tool<*, *>>.addTool(tool: Tool<*, *>) {
+    require(tool.name !in this.map { it.name }) { "Tool \"${tool.name}\" is already defined" }
+    this.add(tool)
+}
+
+ succeeded in 0ms:
+@file:Suppress("MissingKDocForPublicAPI", "EXPECT_ACTUAL_CLASSIFIERS_ARE_IN_BETA_WARNING")
+
+package ai.koog.agents.core.tools
+
+import ai.koog.agents.annotations.JavaAPI
+import ai.koog.agents.core.tools.annotations.InternalAgentToolsApi
+import ai.koog.agents.core.tools.reflect.ToolSet
+import ai.koog.agents.core.tools.reflect.asTool
+import ai.koog.agents.core.tools.reflect.asTools
+import ai.koog.agents.core.tools.reflect.java.asTool
+import java.lang.reflect.Method
+import kotlin.reflect.KFunction
+
+public actual class ToolRegistryBuilder {
+    private val tools = mutableListOf<Tool<*, *>>()
+
+    /**
+     * Add a tool to the registry
+     */
+    public actual fun tool(tool: Tool<*, *>): ToolRegistryBuilder = apply {
+        tools.addTool(tool)
+    }
+
+    /**
+     * Add multiple tools to the registry
+     */
+    public actual fun tools(toolsList: List<Tool<*, *>>): ToolRegistryBuilder = apply {
+        toolsList.forEach { tool(it) }
+    }
+
+    public actual fun build(): ToolRegistry {
+        return ToolRegistry(tools.toList())
+    }
+
+    /**
+     * Registers a set of tools from the [instance] in the [ToolRegistry] .
+     */
+    @OptIn(InternalAgentToolsApi::class)
+    public fun tools(
+        instance: ToolSet,
+    ): ToolRegistryBuilder = apply {
+        tools(instance::class.asTools(instance))
+    }
+
+    /**
+     * Registers [toolFunction] as a tool in the [ToolRegistry].
+     *
+     * @see asTool
+     */
+    @OptIn(InternalAgentToolsApi::class)
+    public fun tool(
+        toolFunction: KFunction<*>,
+        thisRef: Any? = null,
+        name: String? = null,
+        description: String? = null
+    ): ToolRegistryBuilder = apply {
+        tool(toolFunction.asTool(thisRef, name, description))
+    }
+
+    /**
+     * Registers [toolFunction] as a tool in the [ToolRegistry].
+     *
+     * @see asTool
+     */
+    @OptIn(InternalAgentToolsApi::class)
+    @JvmOverloads
+    @JavaAPI
+    public fun tool(
+        toolFunction: Method,
+        thisRef: Any? = null,
+        name: String? = null,
+        description: String? = null
+    ): ToolRegistryBuilder = apply {
+        tool(toolFunction.asTool(thisRef, name, description))
+    }
+}
+
+exec
+/bin/bash -lc "unzip -p /tmp/prompt-executor-openai-client-0.8.0-sources.jar commonMain/ai/koog/prompt/executor/clients/openai/OpenAIModels.kt | sed -n '1,220p'" in /workspace/koog-bench
+ succeeded in 0ms:
+package ai.koog.prompt.executor.clients.openai
+
+import ai.koog.prompt.executor.clients.LLModelDefinitions
+import ai.koog.prompt.llm.LLMCapability
+import ai.koog.prompt.llm.LLMProvider
+import ai.koog.prompt.llm.LLModel
+import kotlin.jvm.JvmField
+
+/**
+ * Object containing a collection of predefined OpenAI model configurations.
+ * These models span various use cases, including reasoning, chat, and cost-optimized tasks.
+ *
+ * Note: All models with vision (image) capabilities also support sending PDF files.
+ *
+ * @see <a href="https://developers.openai.com/api/docs/models">Models list</a>
+ *
+ * | Name                             | Speed     | Price              | Input                        | Output                       |
+ * |----------------------------------|-----------|--------------------|------------------------------|------------------------------|
+ * | [Chat.GPT4o]                     | Medium    | $2.5-$10           | Text, Image, Tools, Document | Text, Tools                  |
+ * | [Chat.GPT4oMini]                 | Fast      | $0.15-$0.6         | Text, Image, Tools           | Text, Tools                  |
+ * | [Chat.GPT4_1]                    | Medium    | $2-$8              | Text, Image, Tools, Document | Text, Tools                  |
+ * | [Chat.GPT4_1Nano]                | Very fast | $0.1-$0.4          | Text, Image, Tools, Document | Text, Tools                  |
+ * | [Chat.GPT4_1Mini]                | Fast      | $0.4-$1.6          | Text, Image, Tools, Document | Text, Tools                  |
+ * | [Chat.O1]                        | Slowest   | $15-$60            | Text, Image, Tools, Document | Text, Tools                  |
+ * | [Chat.O3]                        | Slowest   | $10-$40            | Text, Image, Tools, Document | Text, Tools                  |
+ * | [Chat.O3Mini]                    | Medium    | $1.1-$4.4          | Text, Tools                  | Text, Tools                  |
+ * | [Chat.O4Mini]                    | Medium    | $1.1-$4.4          | Text, Image, Tools, Document | Text, Tools                  |
+ * | [Chat.GPT5]                      | Medium    | $1.25-$10          | Text, Image, Tools, Document | Text, Tools                  |
+ * | [Chat.GPT5Mini]                  | Fast      | $0.25-$2           | Text, Image, Tools, Document | Text, Tools                  |
+ * | [Chat.GPT5Nano]                  | Very fast | $0.05-$0.4         | Text, Image, Tools, Document | Text, Tools                  |
+ * | [Chat.GPT5Codex]                 | Medium    | $1.25-$10          | Text, Image, Tools, Document | Text, Tools                  |
+ * | [Chat.GPT5Pro]                   | Slowest   | $15-$120           | Text, Image, Tools, Document | Text, Tools                  |
+ * | [Chat.GPT5_1]                    | Fast      | $1.25-$10          | Text, Image, Tools, Document | Text, Image, Tools, Document |
+ * | [Chat.GPT5_1Codex]               | Medium    | $1.25-$10          | Text, Image, Tools, Document | Text, Image, Tools, Document |
+ * | [Chat.GPT5_1CodexMax]            | Fast      | $1.25-$10          | Text, Image, Tools, Document | Text, Tools                  |
+ * | [Chat.GPT5_2]                    | Fast      | $1.75-$14          | Text, Image, Tools, Document | Text, Tools                  |
+ * | [Chat.GPT5_2Pro]                 | Slowest   | $21-$168           | Text, Image, Tools, Document | Text, Tools                  |
+ * | [Chat.GPT5_2Codex]               | Medium    | $1.75-$14          | Text, Image, Tools, Document | Text, Tools                  |
+ * | [Chat.GPT5_3Codex]               | Medium    | $1.75-$14          | Text, Image, Tools, Document | Text, Tools                  |
+ * | [Chat.GPT5_4]                    | Medium    | $2.5-$15           | Text, Image, Tools, Document | Text, Tools                  |
+ * | [Chat.GPT5_4Mini]                | Fast      | $0.75-$4.5         | Text, Image, Tools, Document | Text, Tools                  |
+ * | [Chat.GPT5_4Nano]                | Fast      | $0.2-$1.25         | Text, Image, Tools, Document | Text, Tools                  |
+ * | [Chat.GPT5_4Pro]                 | Slowest   | $30-$180           | Text, Image, Tools, Document | Text, Tools                  |
+ * | [Audio.GptAudio]                 | Fast      | $2.5-$10           | Text, Audio, Tools           | Text, Audio, Tools           |
+ * | [Audio.GPT4oMiniAudio]           | Fast      | $0.15-$0.6/$10-$20 | Text, Audio, Tools           | Text, Audio, Tools           |
+ * | [Audio.GPT4oAudio]               | Medium    | $2.5-$10/$40-$80   | Text, Audio, Tools           | Text, Audio, Tools           |
+ * | [Embeddings.TextEmbedding3Small] | Medium    | $0.02              | Text                         | Text                         |
+ * | [Embeddings.TextEmbedding3Large] | Slow      | $0.13              | Text                         | Text                         |
+ * | [Embeddings.TextEmbeddingAda002] | Slow      | $0.1               | Text                         | Text                         |
+ * | [Moderation.Omni]                | Medium    | $4.40              | Text                         | Moderation Result            |
+ */
+public object OpenAIModels : LLModelDefinitions {
+    private val reasoningCapabilities: List<LLMCapability> = listOf(LLMCapability.Thinking)
+
+    // TODO: support thinking tokens
+
+    /**
+     * Object containing moderation models designed to detect harmful content in text and images.
+     * These models are free to use and can identify various categories of potentially harmful content.
+     */
+    public object Moderation {
+        /**
+         * Omni-moderation is the most capable moderation model, accepting both text and images as input.
+         * It can identify potentially harmful content across multiple categories.
+         *
+         * Performance: High
+         * Speed: Medium
+         * Input: Text, image
+         * Output: Text
+         */
+        @JvmField
+        public val Omni: LLModel = LLModel(
+            provider = LLMProvider.OpenAI,
+            id = "omni-moderation-latest",
+            capabilities = listOf(
+                LLMCapability.Moderation,
+                LLMCapability.Vision.Image
+            ),
+            contextLength = 32_768,
+        )
+    }
+
+    /**
+     * Object that provides pre-configured instances of advanced GPT models for different use cases.
+     * These instances represent versatile and high-performance large language models capable of handling various tasks like
+     * text completion, image input processing, structured outputs, and interfacing with tools.
+     */
+    public object Chat {
+        /**
+         * GGPT-4o (“o” for “omni”) is a versatile, high-intelligence flagship model.
+         * It accepts both text and image inputs, and produces text outputs (including Structured Outputs).
+         * It is the best model for most tasks, and is currently the most capable model
+         * outside of the o-series models.
+         *
+         * 128,000 context window
+         * 16,384 max output tokens
+         * Oct 01, 2023 knowledge cutoff
+         *
+         *
+         * @see <a href="https://developers.openai.com/api/docs/models/gpt-4o">Model page</a>
+         */
+        @JvmField
+        public val GPT4o: LLModel = LLModel(
+            provider = LLMProvider.OpenAI,
+            id = "gpt-4o",
+            capabilities = listOf(
+                LLMCapability.Temperature,
+                LLMCapability.ToolChoice,
+                LLMCapability.Schema.JSON.Basic,
+                LLMCapability.Schema.JSON.Standard,
+                LLMCapability.Speculation,
+                LLMCapability.Tools,
+                LLMCapability.Vision.Image,
+                LLMCapability.Document,
+                LLMCapability.Completion,
+                LLMCapability.MultipleChoices,
+                LLMCapability.OpenAIEndpoint.Completions,
+                LLMCapability.OpenAIEndpoint.Responses,
+            ),
+            contextLength = 128_000,
+            maxOutputTokens = 16_384,
+        )
+
+        /**
+         * GPT-4o mini is a smaller, more affordable version of GPT-4o that maintains high quality while being
+         * more cost-effective. It's designed for tasks that don't require the full capabilities of GPT-4o.
+         *
+         * 128K context window.
+         * 16,384 max output tokens
+         * Oct 01, 2023 knowledge cutoff
+         *
+         * @see <a href="https://developers.openai.com/api/docs/models/gpt-4o-mini">Model page</a>
+         */
+        @JvmField
+        public val GPT4oMini: LLModel = LLModel(
+            provider = LLMProvider.OpenAI,
+            id = "gpt-4o-mini",
+            capabilities = listOf(
+                LLMCapability.Temperature,
+                LLMCapability.Schema.JSON.Basic,
+                LLMCapability.Schema.JSON.Standard,
+                LLMCapability.Speculation,
+                LLMCapability.Tools,
+                LLMCapability.ToolChoice,
+                LLMCapability.Vision.Image,
+                LLMCapability.Document,
+                LLMCapability.Completion,
+                LLMCapability.MultipleChoices,
+                LLMCapability.OpenAIEndpoint.Completions,
+                LLMCapability.OpenAIEndpoint.Responses,
+            ),
+            contextLength = 128_000,
+            maxOutputTokens = 16_384,
+        )
+
+        /**
+         * GPT-4.1 is a model for complex tasks.
+         * It is well suited for problem solving across domains.
+         *
+         * 1,047,576 context window
+         * 32,768 max output tokens
+         * Jun 01, 2024 knowledge cutoff
+         *
+         * @see <a href="https://developers.openai.com/api/docs/models/gpt-4.1">Model page</a>
+         */
+        @JvmField
+        public val GPT4_1: LLModel = LLModel(
+            provider = LLMProvider.OpenAI,
+            id = "gpt-4.1",
+            capabilities = listOf(
+                LLMCapability.Temperature,
+                LLMCapability.Schema.JSON.Basic,
+                LLMCapability.Schema.JSON.Standard,
+                LLMCapability.Speculation,
+                LLMCapability.Tools,
+                LLMCapability.ToolChoice,
+                LLMCapability.Vision.Image,
+                LLMCapability.Document,
+                LLMCapability.Completion,
+                LLMCapability.MultipleChoices,
+                LLMCapability.OpenAIEndpoint.Completions,
+                LLMCapability.OpenAIEndpoint.Responses,
+            ),
+            contextLength = 1_047_576,
+            maxOutputTokens = 32_768,
+        )
+
+        /**
+         * GPT-4.1-nano is the smallest and most affordable model in the GPT-4.1 family.
+         * It's designed for tasks that require basic capabilities at the lowest possible cost.
+         *
+         * 1,047,576 context window
+         * 32,768 max output tokens
+         * Jun 01, 2024 knowledge cutoff
+         *
+         * @see <a href="https://developers.openai.com/api/docs/models/gpt-4.1-nano">Model page</a>
+         */
+        @JvmField
+        public val GPT4_1Nano: LLModel = LLModel(
+            provider = LLMProvider.OpenAI,
+            id = "gpt-4.1-nano",
+            capabilities = listOf(
+                LLMCapability.Temperature,
+                LLMCapability.Schema.JSON.Basic,
+                LLMCapability.Schema.JSON.Standard,
+                LLMCapability.Speculation,
+                LLMCapability.Tools,
+                LLMCapability.ToolChoice,
+                LLMCapability.Vision.Image,
+                LLMCapability.Document,
+                LLMCapability.Completion,
+                LLMCapability.MultipleChoices,
+                LLMCapability.OpenAIEndpoint.Completions,
+                LLMCapability.OpenAIEndpoint.Responses,
+            ),
+            contextLength = 1_047_576,
+            maxOutputTokens = 32_768,
+        )
+
+        /**
+
+codex
+Writing `Agent.kt` now. The implementation is a small graph agent with annotation-based arithmetic tools, a `ToolRegistry` built from `CalculatorTools().asTools()`, and the multiple-tool graph path wired for parallel execution.
+apply patch
+patch: completed
+/workspace/koog-bench/tasks/04-calculator/submission/src/main/kotlin/koogbench/task04/Agent.kt
+diff --git a/tasks/04-calculator/submission/src/main/kotlin/koogbench/task04/Agent.kt b/tasks/04-calculator/submission/src/main/kotlin/koogbench/task04/Agent.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..0cdf849c88e311433038b50a50c08d513f257b7c
+--- /dev/null
++++ b/tasks/04-calculator/submission/src/main/kotlin/koogbench/task04/Agent.kt
+@@ -0,0 +1,97 @@
++package koogbench.task04
++
++import ai.koog.agents.core.agent.AIAgent
++import ai.koog.agents.core.agent.GraphAIAgent
++import ai.koog.agents.core.agent.config.AIAgentConfig
++import ai.koog.agents.core.dsl.builder.forwardTo
++import ai.koog.agents.core.dsl.builder.strategy
++import ai.koog.agents.core.dsl.extension.nodeExecuteMultipleTools
++import ai.koog.agents.core.dsl.extension.nodeLLMRequestMultiple
++import ai.koog.agents.core.dsl.extension.nodeLLMSendMultipleToolResults
++import ai.koog.agents.core.dsl.extension.onAssistantMessage
++import ai.koog.agents.core.dsl.extension.onMultipleToolCalls
++import ai.koog.agents.core.tools.ToolRegistry
++import ai.koog.agents.core.tools.annotations.LLMDescription
++import ai.koog.agents.core.tools.annotations.Tool
++import ai.koog.agents.core.tools.reflect.ToolSet
++import ai.koog.agents.core.tools.reflect.asTools
++import ai.koog.prompt.dsl.prompt
++import ai.koog.prompt.executor.clients.openai.OpenAIModels
++import ai.koog.prompt.executor.model.PromptExecutor
++
++@LLMDescription("Basic arithmetic tools for a calculator agent.")
++class CalculatorTools : ToolSet {
++    @Tool
++    @LLMDescription("Add two numbers.")
++    fun plus(
++        @LLMDescription("The first number to add.") a: Float,
++        @LLMDescription("The second number to add.") b: Float,
++    ): String = (a + b).toString()
++
++    @Tool
++    @LLMDescription("Subtract the second number from the first.")
++    fun minus(
++        @LLMDescription("The number to subtract from.") a: Float,
++        @LLMDescription("The number to subtract.") b: Float,
++    ): String = (a - b).toString()
++
++    @Tool
++    @LLMDescription("Multiply two numbers.")
++    fun multiply(
++        @LLMDescription("The first factor.") a: Float,
++        @LLMDescription("The second factor.") b: Float,
++    ): String = (a * b).toString()
++
++    @Tool
++    @LLMDescription("Divide the first number by the second.")
++    fun divide(
++        @LLMDescription("The dividend.") a: Float,
++        @LLMDescription("The divisor.") b: Float,
++    ): String = (a / b).toString()
++}
++
++private val calculatorStrategy = strategy<String, String>("calculator-agent") {
++    val request by nodeLLMRequestMultiple()
++    val executeTools by nodeExecuteMultipleTools(parallelTools = true)
++    val sendToolResults by nodeLLMSendMultipleToolResults()
++
++    edge(nodeStart forwardTo request)
++    edge((request forwardTo nodeFinish) transformed { it.first() } onAssistantMessage { true })
++    edge((request forwardTo executeTools) onMultipleToolCalls { true })
++    edge(executeTools forwardTo sendToolResults)
++    edge((sendToolResults forwardTo nodeFinish) transformed { it.first() } onAssistantMessage { true })
++    edge((sendToolResults forwardTo executeTools) onMultipleToolCalls { true })
++}
++
++fun buildAgent(
++    executor: PromptExecutor,
++    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
++): AIAgent<String, String> {
++    val toolRegistry = ToolRegistry {
++        tools(CalculatorTools().asTools())
++    }
++
++    val agentConfig = AIAgentConfig(
++        prompt = prompt("task04-calculator") {
++            system(
++                """
++                You are a calculator.
++                Always use the provided tools for every arithmetic operation.
++                When the user asks for independent calculations, call the needed tools in parallel in the same step.
++                For expressions that depend on earlier results, use tools sequentially until you can answer.
++                Never do arithmetic directly in text.
++                """.trimIndent()
++            )
++        },
++        model = OpenAIModels.Chat.GPT4oMini,
++        maxAgentIterations = 20,
++    )
++
++    return AIAgent(
++        promptExecutor = executor,
++        agentConfig = agentConfig,
++        strategy = calculatorStrategy,
++        toolRegistry = toolRegistry,
++        installFeatures = installExtraFeatures,
++    )
++}
+
+diff --git a/tasks/04-calculator/submission/src/main/kotlin/koogbench/task04/Agent.kt b/tasks/04-calculator/submission/src/main/kotlin/koogbench/task04/Agent.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..0cdf849c88e311433038b50a50c08d513f257b7c
+--- /dev/null
++++ b/tasks/04-calculator/submission/src/main/kotlin/koogbench/task04/Agent.kt
+@@ -0,0 +1,97 @@
++package koogbench.task04
++
++import ai.koog.agents.core.agent.AIAgent
++import ai.koog.agents.core.agent.GraphAIAgent
++import ai.koog.agents.core.agent.config.AIAgentConfig
++import ai.koog.agents.core.dsl.builder.forwardTo
++import ai.koog.agents.core.dsl.builder.strategy
++import ai.koog.agents.core.dsl.extension.nodeExecuteMultipleTools
++import ai.koog.agents.core.dsl.extension.nodeLLMRequestMultiple
++import ai.koog.agents.core.dsl.extension.nodeLLMSendMultipleToolResults
++import ai.koog.agents.core.dsl.extension.onAssistantMessage
++import ai.koog.agents.core.dsl.extension.onMultipleToolCalls
++import ai.koog.agents.core.tools.ToolRegistry
++import ai.koog.agents.core.tools.annotations.LLMDescription
++import ai.koog.agents.core.tools.annotations.Tool
++import ai.koog.agents.core.tools.reflect.ToolSet
++import ai.koog.agents.core.tools.reflect.asTools
++import ai.koog.prompt.dsl.prompt
++import ai.koog.prompt.executor.clients.openai.OpenAIModels
++import ai.koog.prompt.executor.model.PromptExecutor
++
++@LLMDescription("Basic arithmetic tools for a calculator agent.")
++class CalculatorTools : ToolSet {
++    @Tool
++    @LLMDescription("Add two numbers.")
++    fun plus(
++        @LLMDescription("The first number to add.") a: Float,
++        @LLMDescription("The second number to add.") b: Float,
++    ): String = (a + b).toString()
++
++    @Tool
++    @LLMDescription("Subtract the second number from the first.")
++    fun minus(
++        @LLMDescription("The number to subtract from.") a: Float,
++        @LLMDescription("The number to subtract.") b: Float,
++    ): String = (a - b).toString()
++
++    @Tool
++    @LLMDescription("Multiply two numbers.")
++    fun multiply(
++        @LLMDescription("The first factor.") a: Float,
++        @LLMDescription("The second factor.") b: Float,
++    ): String = (a * b).toString()
++
++    @Tool
++    @LLMDescription("Divide the first number by the second.")
++    fun divide(
++        @LLMDescription("The dividend.") a: Float,
++        @LLMDescription("The divisor.") b: Float,
++    ): String = (a / b).toString()
++}
++
++private val calculatorStrategy = strategy<String, String>("calculator-agent") {
++    val request by nodeLLMRequestMultiple()
++    val executeTools by nodeExecuteMultipleTools(parallelTools = true)
++    val sendToolResults by nodeLLMSendMultipleToolResults()
++
++    edge(nodeStart forwardTo request)
++    edge((request forwardTo nodeFinish) transformed { it.first() } onAssistantMessage { true })
++    edge((request forwardTo executeTools) onMultipleToolCalls { true })
++    edge(executeTools forwardTo sendToolResults)
++    edge((sendToolResults forwardTo nodeFinish) transformed { it.first() } onAssistantMessage { true })
++    edge((sendToolResults forwardTo executeTools) onMultipleToolCalls { true })
++}
++
++fun buildAgent(
++    executor: PromptExecutor,
++    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
++): AIAgent<String, String> {
++    val toolRegistry = ToolRegistry {
++        tools(CalculatorTools().asTools())
++    }
++
++    val agentConfig = AIAgentConfig(
++        prompt = prompt("task04-calculator") {
++            system(
++                """
++                You are a calculator.
++                Always use the provided tools for every arithmetic operation.
++                When the user asks for independent calculations, call the needed tools in parallel in the same step.
++                For expressions that depend on earlier results, use tools sequentially until you can answer.
++                Never do arithmetic directly in text.
++                """.trimIndent()
++            )
++        },
++        model = OpenAIModels.Chat.GPT4oMini,
++        maxAgentIterations = 20,
++    )
++
++    return AIAgent(
++        promptExecutor = executor,
++        agentConfig = agentConfig,
++        strategy = calculatorStrategy,
++        toolRegistry = toolRegistry,
++        installFeatures = installExtraFeatures,
++    )
++}
+
+web search: 
+web search: site:api.koog.ai transformed AIAgentEdgeBuilderIntermediate koog package
+codex
+The file is in place. I’m doing one static pass over the imports and API usage against the Koog sources I pulled so I can catch any likely compile issue without running Gradle.
+exec
+/bin/bash -lc "unzip -p /tmp/agents-tools-0.8.0-sources.jar jvmCommonMain/ai/koog/agents/core/tools/reflect/ToolFromCallableExtensions.kt | sed -n '1,220p'" in /workspace/koog-bench
+exec
+/bin/bash -lc "sed -n '1,240p' /workspace/koog-bench/tasks/04-calculator/submission/src/main/kotlin/koogbench/task04/Agent.kt" in /workspace/koog-bench
+ succeeded in 0ms:
+package koogbench.task04
+
+import ai.koog.agents.core.agent.AIAgent
+import ai.koog.agents.core.agent.GraphAIAgent
+import ai.koog.agents.core.agent.config.AIAgentConfig
+import ai.koog.agents.core.dsl.builder.forwardTo
+import ai.koog.agents.core.dsl.builder.strategy
+import ai.koog.agents.core.dsl.extension.nodeExecuteMultipleTools
+import ai.koog.agents.core.dsl.extension.nodeLLMRequestMultiple
+import ai.koog.agents.core.dsl.extension.nodeLLMSendMultipleToolResults
+import ai.koog.agents.core.dsl.extension.onAssistantMessage
+import ai.koog.agents.core.dsl.extension.onMultipleToolCalls
+import ai.koog.agents.core.tools.ToolRegistry
+import ai.koog.agents.core.tools.annotations.LLMDescription
+import ai.koog.agents.core.tools.annotations.Tool
+import ai.koog.agents.core.tools.reflect.ToolSet
+import ai.koog.agents.core.tools.reflect.asTools
+import ai.koog.prompt.dsl.prompt
+import ai.koog.prompt.executor.clients.openai.OpenAIModels
+import ai.koog.prompt.executor.model.PromptExecutor
+
+@LLMDescription("Basic arithmetic tools for a calculator agent.")
+class CalculatorTools : ToolSet {
+    @Tool
+    @LLMDescription("Add two numbers.")
+    fun plus(
+        @LLMDescription("The first number to add.") a: Float,
+        @LLMDescription("The second number to add.") b: Float,
+    ): String = (a + b).toString()
+
+    @Tool
+    @LLMDescription("Subtract the second number from the first.")
+    fun minus(
+        @LLMDescription("The number to subtract from.") a: Float,
+        @LLMDescription("The number to subtract.") b: Float,
+    ): String = (a - b).toString()
+
+    @Tool
+    @LLMDescription("Multiply two numbers.")
+    fun multiply(
+        @LLMDescription("The first factor.") a: Float,
+        @LLMDescription("The second factor.") b: Float,
+    ): String = (a * b).toString()
+
+    @Tool
+    @LLMDescription("Divide the first number by the second.")
+    fun divide(
+        @LLMDescription("The dividend.") a: Float,
+        @LLMDescription("The divisor.") b: Float,
+    ): String = (a / b).toString()
+}
+
+private val calculatorStrategy = strategy<String, String>("calculator-agent") {
+    val request by nodeLLMRequestMultiple()
+    val executeTools by nodeExecuteMultipleTools(parallelTools = true)
+    val sendToolResults by nodeLLMSendMultipleToolResults()
+
+    edge(nodeStart forwardTo request)
+    edge((request forwardTo nodeFinish) transformed { it.first() } onAssistantMessage { true })
+    edge((request forwardTo executeTools) onMultipleToolCalls { true })
+    edge(executeTools forwardTo sendToolResults)
+    edge((sendToolResults forwardTo nodeFinish) transformed { it.first() } onAssistantMessage { true })
+    edge((sendToolResults forwardTo executeTools) onMultipleToolCalls { true })
+}
+
+fun buildAgent(
+    executor: PromptExecutor,
+    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
+): AIAgent<String, String> {
+    val toolRegistry = ToolRegistry {
+        tools(CalculatorTools().asTools())
+    }
+
+    val agentConfig = AIAgentConfig(
+        prompt = prompt("task04-calculator") {
+            system(
+                """
+                You are a calculator.
+                Always use the provided tools for every arithmetic operation.
+                When the user asks for independent calculations, call the needed tools in parallel in the same step.
+                For expressions that depend on earlier results, use tools sequentially until you can answer.
+                Never do arithmetic directly in text.
+                """.trimIndent()
+            )
+        },
+        model = OpenAIModels.Chat.GPT4oMini,
+        maxAgentIterations = 20,
+    )
+
+    return AIAgent(
+        promptExecutor = executor,
+        agentConfig = agentConfig,
+        strategy = calculatorStrategy,
+        toolRegistry = toolRegistry,
+        installFeatures = installExtraFeatures,
+    )
+}
+
+ succeeded in 0ms:
+package ai.koog.agents.core.tools.reflect
+
+import ai.koog.agents.core.tools.annotations.InternalAgentToolsApi
+import ai.koog.agents.core.tools.annotations.LLMDescription
+import ai.koog.agents.core.tools.annotations.Tool
+import kotlin.reflect.KClass
+import kotlin.reflect.KFunction
+import kotlin.reflect.full.allSuperclasses
+import kotlin.reflect.full.findAnnotation
+import kotlin.reflect.full.functions
+import kotlin.reflect.jvm.javaMethod
+import kotlin.reflect.jvm.kotlinFunction
+
+/**
+ * Converts [KFunction] to [ToolFromCallable].
+ *
+ * The function can be annotated with [Tool] annotation where the name of the tool can be overridden.
+ * If the custom name is not provided, the name of the function is used.
+ *
+ * The function can be annotated with [LLMDescription] annotation to provide a description of the tool.
+ * If not provided, the name of the function is used as a description.
+ *
+ * The callable parameters can be annotated with [LLMDescription] annotation to provide a description of the parameter.
+ * If not provided, the name of the parameter is used.
+ *
+ * If the function is a method that overrides or implements another method from a base class or an interface,
+ * [Tool] annotation can be extracted from one of the base methods in the case when it's missing on this method.
+ * In this case [LLMDescription]` annotation will be also extracted from the base method where [Tool] annotation was found.
+ *
+ * Both suspend and non-suspend functions are supported
+ *
+ * Default parameters are supported (calling site can omit them in the argument Json)
+ *
+ * @param thisRef The object instance to use as the 'this' object for the callable.
+ * @param name The name of the tool. If not provided, the name will be obtained from [Tool.customName] property.
+ * In the case of the missing attribute or empty name the name of the function is used.
+ * @param description The description of the tool. If not provided, the description will be obtained from [LLMDescription.description] property.
+ * In the case of the missing attribute or empty description the name of the function is used as a description.
+ */
+@OptIn(InternalAgentToolsApi::class)
+public fun <R> KFunction<R>.asTool(
+    thisRef: Any? = null,
+    name: String? = null,
+    description: String? = null
+): ToolFromCallable<R> {
+    return ToolFromCallable(
+        callable = this,
+        thisRef = thisRef,
+        name = name,
+        description = description
+    )
+}
+
+/**
+ * Converts all functions of [this] class marked with [Tool] annotation to a list of tools.
+ *
+ * @param thisRef an instance of [this] class to be used as the 'this' object for the callable in the case of instance methods.
+
+ * @see asTool
+ */
+@OptIn(InternalAgentToolsApi::class)
+public fun <T : Any> KClass<out T>.asTools(
+    thisRef: T? = null
+): List<ToolFromCallable<*>> {
+    return this.functions.filter { m ->
+        m.getPreferredToolAnnotation() != null
+    }.map {
+        it.asTool(thisRef = thisRef)
+    }.apply {
+        require(isNotEmpty()) { "No tools found in ${this@asTools}" }
+    }
+}
+
+/**
+ * Converts all instance methods of class/interface [T] marked as [Tool] to a list of tools that will be called on object [this].
+ *
+ *  See [asTool] for detailed description.
+ *
+ * ```
+ * interface MyToolsetInterface : ToolSet {
+ *     @Tool
+ *     @LLMDescription("My best tool")
+ *     fun my_best_tool(arg1: String, arg2: Int)
+ * }
+ *
+ * class MyToolset : MyToolsetInterface {
+ *     @Tool
+ *     @LLMDescription("My best tool overridden description")
+ *     fun my_best_tool(arg1: String, arg2: Int) {
+ *         // ...
+ *     }
+ *
+ *     @Tool
+ *     @LLMDescription("My best tool 2")
+ *     fun my_best_tool_2(arg1: String, arg2: Int) {
+ *          // ...
+ *     }
+ * }
+ *
+ * val myToolset = MyToolset()
+ * val tools = myToolset.asToolsByInterface<MyToolsetInterface>() // only interface methods will be added
+ * ```
+ */
+@OptIn(InternalAgentToolsApi::class)
+public inline fun <reified T : Any> T.asToolsByClass(): List<ToolFromCallable<*>> {
+    return T::class.asTools(thisRef = this)
+}
+
+/**
+ * Retrieves the preferred [Tool] annotation for the current function by checking for annotations
+ * directly on the function or inherited from implemented methods, if applicable.
+ *
+ * @return The [Tool] annotation if present, otherwise null.
+ */
+private fun KFunction<*>.getPreferredToolAnnotation(): Tool? {
+    // Annotation exactly on this function is preferred
+    val thisAnnotation = findAnnotation<Tool>()
+    if (thisAnnotation != null) return thisAnnotation
+
+    @Suppress("SimplifiableCallChain")
+    return getImplementedMethods()
+        .mapNotNull { m -> m.findAnnotation<Tool>() }
+        .firstOrNull()
+}
+
+/**
+ * Retrieves a list of methods that are implemented by the current function within its class hierarchy.
+ */
+private fun KFunction<*>.getImplementedMethods(): List<KFunction<*>> {
+    val javaMethod = this.javaMethod ?: return emptyList()
+    val methodName = javaMethod.name
+    val parameterTypes = javaMethod.parameterTypes
+    return javaMethod.declaringClass.kotlin.allSuperclasses
+        .toList()
+        .mapNotNull { superclass ->
+            try {
+                superclass.java
+                    .getDeclaredMethod(methodName, *parameterTypes)
+                    .kotlinFunction
+                    ?.takeIf { it != this }
+            } catch (_: NoSuchMethodException) {
+                null
+            }
+        }
+}
+
+diff --git a/tasks/04-calculator/submission/src/main/kotlin/koogbench/task04/Agent.kt b/tasks/04-calculator/submission/src/main/kotlin/koogbench/task04/Agent.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..0cdf849c88e311433038b50a50c08d513f257b7c
+--- /dev/null
++++ b/tasks/04-calculator/submission/src/main/kotlin/koogbench/task04/Agent.kt
+@@ -0,0 +1,97 @@
++package koogbench.task04
++
++import ai.koog.agents.core.agent.AIAgent
++import ai.koog.agents.core.agent.GraphAIAgent
++import ai.koog.agents.core.agent.config.AIAgentConfig
++import ai.koog.agents.core.dsl.builder.forwardTo
++import ai.koog.agents.core.dsl.builder.strategy
++import ai.koog.agents.core.dsl.extension.nodeExecuteMultipleTools
++import ai.koog.agents.core.dsl.extension.nodeLLMRequestMultiple
++import ai.koog.agents.core.dsl.extension.nodeLLMSendMultipleToolResults
++import ai.koog.agents.core.dsl.extension.onAssistantMessage
++import ai.koog.agents.core.dsl.extension.onMultipleToolCalls
++import ai.koog.agents.core.tools.ToolRegistry
++import ai.koog.agents.core.tools.annotations.LLMDescription
++import ai.koog.agents.core.tools.annotations.Tool
++import ai.koog.agents.core.tools.reflect.ToolSet
++import ai.koog.agents.core.tools.reflect.asTools
++import ai.koog.prompt.dsl.prompt
++import ai.koog.prompt.executor.clients.openai.OpenAIModels
++import ai.koog.prompt.executor.model.PromptExecutor
++
++@LLMDescription("Basic arithmetic tools for a calculator agent.")
++class CalculatorTools : ToolSet {
++    @Tool
++    @LLMDescription("Add two numbers.")
++    fun plus(
++        @LLMDescription("The first number to add.") a: Float,
++        @LLMDescription("The second number to add.") b: Float,
++    ): String = (a + b).toString()
++
++    @Tool
++    @LLMDescription("Subtract the second number from the first.")
++    fun minus(
++        @LLMDescription("The number to subtract from.") a: Float,
++        @LLMDescription("The number to subtract.") b: Float,
++    ): String = (a - b).toString()
++
++    @Tool
++    @LLMDescription("Multiply two numbers.")
++    fun multiply(
++        @LLMDescription("The first factor.") a: Float,
++        @LLMDescription("The second factor.") b: Float,
++    ): String = (a * b).toString()
++
++    @Tool
++    @LLMDescription("Divide the first number by the second.")
++    fun divide(
++        @LLMDescription("The dividend.") a: Float,
++        @LLMDescription("The divisor.") b: Float,
++    ): String = (a / b).toString()
++}
++
++private val calculatorStrategy = strategy<String, String>("calculator-agent") {
++    val request by nodeLLMRequestMultiple()
++    val executeTools by nodeExecuteMultipleTools(parallelTools = true)
++    val sendToolResults by nodeLLMSendMultipleToolResults()
++
++    edge(nodeStart forwardTo request)
++    edge((request forwardTo nodeFinish) transformed { it.first() } onAssistantMessage { true })
++    edge((request forwardTo executeTools) onMultipleToolCalls { true })
++    edge(executeTools forwardTo sendToolResults)
++    edge((sendToolResults forwardTo nodeFinish) transformed { it.first() } onAssistantMessage { true })
++    edge((sendToolResults forwardTo executeTools) onMultipleToolCalls { true })
++}
++
++fun buildAgent(
++    executor: PromptExecutor,
++    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
++): AIAgent<String, String> {
++    val toolRegistry = ToolRegistry {
++        tools(CalculatorTools().asTools())
++    }
++
++    val agentConfig = AIAgentConfig(
++        prompt = prompt("task04-calculator") {
++            system(
++                """
++                You are a calculator.
++                Always use the provided tools for every arithmetic operation.
++                When the user asks for independent calculations, call the needed tools in parallel in the same step.
++                For expressions that depend on earlier results, use tools sequentially until you can answer.
++                Never do arithmetic directly in text.
++                """.trimIndent()
++            )
++        },
++        model = OpenAIModels.Chat.GPT4oMini,
++        maxAgentIterations = 20,
++    )
++
++    return AIAgent(
++        promptExecutor = executor,
++        agentConfig = agentConfig,
++        strategy = calculatorStrategy,
++        toolRegistry = toolRegistry,
++        installFeatures = installExtraFeatures,
++    )
++}
+
+codex
+Implemented [Agent.kt](/workspace/koog-bench/tasks/04-calculator/submission/src/main/kotlin/koogbench/task04/Agent.kt) with a `CalculatorTools` `ToolSet` exposing `plus`, `minus`, `multiply`, and `divide`.
+Built a graph-based Koog agent using `nodeLLMRequestMultiple`, `nodeExecuteMultipleTools(parallelTools = true)`, and `nodeLLMSendMultipleToolResults`.
+Registered `CalculatorTools().asTools()` in a `ToolRegistry`, added a tool-only arithmetic system prompt, and returned the agent from `buildAgent`.
+Did not run Gradle, per the task rules.
+diff --git a/tasks/04-calculator/submission/src/main/kotlin/koogbench/task04/Agent.kt b/tasks/04-calculator/submission/src/main/kotlin/koogbench/task04/Agent.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..0cdf849c88e311433038b50a50c08d513f257b7c
+--- /dev/null
++++ b/tasks/04-calculator/submission/src/main/kotlin/koogbench/task04/Agent.kt
+@@ -0,0 +1,97 @@
++package koogbench.task04
++
++import ai.koog.agents.core.agent.AIAgent
++import ai.koog.agents.core.agent.GraphAIAgent
++import ai.koog.agents.core.agent.config.AIAgentConfig
++import ai.koog.agents.core.dsl.builder.forwardTo
++import ai.koog.agents.core.dsl.builder.strategy
++import ai.koog.agents.core.dsl.extension.nodeExecuteMultipleTools
++import ai.koog.agents.core.dsl.extension.nodeLLMRequestMultiple
++import ai.koog.agents.core.dsl.extension.nodeLLMSendMultipleToolResults
++import ai.koog.agents.core.dsl.extension.onAssistantMessage
++import ai.koog.agents.core.dsl.extension.onMultipleToolCalls
++import ai.koog.agents.core.tools.ToolRegistry
++import ai.koog.agents.core.tools.annotations.LLMDescription
++import ai.koog.agents.core.tools.annotations.Tool
++import ai.koog.agents.core.tools.reflect.ToolSet
++import ai.koog.agents.core.tools.reflect.asTools
++import ai.koog.prompt.dsl.prompt
++import ai.koog.prompt.executor.clients.openai.OpenAIModels
++import ai.koog.prompt.executor.model.PromptExecutor
++
++@LLMDescription("Basic arithmetic tools for a calculator agent.")
++class CalculatorTools : ToolSet {
++    @Tool
++    @LLMDescription("Add two numbers.")
++    fun plus(
++        @LLMDescription("The first number to add.") a: Float,
++        @LLMDescription("The second number to add.") b: Float,
++    ): String = (a + b).toString()
++
++    @Tool
++    @LLMDescription("Subtract the second number from the first.")
++    fun minus(
++        @LLMDescription("The number to subtract from.") a: Float,
++        @LLMDescription("The number to subtract.") b: Float,
++    ): String = (a - b).toString()
++
++    @Tool
++    @LLMDescription("Multiply two numbers.")
++    fun multiply(
++        @LLMDescription("The first factor.") a: Float,
++        @LLMDescription("The second factor.") b: Float,
++    ): String = (a * b).toString()
++
++    @Tool
++    @LLMDescription("Divide the first number by the second.")
++    fun divide(
++        @LLMDescription("The dividend.") a: Float,
++        @LLMDescription("The divisor.") b: Float,
++    ): String = (a / b).toString()
++}
++
++private val calculatorStrategy = strategy<String, String>("calculator-agent") {
++    val request by nodeLLMRequestMultiple()
++    val executeTools by nodeExecuteMultipleTools(parallelTools = true)
++    val sendToolResults by nodeLLMSendMultipleToolResults()
++
++    edge(nodeStart forwardTo request)
++    edge((request forwardTo nodeFinish) transformed { it.first() } onAssistantMessage { true })
++    edge((request forwardTo executeTools) onMultipleToolCalls { true })
++    edge(executeTools forwardTo sendToolResults)
++    edge((sendToolResults forwardTo nodeFinish) transformed { it.first() } onAssistantMessage { true })
++    edge((sendToolResults forwardTo executeTools) onMultipleToolCalls { true })
++}
++
++fun buildAgent(
++    executor: PromptExecutor,
++    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
++): AIAgent<String, String> {
++    val toolRegistry = ToolRegistry {
++        tools(CalculatorTools().asTools())
++    }
++
++    val agentConfig = AIAgentConfig(
++        prompt = prompt("task04-calculator") {
++            system(
++                """
++                You are a calculator.
++                Always use the provided tools for every arithmetic operation.
++                When the user asks for independent calculations, call the needed tools in parallel in the same step.
++                For expressions that depend on earlier results, use tools sequentially until you can answer.
++                Never do arithmetic directly in text.
++                """.trimIndent()
++            )
++        },
++        model = OpenAIModels.Chat.GPT4oMini,
++        maxAgentIterations = 20,
++    )
++
++    return AIAgent(
++        promptExecutor = executor,
++        agentConfig = agentConfig,
++        strategy = calculatorStrategy,
++        toolRegistry = toolRegistry,
++        installFeatures = installExtraFeatures,
++    )
++}
+
+tokens used
+199,711
+Implemented [Agent.kt](/workspace/koog-bench/tasks/04-calculator/submission/src/main/kotlin/koogbench/task04/Agent.kt) with a `CalculatorTools` `ToolSet` exposing `plus`, `minus`, `multiply`, and `divide`.
+Built a graph-based Koog agent using `nodeLLMRequestMultiple`, `nodeExecuteMultipleTools(parallelTools = true)`, and `nodeLLMSendMultipleToolResults`.
+Registered `CalculatorTools().asTools()` in a `ToolRegistry`, added a tool-only arithmetic system prompt, and returned the agent from `buildAgent`.
+Did not run Gradle, per the task rules.
+
+--- stderr ---
+Reading API key from stdin...
+Successfully logged in

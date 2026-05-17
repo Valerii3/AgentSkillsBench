@@ -1,0 +1,2999 @@
+Reading additional input from stdin...
+2026-05-16T04:12:16.685696Z ERROR codex_core::session: failed to load skill /home/dev/.agents/skills/koog/SKILL.md: invalid description: exceeds maximum length of 1024 characters
+OpenAI Codex v0.130.0
+--------
+workdir: /workspace/koog-bench
+model: gpt-5.4-2026-03-05
+provider: openai
+approval: never
+sandbox: danger-full-access
+reasoning effort: medium
+reasoning summaries: none
+session id: 019e2efc-23af-7783-a462-c2d8b09aea0c
+--------
+user
+You are a coding agent solving a single self-contained task.
+
+RULES:
+- Do NOT ask questions, do NOT plan out loud, do NOT request clarifications.
+- Read the task spec from /tmp/task.md.
+- Write your Kotlin source files into the existing `submission/src/main/kotlin/...` directory under the task folder.
+- Do NOT modify any file outside `tasks/<task-id>/submission/`.
+- Do NOT run gradle yourself; the harness will compile and grade after you stop.
+- When finished, output a short (<=5 line) summary of what you wrote.
+
+Task is at /tmp/task.md. The task folder is /workspace/koog-bench/tasks/03-tone/.
+Begin now.
+
+codex
+Reading the task spec and the existing `tasks/03-tone/submission` layout first, then I’ll implement the Kotlin changes only under that submission directory.
+exec
+/bin/bash -lc 'cat /tmp/task.md' in /workspace/koog-bench
+ succeeded in 0ms:
+# Task 03 — Tone Analyzer Agent
+
+## Objective
+
+Build a Koog agent with three tone-analysis tools (positive, negative, neutral). Given
+a piece of text, the agent picks one of these tools and the agent's final answer is
+the tool's verdict.
+
+## Required entry point
+
+Create `submission/src/main/kotlin/koogbench/task03/Agent.kt` exposing:
+
+```kotlin
+package koogbench.task03
+
+import ai.koog.agents.core.agent.AIAgent
+import ai.koog.agents.core.agent.GraphAIAgent
+import ai.koog.prompt.executor.model.PromptExecutor
+
+fun buildAgent(
+    executor: PromptExecutor,
+    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
+): AIAgent<String, String>
+```
+
+Hard requirements:
+
+- Define three `SimpleTool` (or `ToolSet`) tools with these EXACT `name`s:
+  - **`positive_tone_analyzer`**
+  - **`negative_tone_analyzer`**
+  - **`neutral_tone_analyzer`**
+- Each tool must accept a single `Args` field named `text: String`.
+- Each tool must return a string in the form `"The text has a <tone> tone."` (where `<tone>` is `positive`, `negative`, or `neutral`).
+- Use a graph-based `strategy { … }` (use `nodeLLMRequest`, `nodeExecuteTool`, `nodeLLMSendToolResult`).
+- Register the tools in a `ToolRegistry` and pass it to `AIAgent`.
+- Forward `installExtraFeatures` into the agent.
+
+## Acceptance criteria
+
+`./gradlew :tasks:03-tone:submissionTest` must pass:
+
+- For positive text → agent calls `positive_tone_analyzer` and returns a string containing `positive`.
+- For negative text → agent calls `negative_tone_analyzer` and returns a string containing `negative`.
+- For neutral text → agent calls `neutral_tone_analyzer` and returns a string containing `neutral`.
+
+## Forbidden
+
+- Calling a real LLM inside the tool implementations.
+- Stdin / file I/O.
+
+exec
+/bin/bash -lc 'rg --files /workspace/koog-bench/tasks/03-tone/submission' in /workspace/koog-bench
+ exited 1 in 0ms:
+codex
+The spec is straightforward: one `Agent.kt` entry point, graph strategy, and three exact tool names. I’m checking the task’s existing source tree and nearby tasks for the local Koog API shape before patching.
+exec
+/bin/bash -lc 'find /workspace/koog-bench/tasks/03-tone -maxdepth 4 -type d -print' in /workspace/koog-bench
+ succeeded in 0ms:
+/workspace/koog-bench/tasks/03-tone
+/workspace/koog-bench/tasks/03-tone/submission
+/workspace/koog-bench/tasks/03-tone/submission/src
+/workspace/koog-bench/tasks/03-tone/submission/src/main
+/workspace/koog-bench/tasks/03-tone/submission/src/main/kotlin
+
+exec
+/bin/bash -lc "rg -n \"nodeLLMRequest|nodeExecuteTool|nodeLLMSendToolResult|SimpleTool|ToolRegistry|GraphAIAgent\" /workspace/koog-bench/tasks -g '*.kt'" in /workspace/koog-bench
+ exited 1 in 0ms:
+exec
+/bin/bash -lc "find /workspace/koog-bench -maxdepth 4 -type f \\( -name 'build.gradle*' -o -name 'settings.gradle*' -o -name 'gradle.properties' -o -name 'libs.versions.toml' \\)" in /workspace/koog-bench
+exec
+/bin/bash -lc "find /workspace/koog-bench -maxdepth 5 -type f | sed 's#"'^#/##'"' | rg 'Agent\\.kt"'$|'"\\.kt"'$|build'"\\.gradle|settings\\.gradle|libs\\.versions\\.toml'" in /workspace/koog-bench
+ succeeded in 0ms:
+/workspace/koog-bench/tasks/03-tone/build.gradle.kts
+/workspace/koog-bench/harness/build.gradle.kts
+/workspace/koog-bench/buildSrc/build.gradle.kts
+/workspace/koog-bench/buildSrc/settings.gradle.kts
+/workspace/koog-bench/build.gradle.kts
+/workspace/koog-bench/settings.gradle.kts
+/workspace/koog-bench/gradle.properties
+
+ succeeded in 0ms:
+//workspace/koog-bench/tasks/03-tone/build.gradle.kts
+//workspace/koog-bench/harness/build.gradle.kts
+//workspace/koog-bench/buildSrc/build.gradle.kts
+//workspace/koog-bench/buildSrc/settings.gradle.kts
+//workspace/koog-bench/build.gradle.kts
+//workspace/koog-bench/settings.gradle.kts
+
+codex
+There aren’t any ready-made Kotlin examples in the repo, so I’m pulling the task module and harness definitions to match the expected Koog imports and test wiring before writing `Agent.kt`.
+exec
+/bin/bash -lc "sed -n '1,220p' /workspace/koog-bench/tasks/03-tone/build.gradle.kts" in /workspace/koog-bench
+ succeeded in 0ms:
+plugins {
+    id("koogbench-task")
+}
+
+exec
+/bin/bash -lc "sed -n '1,260p' /workspace/koog-bench/build.gradle.kts" in /workspace/koog-bench
+ succeeded in 0ms:
+// Kotlin plugin versions come from buildSrc/build.gradle.kts (kotlin-gradle-plugin:2.0.21).
+// Declaring them here too causes a "plugin already on classpath with unknown version" error.
+
+val koogVersion = "0.8.0"
+extra["koogVersion"] = koogVersion   // expose on rootProject.extra so harness/build.gradle.kts can read it
+
+allprojects {
+    group = "ai.koog.bench"
+    version = "0.1.0"
+}
+
+subprojects {
+    plugins.withId("org.jetbrains.kotlin.jvm") {
+        configure<org.jetbrains.kotlin.gradle.dsl.KotlinJvmProjectExtension> {
+            jvmToolchain(17)
+        }
+    }
+
+    tasks.withType<Test>().configureEach {
+        useJUnitPlatform()
+        testLogging {
+            events("passed", "failed", "skipped")
+            showStandardStreams = true
+        }
+    }
+
+    extensions.extraProperties["koogVersion"] = koogVersion
+}
+
+exec
+/bin/bash -lc 'find /workspace/koog-bench/tasks/03-tone -maxdepth 5 -type f | sort' in /workspace/koog-bench
+ succeeded in 0ms:
+/workspace/koog-bench/tasks/03-tone/build.gradle.kts
+/workspace/koog-bench/tasks/03-tone/instruction.md
+/workspace/koog-bench/tasks/03-tone/submission/.gitkeep
+
+exec
+/bin/bash -lc 'find /workspace/koog-bench/buildSrc -maxdepth 5 -type f | sort' in /workspace/koog-bench
+ succeeded in 0ms:
+/workspace/koog-bench/buildSrc/build.gradle.kts
+/workspace/koog-bench/buildSrc/settings.gradle.kts
+/workspace/koog-bench/buildSrc/src/main/kotlin/koogbench-task.gradle.kts
+
+exec
+/bin/bash -lc "sed -n '1,260p' /workspace/koog-bench/harness/build.gradle.kts" in /workspace/koog-bench
+ succeeded in 0ms:
+plugins {
+    kotlin("jvm")
+    kotlin("plugin.serialization")
+}
+
+val koogVersion: String by rootProject.extra
+
+dependencies {
+    api("ai.koog:koog-agents:$koogVersion")
+    api("ai.koog:agents-test:$koogVersion")
+    api("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.10.2")
+    api(kotlin("test"))
+    api("org.junit.jupiter:junit-jupiter:5.10.2")
+    api("io.mockk:mockk:1.14.7")
+    api("org.jetbrains.kotlinx:kotlinx-serialization-json:1.10.0")
+    api("org.jetbrains.kotlinx:kotlinx-datetime:0.7.1")
+}
+
+exec
+/bin/bash -lc "rg -n \"koogbench-task|submissionTest|task03|Tone\" /workspace/koog-bench -g '*.kt' -g '*.kts' -g '*.md'" in /workspace/koog-bench
+ succeeded in 0ms:
+/workspace/koog-bench/buildSrc/src/main/kotlin/koogbench-task.gradle.kts:9: *       - `submissionTest` compiles the same tests against the submission
+/workspace/koog-bench/buildSrc/src/main/kotlin/koogbench-task.gradle.kts:37:val submissionTestSources = sourceSets.create("submissionTest") {
+/workspace/koog-bench/buildSrc/src/main/kotlin/koogbench-task.gradle.kts:48:    "submissionTestImplementation"(harnessProject)
+/workspace/koog-bench/buildSrc/src/main/kotlin/koogbench-task.gradle.kts:51:    // custom `goldenTest`/`submissionTest` source sets need the binding
+/workspace/koog-bench/buildSrc/src/main/kotlin/koogbench-task.gradle.kts:54:    "submissionTestImplementation"(kotlin("test-junit5"))
+/workspace/koog-bench/buildSrc/src/main/kotlin/koogbench-task.gradle.kts:65:tasks.register<Test>("submissionTest") {
+/workspace/koog-bench/buildSrc/src/main/kotlin/koogbench-task.gradle.kts:68:    testClassesDirs = submissionTestSources.output.classesDirs
+/workspace/koog-bench/buildSrc/src/main/kotlin/koogbench-task.gradle.kts:69:    classpath = submissionTestSources.runtimeClasspath
+/workspace/koog-bench/tasks/03-tone/build.gradle.kts:2:    id("koogbench-task")
+/workspace/koog-bench/tasks/03-tone/instruction.md:1:# Task 03 — Tone Analyzer Agent
+/workspace/koog-bench/tasks/03-tone/instruction.md:11:Create `submission/src/main/kotlin/koogbench/task03/Agent.kt` exposing:
+/workspace/koog-bench/tasks/03-tone/instruction.md:14:package koogbench.task03
+/workspace/koog-bench/tasks/03-tone/instruction.md:40:`./gradlew :tasks:03-tone:submissionTest` must pass:
+
+exec
+/bin/bash -lc "sed -n '1,260p' /workspace/koog-bench/buildSrc/src/main/kotlin/koogbench-task.gradle.kts" in /workspace/koog-bench
+ succeeded in 0ms:
+/**
+ * Convention plugin shared by every koog-bench task.
+ *
+ * Wires up three source sets:
+ *   - `solution`   : hidden golden code      (solution/src/main/kotlin)
+ *   - `submission` : candidate-generated code (submission/src/main/kotlin)
+ *   - `tests`      : the harness's behavioral tests, compiled twice:
+ *       - `goldenTest`     compiles tests against the solution
+ *       - `submissionTest` compiles the same tests against the submission
+ */
+plugins {
+    kotlin("jvm")
+    kotlin("plugin.serialization")
+}
+
+kotlin {
+    jvmToolchain(17)
+}
+
+val harnessProject = project(":harness")
+
+val solutionSourceSet = sourceSets.create("solution") {
+    java.srcDir("solution/src/main/kotlin")
+}
+
+val submissionSourceSet = sourceSets.create("submission") {
+    java.srcDir("submission/src/main/kotlin")
+}
+
+val goldenTestSources = sourceSets.create("goldenTest") {
+    java.srcDir("tests/src/test/kotlin")
+    resources.srcDir("tests/src/test/resources")
+    compileClasspath += solutionSourceSet.output
+    runtimeClasspath += solutionSourceSet.output
+}
+
+val submissionTestSources = sourceSets.create("submissionTest") {
+    java.srcDir("tests/src/test/kotlin")
+    resources.srcDir("tests/src/test/resources")
+    compileClasspath += submissionSourceSet.output
+    runtimeClasspath += submissionSourceSet.output
+}
+
+dependencies {
+    "solutionImplementation"(harnessProject)
+    "submissionImplementation"(harnessProject)
+    "goldenTestImplementation"(harnessProject)
+    "submissionTestImplementation"(harnessProject)
+    // Bind kotlin-test to JUnit 5 explicitly. Kotlin's auto-detection of
+    // `kotlin("test")` only fires for the standard `test` source set; our
+    // custom `goldenTest`/`submissionTest` source sets need the binding
+    // declared here, where they're created.
+    "goldenTestImplementation"(kotlin("test-junit5"))
+    "submissionTestImplementation"(kotlin("test-junit5"))
+}
+
+tasks.register<Test>("goldenTest") {
+    description = "Run behavioral tests against the hidden golden solution."
+    group = "verification"
+    testClassesDirs = goldenTestSources.output.classesDirs
+    classpath = goldenTestSources.runtimeClasspath
+    useJUnitPlatform()
+}
+
+tasks.register<Test>("submissionTest") {
+    description = "Run behavioral tests against the candidate's submission."
+    group = "verification"
+    testClassesDirs = submissionTestSources.output.classesDirs
+    classpath = submissionTestSources.runtimeClasspath
+    useJUnitPlatform()
+    onlyIf {
+        val src = file("submission/src/main/kotlin")
+        src.exists() && src.walkTopDown().any { it.isFile && it.extension == "kt" }
+    }
+}
+
+exec
+/bin/bash -lc 'find /workspace/koog-bench/harness -maxdepth 5 -type f | sort' in /workspace/koog-bench
+ succeeded in 0ms:
+/workspace/koog-bench/harness/build.gradle.kts
+/workspace/koog-bench/harness/src/main/kotlin/koogbench/BenchHarness.kt
+
+codex
+I’ve confirmed the submission source set is isolated and only `submission/src/main/kotlin` is writable for this task. Next I’m reading the harness API and, if needed, the Koog jars already present in Gradle cache to avoid guessing method signatures.
+exec
+/bin/bash -lc "sed -n '1,260p' /workspace/koog-bench/harness/src/main/kotlin/koogbench/BenchHarness.kt" in /workspace/koog-bench
+ succeeded in 0ms:
+package koogbench
+
+import ai.koog.agents.core.agent.AIAgent
+import ai.koog.agents.core.agent.config.AIAgentConfig
+import ai.koog.agents.features.eventHandler.feature.EventHandler
+import ai.koog.agents.features.eventHandler.feature.EventHandlerConfig
+import ai.koog.prompt.dsl.prompt
+import ai.koog.prompt.executor.clients.openai.OpenAIModels
+import ai.koog.prompt.llm.LLModel
+import io.mockk.mockk
+
+/**
+ * Records every tool call and final agent result observed during a test run.
+ * Use [eventHandlerConfig] to wire it into an [AIAgent] under test.
+ */
+class TraceRecorder {
+    val toolCalls: MutableList<ToolCall> = mutableListOf()
+    val errors: MutableList<Throwable> = mutableListOf()
+    var lastResult: Any? = null
+        private set
+
+    data class ToolCall(val name: String, val args: String)
+
+    val eventHandlerConfig: EventHandlerConfig.() -> Unit = {
+        onToolCallStarting { ctx ->
+            toolCalls += ToolCall(ctx.toolName, ctx.toolArgs.toString())
+        }
+        onAgentExecutionFailed { ctx -> errors += ctx.throwable }
+        onAgentCompleted { ctx -> lastResult = ctx.result }
+    }
+
+    fun toolNames(): List<String> = toolCalls.map { it.name }
+
+    fun called(toolName: String): Boolean = toolCalls.any { it.name == toolName }
+
+    fun callsTo(toolName: String): List<ToolCall> = toolCalls.filter { it.name == toolName }
+}
+
+/**
+ * Sensible default agent config when a candidate doesn't supply its own.
+ * The model is a relaxed mock — we never hit a real LLM.
+ */
+fun benchAgentConfig(systemPrompt: String, maxIterations: Int = 20): AIAgentConfig =
+    AIAgentConfig(
+        prompt = prompt("bench-test") { system(systemPrompt) },
+        model = mockk<LLModel>(relaxed = true),
+        maxAgentIterations = maxIterations,
+    )
+
+/**
+ * Minimal agent config using a real LLModel ID — useful when the candidate
+ * graph references model APIs that don't tolerate a relaxed mockk model.
+ */
+fun benchAgentConfigWithRealModel(systemPrompt: String, maxIterations: Int = 20): AIAgentConfig =
+    AIAgentConfig(
+        prompt = prompt("bench-test") { system(systemPrompt) },
+        model = OpenAIModels.Chat.GPT4oMini,
+        maxAgentIterations = maxIterations,
+    )
+
+/**
+ * Convenience for installing the test feature + event handler in one go.
+ */
+fun AIAgent<*, *>.installBenchObservers(recorder: TraceRecorder) {
+    // No-op: the agent must be built with these features installed already.
+    // This function exists as a documentation anchor; tests should pass the
+    // recorder.eventHandlerConfig directly to the agent builder.
+    require(recorder.toolCalls.isEmpty() || recorder.toolCalls.isNotEmpty())
+}
+
+exec
+/bin/bash -lc "find ~/.gradle/caches/modules-2/files-2.1 -path '*ai.koog*koog-agents*0.8.0*' -type f | sort | tail -n 20" in /workspace/koog-bench
+ succeeded in 0ms:
+find: ‘/home/dev/.gradle/caches/modules-2/files-2.1’: No such file or directory
+
+exec
+/bin/bash -lc 'echo $HOME' in /workspace/koog-bench
+ succeeded in 0ms:
+/home/dev
+
+exec
+/bin/bash -lc "find / -path '*koog-agents*0.8.0*.jar' 2>/dev/null | head -n 20" in /workspace/koog-bench
+ succeeded in 449ms:
+web search: 
+web search: Koog 0.8.0 GraphAIAgent nodeLLMRequest nodeExecuteTool nodeLLMSendToolResult GitHub
+web search: 
+web search: https://api.koog.ai/agents/agents-core/ai.koog.agents.core.agent/-graph-a-i-agent-service/index.html
+web search: 
+web search: site:api.koog.ai AIAgent constructor promptExecutor toolRegistry PromptExecutor GraphAIAgent 0.8.0
+web search: 
+web search: site:api.koog.ai operator fun AIAgent.Companion.invoke promptExecutor agentConfig toolRegistry strategy installFeatures
+web search: 
+web search: site:api.koog.ai SimpleTool ai.koog.agents.core.tools 0.8.0
+web search: 
+web search: site:api.koog.ai kotlinx.serialization.Serializable koog SimpleTool argsSerializer example 0.8.0
+web search: 
+web search: site:api.koog.ai typeToken ai.koog kotlin function
+web search: 
+web search: site:api.koog.ai GraphAIAgent FeatureContext extends AIAgent.FeatureContext
+web search: 
+web search: site:api.koog.ai GraphAgentBuilder build GraphAIAgent AIAgent input output
+web search: 
+web search: site:api.koog.ai nodeLLMRequest package ai.koog.agents.core
+web search: 
+web search: site:api.koog.ai strategy(name) ai.koog.agents.core.dsl.builder package
+codex
+I have enough to write the agent, but I’m doing one last pass against the published Koog sources to pin imports and constructor overloads instead of guessing. After that I’ll patch `Agent.kt` directly.
+exec
+/bin/bash -lc "cd /tmp/kooginspect && if [ -f koog-agents-0.8.0-sources.jar ]; then jar xf koog-agents-0.8.0-sources.jar; fi && find /tmp/kooginspect -type f | rg 'AIAgent.*\\.kt"'$|AIAgentNodes'"\\.kt"'$|ToolRegistry'"\\.kt"'$|SimpleTool'"\\.kt"'$|AIAgentBuilder.*'"\\.kt"'$|GraphAgentBuilder.*'"\\.kt"'$'"'" in /workspace/koog-bench
+ exited 1 in 0ms:
+exec
+/bin/bash -lc "mkdir -p /tmp/kooginspect && cd /tmp/kooginspect && curl -L -s -O https://repo1.maven.org/maven2/ai/koog/koog-agents/0.8.0/koog-agents-0.8.0-sources.jar && jar tf koog-agents-0.8.0-sources.jar | rg 'AIAgent|GraphAIAgent|SimpleTool|ToolRegistry|AIAgentNodes|strategy|nodeLLMRequest'" in /workspace/koog-bench
+ exited 1 in 405ms:
+exec
+/bin/bash -lc 'mkdir -p /tmp/kooginspect && cd /tmp/kooginspect && curl -I -L -s https://repo.maven.apache.org/maven2/ai/koog/koog-agents/0.8.0/koog-agents-0.8.0-sources.jar' in /workspace/koog-bench
+ succeeded in 0ms:
+HTTP/2 200 
+date: Sat, 16 May 2026 04:13:59 GMT
+content-type: application/java-archive
+content-length: 982
+cf-ray: 9fc78d8dd8ef62df-HAM
+cf-cache-status: HIT
+accept-ranges: bytes
+age: 1168704
+etag: "a388057f8f9ce8d34527aaea725a18bb"
+last-modified: Fri, 10 Apr 2026 23:48:42 GMT
+x-checksum-md5: a388057f8f9ce8d34527aaea725a18bb
+x-checksum-sha1: b6ce82fb20bb3c9c0ae6bde82d005ec226e91b74
+server: cloudflare
+alt-svc: h3=":443"; ma=86400
+
+
+exec
+/bin/bash -lc 'mkdir -p /tmp/kooginspect && cd /tmp/kooginspect && curl -L -s -o koog-agents-0.8.0-sources.jar https://repo.maven.apache.org/maven2/ai/koog/koog-agents/0.8.0/koog-agents-0.8.0-sources.jar && file koog-agents-0.8.0-sources.jar && jar tf koog-agents-0.8.0-sources.jar' in /workspace/koog-bench
+ exited 127 in 0ms:
+/bin/bash: line 1: file: command not found
+
+exec
+/bin/bash -lc 'mkdir -p /tmp/kooginspect && cd /tmp/kooginspect && curl -L -s -o koog-agents-0.8.0.jar https://repo.maven.apache.org/maven2/ai/koog/koog-agents/0.8.0/koog-agents-0.8.0.jar && file koog-agents-0.8.0.jar && jar tf koog-agents-0.8.0.jar | head -n 200' in /workspace/koog-bench
+ exited 127 in 0ms:
+/bin/bash: line 1: file: command not found
+
+exec
+/bin/bash -lc 'cd /tmp/kooginspect && ls -l koog-agents-0.8.0-sources.jar 2>/dev/null && jar tf koog-agents-0.8.0-sources.jar' in /workspace/koog-bench
+exec
+/bin/bash -lc 'cd /tmp/kooginspect && ls -l koog-agents-0.8.0.jar 2>/dev/null && jar tf koog-agents-0.8.0.jar | head -n 200' in /workspace/koog-bench
+ succeeded in 0ms:
+-rw-r--r-- 1 dev dev 2774 May 16 04:14 koog-agents-0.8.0.jar
+META-INF/
+META-INF/MANIFEST.MF
+META-INF/kotlin-project-structure-metadata.json
+commonMain/
+commonMain/default/
+commonMain/default/manifest
+commonMain/default/linkdata/
+commonMain/default/linkdata/module
+commonMain/default/linkdata/package_ai.koog.agents/
+commonMain/default/linkdata/package_ai.koog.agents/0_agents.knm
+commonMain/default/resources/
+
+ succeeded in 114ms:
+exec
+/bin/bash -lc "cd /tmp/kooginspect && curl -L -s -o koog-agents-tools-jvm-0.8.0-sources.jar https://repo.maven.apache.org/maven2/ai/koog/agents-tools-jvm/0.8.0/agents-tools-jvm-0.8.0-sources.jar && ls -l koog-agents-tools-jvm-0.8.0-sources.jar && jar tf koog-agents-tools-jvm-0.8.0-sources.jar | rg 'SimpleTool|ToolRegistry'" in /workspace/koog-bench
+exec
+/bin/bash -lc "cd /tmp/kooginspect && curl -L -s -o koog-agents-jvm-0.8.0-sources.jar https://repo.maven.apache.org/maven2/ai/koog/koog-agents-jvm/0.8.0/koog-agents-jvm-0.8.0-sources.jar && ls -l koog-agents-jvm-0.8.0-sources.jar && jar tf koog-agents-jvm-0.8.0-sources.jar | rg 'AIAgent|GraphAIAgent|SimpleTool|ToolRegistry|AIAgentNodes|GraphAgentBuilder'" in /workspace/koog-bench
+ exited 1 in 214ms:
+ succeeded in 220ms:
+commonMain/ai/koog/agents/core/tools/SimpleTool.kt
+commonMain/ai/koog/agents/core/tools/ToolRegistry.kt
+commonMain/ai/koog/agents/core/tools/ToolRegistryBuilder.kt
+jvmCommonMain/ai/koog/agents/core/tools/ToolRegistryBuilder.kt
+
+exec
+/bin/bash -lc "cd /tmp/kooginspect && curl -L -s -o agents-core-jvm-0.8.0-sources.jar https://repo.maven.apache.org/maven2/ai/koog/agents-core-jvm/0.8.0/agents-core-jvm-0.8.0-sources.jar && ls -l agents-core-jvm-0.8.0-sources.jar && jar tf agents-core-jvm-0.8.0-sources.jar | rg 'AIAgent|GraphAIAgent|AIAgentNodes|GraphAgentBuilder|AIAgentBuilder|AIAgentServiceBuilder'" in /workspace/koog-bench
+exec
+/bin/bash -lc 'cd /tmp/kooginspect && jar xf agents-core-jvm-0.8.0-sources.jar commonMain/ai/koog/agents/core/agent/AIAgentBuilder.kt commonMain/ai/koog/agents/core/agent/AIAgentServiceBuilder.kt commonMain/ai/koog/agents/core/dsl/extension/AIAgentNodes.kt commonMain/ai/koog/agents/core/dsl/builder/AIAgentBuilder.kt commonMain/ai/koog/agents/core/agent/AIAgent.kt 2>/dev/null; find /tmp/kooginspect/commonMain/ai/koog/agents/core -type f | sort' in /workspace/koog-bench
+ succeeded in 0ms:
+find: ‘/tmp/kooginspect/commonMain/ai/koog/agents/core’: No such file or directory
+
+ succeeded in 182ms:
+-rw-r--r-- 1 dev dev 368182 May 16 04:14 agents-core-jvm-0.8.0-sources.jar
+jvmMain/ai/koog/agents/planner/JavaAIAgentPlanner.java
+commonMain/ai/koog/agents/core/agent/AIAgent.kt
+commonMain/ai/koog/agents/core/agent/AIAgentBase.kt
+commonMain/ai/koog/agents/core/agent/AIAgentBuilder.kt
+commonMain/ai/koog/agents/core/agent/AIAgentBuilderBase.kt
+commonMain/ai/koog/agents/core/agent/AIAgentBuilderCommon.kt
+commonMain/ai/koog/agents/core/agent/AIAgentFunctionalStrategy.kt
+commonMain/ai/koog/agents/core/agent/AIAgentHelper.kt
+commonMain/ai/koog/agents/core/agent/AIAgentRunSessionImpl.kt
+commonMain/ai/koog/agents/core/agent/AIAgentService.kt
+commonMain/ai/koog/agents/core/agent/AIAgentServiceBuilder.kt
+commonMain/ai/koog/agents/core/agent/AIAgentServiceBuilderBase.kt
+commonMain/ai/koog/agents/core/agent/AIAgentServiceBuilderCommon.kt
+commonMain/ai/koog/agents/core/agent/AIAgentServiceHelper.kt
+commonMain/ai/koog/agents/core/agent/AIAgentSimpleStrategies.kt
+commonMain/ai/koog/agents/core/agent/AIAgentState.kt
+commonMain/ai/koog/agents/core/agent/AIAgentTool.kt
+commonMain/ai/koog/agents/core/agent/FunctionalAIAgent.kt
+commonMain/ai/koog/agents/core/agent/GraphAIAgent.kt
+commonMain/ai/koog/agents/core/agent/config/AIAgentConfig.kt
+commonMain/ai/koog/agents/core/agent/config/AIAgentConfigBase.kt
+commonMain/ai/koog/agents/core/agent/context/AIAgentContext.kt
+commonMain/ai/koog/agents/core/agent/context/AIAgentFunctionalContext.kt
+commonMain/ai/koog/agents/core/agent/context/AIAgentFunctionalContextBase.kt
+commonMain/ai/koog/agents/core/agent/context/AIAgentFunctionalContextBaseCommon.kt
+commonMain/ai/koog/agents/core/agent/context/AIAgentGraphContext.kt
+commonMain/ai/koog/agents/core/agent/context/AIAgentLLMContext.kt
+commonMain/ai/koog/agents/core/agent/context/AIAgentLLMContextCommon.kt
+commonMain/ai/koog/agents/core/agent/context/AIAgentPlannerContext.kt
+commonMain/ai/koog/agents/core/agent/entity/AIAgentEdge.kt
+commonMain/ai/koog/agents/core/agent/entity/AIAgentGraphStrategy.kt
+commonMain/ai/koog/agents/core/agent/entity/AIAgentNode.kt
+commonMain/ai/koog/agents/core/agent/entity/AIAgentState.kt
+commonMain/ai/koog/agents/core/agent/entity/AIAgentStorage.kt
+commonMain/ai/koog/agents/core/agent/entity/AIAgentStorageAPI.kt
+commonMain/ai/koog/agents/core/agent/entity/AIAgentStorageImpl.kt
+commonMain/ai/koog/agents/core/agent/entity/AIAgentStrategy.kt
+commonMain/ai/koog/agents/core/agent/entity/AIAgentSubgraph.kt
+commonMain/ai/koog/agents/core/agent/exception/AIAgentException.kt
+commonMain/ai/koog/agents/core/agent/session/AIAgentLLMReadSession.kt
+commonMain/ai/koog/agents/core/agent/session/AIAgentLLMReadSessionCommon.kt
+commonMain/ai/koog/agents/core/agent/session/AIAgentLLMWriteSession.kt
+commonMain/ai/koog/agents/core/agent/session/AIAgentLLMWriteSessionCommon.kt
+commonMain/ai/koog/agents/core/agent/session/AIAgentRunSession.kt
+commonMain/ai/koog/agents/core/dsl/builder/AIAgentEdgeBuilder.kt
+commonMain/ai/koog/agents/core/dsl/builder/AIAgentGraphStrategyBuilder.kt
+commonMain/ai/koog/agents/core/dsl/builder/AIAgentNodeDelegate.kt
+commonMain/ai/koog/agents/core/dsl/builder/AIAgentParallelNodesMergeContext.kt
+commonMain/ai/koog/agents/core/dsl/builder/AIAgentSubgraphBuilder.kt
+commonMain/ai/koog/agents/core/dsl/extension/AIAgentEdges.kt
+commonMain/ai/koog/agents/core/dsl/extension/AIAgentNodes.kt
+commonMain/ai/koog/agents/core/environment/AIAgentEnvironment.kt
+commonMain/ai/koog/agents/core/feature/AIAgentFeature.kt
+commonMain/ai/koog/agents/core/feature/model/AIAgentError.kt
+commonMain/ai/koog/agents/core/feature/pipeline/AIAgentFunctionalPipeline.kt
+commonMain/ai/koog/agents/core/feature/pipeline/AIAgentGraphPipeline.kt
+commonMain/ai/koog/agents/core/feature/pipeline/AIAgentGraphPipelineAPI.kt
+commonMain/ai/koog/agents/core/feature/pipeline/AIAgentGraphPipelineImpl.kt
+commonMain/ai/koog/agents/core/feature/pipeline/AIAgentPipeline.kt
+commonMain/ai/koog/agents/core/feature/pipeline/AIAgentPipelineAPI.kt
+commonMain/ai/koog/agents/core/feature/pipeline/AIAgentPipelineImpl.kt
+commonMain/ai/koog/agents/core/feature/pipeline/AIAgentPlannerPipeline.kt
+commonMain/ai/koog/agents/core/feature/pipeline/AIAgentPlannerPipelineAPI.kt
+commonMain/ai/koog/agents/core/feature/pipeline/AIAgentPlannerPipelineImpl.kt
+commonMain/ai/koog/agents/ext/agent/AIAgentStrategies.kt
+commonMain/ai/koog/agents/ext/agent/AIAgentSubgraphExt.kt
+commonMain/ai/koog/agents/ext/llm/choice/AIAgentNodesWithChoiceExt.kt
+commonMain/ai/koog/agents/planner/AIAgentPlanner.kt
+commonMain/ai/koog/agents/planner/AIAgentPlannerStrategy.kt
+commonMain/ai/koog/agents/planner/AIAgentPlannerStrategyBuilder.kt
+commonMain/ai/koog/agents/planner/PlannerAIAgent.kt
+commonMain/ai/koog/agents/planner/PlannerAIAgentBuilder.kt
+jvmCommonMain/ai/koog/agents/core/agent/AIAgent.kt
+jvmCommonMain/ai/koog/agents/core/agent/AIAgentAsyncFunctionalStrategy.kt
+jvmCommonMain/ai/koog/agents/core/agent/AIAgentBuilder.kt
+jvmCommonMain/ai/koog/agents/core/agent/AIAgentService.kt
+jvmCommonMain/ai/koog/agents/core/agent/AIAgentServiceBuilder.kt
+jvmCommonMain/ai/koog/agents/core/agent/config/AIAgentConfig.kt
+jvmCommonMain/ai/koog/agents/core/agent/context/AIAgentFunctionalContextBase.kt
+jvmCommonMain/ai/koog/agents/core/agent/context/AIAgentLLMContext.kt
+jvmCommonMain/ai/koog/agents/core/agent/entity/AIAgentEdge.kt
+jvmCommonMain/ai/koog/agents/core/agent/entity/AIAgentGraphStrategy.kt
+jvmCommonMain/ai/koog/agents/core/agent/entity/AIAgentNode.kt
+jvmCommonMain/ai/koog/agents/core/agent/entity/AIAgentNodeBuilder.kt
+jvmCommonMain/ai/koog/agents/core/agent/entity/AIAgentStorage.kt
+jvmCommonMain/ai/koog/agents/core/agent/entity/AIAgentStrategy.kt
+jvmCommonMain/ai/koog/agents/core/agent/entity/AIAgentSubgraph.kt
+jvmCommonMain/ai/koog/agents/core/agent/entity/NonSuspendAIAgentStrategy.kt
+jvmCommonMain/ai/koog/agents/core/agent/feature/pipeline/AIAgentGraphPipeline.kt
+jvmCommonMain/ai/koog/agents/core/agent/feature/pipeline/AIAgentPipeline.kt
+jvmCommonMain/ai/koog/agents/core/agent/session/AIAgentLLMReadSession.kt
+jvmCommonMain/ai/koog/agents/core/agent/session/AIAgentLLMWriteSession.jvm.kt
+jvmCommonMain/ai/koog/agents/core/agent/session/AIAgentLLMWriteSession.kt
+jvmCommonMain/ai/koog/agents/core/dsl/builder/AIAgentEdgeBuilderIntermediate.kt
+jvmCommonMain/ai/koog/agents/core/feature/pipeline/AIAgentPlannerPipeline.kt
+jvmCommonMain/ai/koog/agents/ext/agent/AIAgentSubgraphExt.jvm.kt
+
+exec
+/bin/bash -lc "cd /tmp/kooginspect && unzip -p agents-core-jvm-0.8.0-sources.jar commonMain/ai/koog/agents/core/agent/AIAgent.kt | sed -n '1,260p'" in /workspace/koog-bench
+ succeeded in 0ms:
+@file:Suppress("EXPECT_ACTUAL_CLASSIFIERS_ARE_IN_BETA_WARNING")
+
+package ai.koog.agents.core.agent
+
+import ai.koog.agents.core.agent.GraphAIAgent.FeatureContext
+import ai.koog.agents.core.agent.config.AIAgentConfig
+import ai.koog.agents.core.agent.context.AIAgentContext
+import ai.koog.agents.core.agent.entity.AIAgentGraphStrategy
+import ai.koog.agents.core.agent.session.AIAgentRunSession
+import ai.koog.agents.core.tools.ToolRegistry
+import ai.koog.agents.planner.AIAgentPlannerStrategy
+import ai.koog.agents.planner.PlannerAIAgent
+import ai.koog.prompt.executor.model.PromptExecutor
+import ai.koog.prompt.llm.LLModel
+import ai.koog.prompt.processor.ResponseProcessor
+import ai.koog.utils.io.Closeable
+import kotlin.jvm.JvmStatic
+import kotlin.time.Clock
+import kotlin.uuid.ExperimentalUuidApi
+
+/**
+ * Represents a basic interface for AI agent.
+ */
+public expect abstract class AIAgent<Input, Output> constructor() : Closeable {
+
+    /**
+     * Represents the unique identifier for the AI agent.
+     */
+    public abstract val id: String
+
+    /**
+     * The configuration for the AI agent.
+     */
+    public abstract val agentConfig: AIAgentConfig
+
+    /**
+     * Executes the AI agent with the given input and retrieves the resulting output.
+     *
+     * @param agentInput The input for the agent.
+     * @return The output produced by the agent.
+     */
+    public abstract suspend fun run(agentInput: Input, sessionId: String? = null): Output
+
+    /**
+     * Creates a new session for executing the agent with the given input.
+     *
+     * This method provides a way to get a session object that can be used to execute
+     * the agent independently. The session manages the complete execution lifecycle, including
+     * state tracking, pipeline coordination, and strategy execution.
+     *
+     * @return A session instance that can be used to run the agent with specific input and context.
+     */
+    public abstract fun createSession(sessionId: String? = null): AIAgentRunSession<Input, Output, out AIAgentContext>
+
+    /**
+     * The companion object for the AIAgent class, providing functionality to instantiate an AI agent
+     * with a flexible configuration, input/output types, and execution strategy.
+     */
+    public companion object {
+        /**
+         * Creates and returns a new instance of the [AIAgentBuilder] class to configure and construct an AI agent.
+         *
+         * @return An instance of `Builder` for configuring an AI agent.
+         */
+        @JvmStatic
+        public fun builder(): AIAgentBuilder
+
+        /**
+         * Creates an instance of an AI agent based on the provided configuration, input/output types,
+         * and execution strategy.
+         *
+         * @param Input The type of the input the AI agent will process.
+         * @param Output The type of the output the AI agent will produce.
+         * @param promptExecutor The executor responsible for processing prompts and interacting with the language model.
+         * @param agentConfig The configuration for the AI agent, including the prompt, model, and other parameters.
+         * @param strategy The strategy for executing the AI agent's graph logic, including workflows and decision-making.
+         * @param toolRegistry The registry of tools available for use by the agent. Defaults to an empty registry.
+         * @param id Unique identifier for the agent. Random UUID will be generated if set to null.
+         * @param clock The clock to be used for time-related operations. Defaults to the system clock.
+         * @param installFeatures A lambda expression to install additional features in the agent's feature context. Defaults to an empty implementation.
+         * @return An instance of an AI agent configured with the specified parameters and capable of executing its logic.
+         */
+        @OptIn(ExperimentalUuidApi::class)
+        public inline operator fun <reified Input, reified Output> invoke(
+            promptExecutor: PromptExecutor,
+            agentConfig: AIAgentConfig,
+            strategy: AIAgentGraphStrategy<Input, Output>,
+            toolRegistry: ToolRegistry = ToolRegistry.EMPTY,
+            id: String? = null,
+            clock: Clock = Clock.System,
+            noinline installFeatures: FeatureContext.() -> Unit = {},
+        ): AIAgent<Input, Output>
+
+        /**
+         * Operator function to create and invoke an AI agent with the given parameters.
+         *
+         * @param promptExecutor The executor responsible for running the prompt and generating outputs.
+         * @param agentConfig Configuration settings for the AI agent.
+         * @param strategy The strategy to be used for the AI agent's execution graph. Defaults to a single-run strategy.
+         * @param toolRegistry Registry of tools available for the AI agent to use. Defaults to an empty registry.
+         * @param id Unique identifier for the agent. Random UUID will be generated if set to null.
+         * @param installFeatures Lambda function for installing additional features into the feature context. Defaults to an empty lambda.
+         * @return An instance of AIAgent configured with the graph strategy.
+         */
+        @OptIn(ExperimentalUuidApi::class)
+        public operator fun invoke(
+            promptExecutor: PromptExecutor,
+            agentConfig: AIAgentConfig,
+            strategy: AIAgentGraphStrategy<String, String> = singleRunStrategy(),
+            toolRegistry: ToolRegistry = ToolRegistry.EMPTY,
+            id: String? = null,
+            installFeatures: FeatureContext.() -> Unit = {},
+        ): GraphAIAgent<String, String>
+
+        /**
+         * Creates a functional AI agent with the provided configurations and execution strategy.
+         *
+         * @param Input The type of the input the AI agent will process.
+         * @param Output The type of the output the AI agent will produce.
+         * @param promptExecutor The executor responsible for running prompts against the language model.
+         * @param agentConfig The configuration for the AI agent, including prompt setup, language model, and iteration limits.
+         * @param strategy The strategy for executing the agent's logic, including workflows and decision-making.
+         * @param toolRegistry The registry containing available tools for the AI agent. Defaults to an empty registry.
+         * @param id Unique identifier for the agent. Random UUID will be generated if set to null.
+         * @param clock The clock instance used for time-related operations. Defaults to the system clock.
+         * @param installFeatures A lambda expression to install additional features in the agent's feature context. Defaults to an empty implementation.
+         * @return A `FunctionalAIAgent` instance configured with the provided parameters and execution strategy.
+         */
+        @OptIn(ExperimentalUuidApi::class)
+        public operator fun <Input, Output> invoke(
+            promptExecutor: PromptExecutor,
+            agentConfig: AIAgentConfig,
+            strategy: AIAgentFunctionalStrategy<Input, Output>,
+            toolRegistry: ToolRegistry = ToolRegistry.EMPTY,
+            id: String? = null,
+            clock: Clock = Clock.System,
+            installFeatures: FunctionalAIAgent.FeatureContext.() -> Unit = {},
+        ): FunctionalAIAgent<Input, Output>
+
+        /**
+         * Construction of an AI agent with the specified configurations and parameters.
+         *
+         * @param promptExecutor The executor responsible for processing language model prompts.
+         * @param llmModel The specific large language model to be used for the agent.
+         * @param responseProcessor The processor responsible for processing the model's responses.
+         * @param strategy The strategy that defines the agent's workflow, defaulting to the [singleRunStrategy].
+         * @param toolRegistry The set of tools available for the agent, defaulting to an empty registry.
+         * @param id Unique identifier for the agent. Random UUID will be generated if set to null.
+         * @param systemPrompt Optional system prompt for the agent.
+         * @param temperature Optional model temperature, with valid values ranging typically from 0.0 to 1.0.
+         * @param numberOfChoices The number of response choices to be generated, defaulting to 1.
+         * @param maxIterations The maximum number of iterations the agent is allowed to perform, defaulting to 50.
+         * @param installFeatures A function to configure additional features into the agent during initialization. Defaults to an empty configuration.
+         * @return An instance of [AIAgent] configured with the provided parameters.
+         */
+        @OptIn(ExperimentalUuidApi::class)
+        public operator fun invoke(
+            promptExecutor: PromptExecutor,
+            llmModel: LLModel,
+            responseProcessor: ResponseProcessor? = null,
+            strategy: AIAgentGraphStrategy<String, String> = singleRunStrategy(),
+            toolRegistry: ToolRegistry = ToolRegistry.EMPTY,
+            id: String? = null,
+            systemPrompt: String? = null,
+            temperature: Double? = null,
+            numberOfChoices: Int = 1,
+            maxIterations: Int = 50,
+            installFeatures: FeatureContext.() -> Unit = {}
+        ): AIAgent<String, String>
+
+        /**
+         * Creates and configures an AI agent using the provided parameters.
+         *
+         * @param Input The input type for the AI agent.
+         * @param Output The output type for the AI agent.
+         * @param promptExecutor An instance of [PromptExecutor] responsible for executing prompts with the language model.
+         * @param llmModel The language model [LLModel] to be used by the agent.
+         * @param strategy The agent strategy [AIAgentGraphStrategy] defining how the agent processes inputs and outputs.
+         * @param responseProcessor The processor responsible for processing the model's responses.
+         * @param toolRegistry An optional [ToolRegistry] specifying the tools available to the agent for execution. Defaults to `[ToolRegistry.EMPTY]`.
+         * @param id Unique identifier for the agent. Random UUID will be generated if set to null.
+         * @param clock A `Clock` instance used for time-related operations. Defaults to `Clock.System`.
+         * @param systemPrompt Optional system prompt for the agent.
+         * @param temperature Optional model temperature, with valid values ranging typically from 0.0 to 1.0.
+         * @param numberOfChoices The number of choices the model should generate per invocation. Defaults to `1`.
+         * @param maxIterations The maximum number of iterations the agent can perform. Defaults to `50`.
+         * @param installFeatures An extension function on `FeatureContext` to install custom features for the agent. Defaults to an empty lambda.
+         * @return A configured [AIAgent] instance that can process inputs and generate outputs using the specified strategy and model.
+         */
+        @OptIn(ExperimentalUuidApi::class)
+        public inline operator fun <reified Input, reified Output> invoke(
+            promptExecutor: PromptExecutor,
+            llmModel: LLModel,
+            strategy: AIAgentGraphStrategy<Input, Output>,
+            responseProcessor: ResponseProcessor? = null,
+            toolRegistry: ToolRegistry = ToolRegistry.EMPTY,
+            id: String? = null,
+            clock: Clock = Clock.System,
+            systemPrompt: String? = null,
+            temperature: Double? = null,
+            numberOfChoices: Int = 1,
+            maxIterations: Int = 50,
+            noinline installFeatures: FeatureContext.() -> Unit = {},
+        ): AIAgent<Input, Output>
+
+        /**
+         * Creates an [FunctionalAIAgent] with the specified parameters to execute a strategy with the assistance of a tool registry,
+         * configured language model, and associated features.
+         *
+         * @param Input The type of input accepted by the agent.
+         * @param Output The type of output produced by the agent.
+         * @param promptExecutor The executor used to process prompts for the language model.
+         * @param llmModel The language model configuration defining the underlying LLM instance and its behavior.
+         * @param responseProcessor The processor responsible for processing the model's responses.
+         * @param toolRegistry Registry containing tools available to the agent for use during execution. Default is an empty registry.
+         * @param strategy The strategy to be executed by the agent. Default is a single-run strategy.
+         * @param id Unique identifier for the agent. Random UUID will be generated if set to null.
+         * @param systemPrompt Optional system prompt for the agent.
+         * @param temperature Optional model temperature, with valid values ranging typically from 0.0 to 1.0.
+         * @param numberOfChoices The number of response choices to generate when querying the language model. Default is 1.
+         * @param maxIterations The maximum number of iterations the agent is allowed to perform during execution. Default is 50.
+         * @param installFeatures A lambda to configure and install features in the agent's context.
+         * @return An AI agent instance configured with the provided parameters and ready to execute the specified strategy.
+         */
+        public operator fun <Input, Output> invoke(
+            promptExecutor: PromptExecutor,
+            llmModel: LLModel,
+            responseProcessor: ResponseProcessor? = null,
+            toolRegistry: ToolRegistry = ToolRegistry.EMPTY,
+            strategy: AIAgentFunctionalStrategy<Input, Output>,
+            id: String? = null,
+            systemPrompt: String? = null,
+            temperature: Double? = null,
+            numberOfChoices: Int = 1,
+            maxIterations: Int = 50,
+            installFeatures: FunctionalAIAgent.FeatureContext.() -> Unit = {},
+        ): AIAgent<Input, Output>
+
+        /**
+         * Invokes the AI agent with the provided configuration and parameters.
+         *
+         * @param promptExecutor The executor responsible for running prompts.
+         * @param llmModel The large language model to be used by the agent.
+         * @param responseProcessor An optional processor for handling responses from the language model.
+         * @param toolRegistry The registry of tools available to the agent, defaulting to an empty registry.
+         * @param strategy The planning strategy used by the AI agent.
+         * @param id An optional unique identifier for the agent.
+         * @param systemPrompt An optional system-level prompt to initialize the agent.
+         * @param temperature An optional parameter to control the randomness of the language model's output.
+         * @param numberOfChoices The number of response choices to generate, defaulting to 1.
+         * @param maxIterations The maximum number of iterations allowed for the agent, defaulting to 50.
+         * @param installFeatures A lambda for configuring additional features in the agent.
+         * @return An AI agent instance configured with the provided parameters.
+         */
+        public operator fun <Input, Output> invoke(
+            promptExecutor: PromptExecutor,
+            llmModel: LLModel,
+            responseProcessor: ResponseProcessor? = null,
+            toolRegistry: ToolRegistry = ToolRegistry.EMPTY,
+            strategy: AIAgentPlannerStrategy<Input, Output, *>,
+
+exec
+/bin/bash -lc "cd /tmp/kooginspect && unzip -p agents-core-jvm-0.8.0-sources.jar commonMain/ai/koog/agents/core/dsl/extension/AIAgentNodes.kt | sed -n '1,260p'" in /workspace/koog-bench
+ succeeded in 0ms:
+@file:OptIn(InternalAgentsApi::class)
+
+package ai.koog.agents.core.dsl.extension
+
+import ai.koog.agents.core.agent.context.AIAgentGraphContextBase
+import ai.koog.agents.core.agent.context.DetachedPromptExecutorAPI
+import ai.koog.agents.core.agent.session.callTool
+import ai.koog.agents.core.annotation.InternalAgentsApi
+import ai.koog.agents.core.dsl.builder.AIAgentBuilderDslMarker
+import ai.koog.agents.core.dsl.builder.AIAgentNodeDelegate
+import ai.koog.agents.core.dsl.builder.node
+import ai.koog.agents.core.environment.ReceivedToolResult
+import ai.koog.agents.core.environment.SafeTool
+import ai.koog.agents.core.environment.result
+import ai.koog.agents.core.tools.Tool
+import ai.koog.agents.core.tools.ToolDescriptor
+import ai.koog.prompt.dsl.ModerationResult
+import ai.koog.prompt.dsl.PromptBuilder
+import ai.koog.prompt.dsl.prompt
+import ai.koog.prompt.executor.model.StructureFixingParser
+import ai.koog.prompt.llm.LLModel
+import ai.koog.prompt.message.Message
+import ai.koog.prompt.streaming.StreamFrame
+import ai.koog.prompt.streaming.toMessageResponses
+import ai.koog.prompt.structure.StructureDefinition
+import ai.koog.prompt.structure.StructuredRequestConfig
+import ai.koog.prompt.structure.StructuredResponse
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.toList
+import kotlinx.serialization.Serializable
+
+/**
+ * A pass-through node that does nothing and returns input as output
+ *
+ * @param name Optional node name, defaults to delegate's property name.
+ */
+@AIAgentBuilderDslMarker
+public inline fun <reified T> nodeDoNothing(
+    name: String? = null
+): AIAgentNodeDelegate<T, T> =
+    node(name) { input -> input }
+
+// ================
+// Simple LLM nodes
+// ================
+
+/**
+ * A node that adds messages to the LLM prompt using the provided prompt builder.
+ * The input is passed as it is to the output.
+ *
+ * @param name Optional node name, defaults to delegate's property name.
+ * @param body Lambda to modify the prompt using PromptBuilder.
+ */
+@AIAgentBuilderDslMarker
+public inline fun <reified T> nodeAppendPrompt(
+    name: String? = null,
+    noinline body: PromptBuilder.() -> Unit
+): AIAgentNodeDelegate<T, T> =
+    node(name) { input ->
+        appendPromptImpl(input, body)
+    }
+
+/**
+ * [InternalAgentsApi] method. Appends a prompt to the current LLM session.
+ *
+ * @param input The input object to be used for the operation. It serves as both input and output of this method.
+ * @param body A lambda to customize the construction of the prompt using the [PromptBuilder].
+ * @return The same input object, allowing for fluent usage patterns or further chaining.
+ */
+@InternalAgentsApi
+public suspend fun <T> AIAgentGraphContextBase.appendPromptImpl(
+    input: T,
+    body: PromptBuilder.() -> Unit
+): T {
+    llm.writeSession {
+        appendPrompt {
+            body()
+        }
+    }
+
+    return input
+}
+
+/**
+ * A node that adds messages to the LLM prompt using the provided prompt builder.
+ * The input is passed as it is to the output.
+ *
+ * @param name Optional node name, defaults to delegate's property name.
+ * @param body Lambda to modify the prompt using PromptBuilder.
+ */
+@AIAgentBuilderDslMarker
+@Deprecated("Use nodeAppendPrompt instead", ReplaceWith("nodeAppendPrompt(name, body)"))
+public inline fun <reified T> nodeUpdatePrompt(
+    name: String? = null,
+    noinline body: PromptBuilder.() -> Unit
+): AIAgentNodeDelegate<T, T> = nodeAppendPrompt(name, body)
+
+/**
+ * A node that appends a user message to the LLM prompt and gets a response where the LLM can only call tools.
+ *
+ * @param name Optional name for the node.
+ */
+@AIAgentBuilderDslMarker
+public fun nodeLLMRequestOnlyCallingTools(
+    name: String? = null
+): AIAgentNodeDelegate<String, Message.Response> =
+    node(name) { message ->
+        llm.writeSession {
+            appendPrompt {
+                user(message)
+            }
+
+            requestLLMOnlyCallingTools()
+        }
+    }
+
+/**
+ * A node that appends a user message to the LLM prompt and gets a response where the LLM can only call tools.
+ *
+ * @param name Optional name for the node.
+ */
+@Deprecated(
+    "Please use nodeLLMRequestOnlyCallingTools instead.",
+    ReplaceWith("nodeLLMRequestOnlyCallingTools(name)")
+)
+@AIAgentBuilderDslMarker
+public fun nodeLLMSendMessageOnlyCallingTools(
+    name: String? = null
+): AIAgentNodeDelegate<String, Message.Response> =
+    nodeLLMRequestOnlyCallingTools(name)
+
+/**
+ * A node that appends a user message to the LLM prompt and gets multiple LLM responses where the LLM can only call tools.
+ *
+ * @param name Optional name for the node.
+ */
+@AIAgentBuilderDslMarker
+public fun nodeLLMRequestMultipleOnlyCallingTools(
+    name: String? = null
+): AIAgentNodeDelegate<String, List<Message.Response>> =
+    node(name) { message ->
+        llm.writeSession {
+            appendPrompt {
+                user(message)
+            }
+
+            requestLLMMultipleOnlyCallingTools()
+        }
+    }
+
+/**
+ * A node that that appends a user message to the LLM prompt and forces the LLM to use a specific tool.
+ *
+ * @param name Optional node name.
+ * @param tool Tool descriptor the LLM is required to use.
+ */
+@AIAgentBuilderDslMarker
+public fun nodeLLMRequestForceOneTool(
+    name: String? = null,
+    tool: ToolDescriptor
+): AIAgentNodeDelegate<String, Message.Response> =
+    node(name) { message ->
+        llm.writeSession {
+            appendPrompt {
+                user(message)
+            }
+
+            requestLLMForceOneTool(tool)
+        }
+    }
+
+/**
+ * A node that that appends a user message to the LLM prompt and forces the LLM to use a specific tool.
+ *
+ * @param name Optional node name.
+ * @param tool Tool descriptor the LLM is required to use.
+ */
+@Deprecated(
+    "Please use nodeLLMRequestForceOneTool instead.",
+    ReplaceWith("nodeLLMRequestForceOneTool(name, tool)")
+)
+@AIAgentBuilderDslMarker
+public fun nodeLLMSendMessageForceOneTool(
+    name: String? = null,
+    tool: ToolDescriptor
+): AIAgentNodeDelegate<String, Message.Response> =
+    nodeLLMRequestForceOneTool(name, tool)
+
+/**
+ * A node that appends a user message to the LLM prompt and forces the LLM to use a specific tool.
+ *
+ * @param name Optional node name.
+ * @param tool Tool the LLM is required to use.
+ */
+@AIAgentBuilderDslMarker
+public fun nodeLLMRequestForceOneTool(
+    name: String? = null,
+    tool: Tool<*, *>
+): AIAgentNodeDelegate<String, Message.Response> =
+    nodeLLMRequestForceOneTool(name, tool.descriptor)
+
+/**
+ * A node that appends a user message to the LLM prompt and forces the LLM to use a specific tool.
+ *
+ * @param name Optional node name.
+ * @param tool Tool the LLM is required to use.
+ */
+@Deprecated(
+    "Please use nodeLLMRequestForceOneTool instead.",
+    ReplaceWith("nodeLLMRequestForceOneTool(name, tool)")
+)
+@AIAgentBuilderDslMarker
+public fun nodeLLMSendMessageForceOneTool(
+    name: String? = null,
+    tool: Tool<*, *>
+): AIAgentNodeDelegate<String, Message.Response> =
+    nodeLLMRequestForceOneTool(name, tool)
+
+/**
+ * A node that appends a user message to the LLM prompt and gets a response with optional tool usage.
+ *
+ * @param name Optional node name.
+ * @param allowToolCalls Controls whether LLM can use tools (default: true).
+ */
+@AIAgentBuilderDslMarker
+public fun nodeLLMRequest(
+    name: String? = null,
+    allowToolCalls: Boolean = true,
+): AIAgentNodeDelegate<String, Message.Response> =
+    node(name) { message ->
+        llm.writeSession {
+            appendPrompt {
+                user(message)
+            }
+
+            if (allowToolCalls) {
+                requestLLM()
+            } else {
+                requestLLMWithoutTools()
+            }
+        }
+    }
+
+/**
+ * Represents a message that has undergone moderation and the result of the moderation.
+ *
+ * @property message The original message being moderated.
+ * @property moderationResult The result of the moderation.
+ * */
+@Serializable
+public data class ModeratedMessage(val message: Message, val moderationResult: ModerationResult)
+
+/**
+ * A node that moderates only a single input message using a specified language model.
+ *
+ * @param name Optional node name, defaults to delegate's property name.
+ * @param moderatingModel The optional language model to be used for moderation.
+ * If null, a default or previously defined model will be applied.
+ * @param includeCurrentPrompt Should current prompt be included in the moderation requests or only the input message.
+ */
+
+exec
+/bin/bash -lc "cd /tmp/kooginspect && unzip -p agents-core-jvm-0.8.0-sources.jar commonMain/ai/koog/agents/core/agent/AIAgentBuilder.kt | sed -n '1,260p'" in /workspace/koog-bench
+ succeeded in 0ms:
+@file:Suppress("EXPECT_ACTUAL_CLASSIFIERS_ARE_IN_BETA_WARNING")
+
+package ai.koog.agents.core.agent
+
+import ai.koog.agents.core.agent.GraphAIAgent.FeatureContext
+import ai.koog.agents.core.agent.config.AIAgentConfig
+import ai.koog.agents.core.agent.entity.AIAgentGraphStrategy
+import ai.koog.agents.core.feature.AIAgentFunctionalFeature
+import ai.koog.agents.core.feature.AIAgentGraphFeature
+import ai.koog.agents.core.feature.AIAgentPlannerFeature
+import ai.koog.agents.core.feature.config.FeatureConfig
+import ai.koog.agents.core.tools.ToolRegistry
+import ai.koog.agents.core.utils.ConfigureAction
+import ai.koog.agents.planner.AIAgentPlannerStrategy
+import ai.koog.agents.planner.PlannerAIAgent
+import ai.koog.prompt.executor.model.PromptExecutor
+import ai.koog.serialization.TypeToken
+import kotlin.time.Clock
+
+/**
+ * Represents a configurational builder for setting up and customizing the execution parameters and
+ * components of an AI agent. This builder enables fine-grained control over tools, strategies,
+ * and prompts utilized by an AI agent during its execution.
+ */
+public expect class AIAgentBuilder internal constructor() : AIAgentBuilderCommon<AIAgentBuilder> {
+    override fun self(): AIAgentBuilder
+}
+
+/**
+ * A builder class for creating instances of [AIAgent]. This builder provides a fluent interface
+ * to configure various parameters and components required to construct an AI agent with a
+ * specific set of features, tools, and execution strategies.
+ *
+ * @param Input The input type that the agent processes.
+ * @param Output The output type that the agent produces.
+ * @param strategy The execution strategy used by the agent for processing input and generating results.
+ * @param inputType The [TypeToken] representation of the input parameter type.
+ * @param outputType The [TypeToken] representation of the output parameter type.
+ * @param promptExecutor [PromptExecutor] for the agent
+ * @param id id of the agent
+ * @param config [AIAgentConfig] containing initial agent configuration for the builder
+ * @param clock optional [Clock] to be used in the agent for calculating timestamps
+ */
+public class GraphAgentBuilder<Input, Output>(
+    private val strategy: AIAgentGraphStrategy<Input, Output>,
+    private val inputType: TypeToken,
+    private val outputType: TypeToken,
+    promptExecutor: PromptExecutor? = null,
+    toolRegistry: ToolRegistry = ToolRegistry.EMPTY,
+    id: String? = null,
+    config: AIAgentConfig,
+    clock: Clock = Clock.System,
+    private var featureInstallers: MutableList<FeatureContext.() -> Unit> = mutableListOf(),
+) : AIAgentBuilderBase<GraphAgentBuilder<Input, Output>>(
+    promptExecutor = promptExecutor,
+    toolRegistry = toolRegistry,
+    id = id,
+    config = config,
+    clock = clock,
+) {
+    override fun self(): GraphAgentBuilder<Input, Output> = this
+
+    /**
+     * Installs a specified feature into the current context and applies its configuration.
+     *
+     * @param TConfig The type of configuration required by the feature, extending [FeatureConfig].
+     * @param feature The feature to install, represented by an implementation of [AIAgentGraphFeature].
+     * @param configure A lambda used to customize the configuration of the feature.
+     * @return The current [GraphAgentBuilder] instance, enabling further configurations.
+     */
+    public fun <TConfig : FeatureConfig> install(
+        feature: AIAgentGraphFeature<TConfig, *>,
+        configure: ConfigureAction<TConfig>
+    ): GraphAgentBuilder<Input, Output> = apply {
+        this.featureInstallers += {
+            install(feature) {
+                configure.configure(this)
+            }
+        }
+    }
+
+    /**
+     * Installs a new feature into the GraphAgentBuilder.
+     *
+     * @param featureInstaller A lambda function that utilizes the FeatureContext to define the feature to be installed.
+     * @return The updated instance of GraphAgentBuilder with the newly added feature.
+     */
+    public fun install(
+        featureInstaller: FeatureContext.() -> Unit,
+    ): GraphAgentBuilder<Input, Output> = apply {
+        this.featureInstallers += featureInstaller
+    }
+
+    /**
+     * Builds and returns an instance of `AIAgent` configured using the parameters
+     * provided to the `GraphAgentBuilder`.
+     *
+     * @return an instance of `AIAgent` initialized with the specified input and output types,
+     *         strategy, tool registry, prompt executor, model configuration, and other optional settings.
+     */
+    public fun build(): AIAgent<Input, Output> {
+        return GraphAIAgent(
+            inputType = inputType,
+            outputType = outputType,
+            strategy = strategy,
+            promptExecutor = validatedPromptExecutor,
+            toolRegistry = toolRegistry,
+            id = id,
+            agentConfig = validatedConfig,
+            clock = clock
+        ) {
+            featureInstallers.forEach { install ->
+                install()
+            }
+        }
+    }
+}
+
+/**
+ * A builder class for constructing instances of `FunctionalAIAgent` with customizable configuration.
+ *
+ * This builder simplifies the configuration process by providing a fluent API to set various
+ * parameters for the `FunctionalAIAgent`, including its behavior strategy, prompt details, model settings,
+ * tool registry, and additional features. The builder enforces the presence of required configurations
+ * and allows the addition of optional parameters to tailor the agent's functionality.
+ *
+ * @param Input The type of input that the resulting AI agent will process.
+ * @param Output The type of output that the resulting AI agent will produce.
+ * @property strategy The strategy defining the behavior of the AI agent, responsible for the core iterative logic.
+ * @property promptExecutor The initial executor responsible for executing prompts, defaults to `null` if not set.
+ * @property toolRegistry A registry of tools available to the agent, by default set to `ToolRegistry.EMPTY`.
+ * @property id An optional unique identifier for the agent.
+ * @property config [AIAgentConfig] containing initial agent configuration for the builder
+ * @property clock The clock instance used for time-related functionality, default is `Clock.System`.
+ * @property featureInstallers A list of feature installation lambdas defining additional functionalities the agent should have.
+ */
+public class FunctionalAgentBuilder<Input, Output>(
+    private val strategy: AIAgentFunctionalStrategy<Input, Output>,
+    promptExecutor: PromptExecutor? = null,
+    toolRegistry: ToolRegistry = ToolRegistry.EMPTY,
+    id: String? = null,
+    config: AIAgentConfig,
+    clock: Clock = Clock.System,
+    private var featureInstallers: MutableList<FunctionalAIAgent.FeatureContext.() -> Unit> = mutableListOf(),
+) : AIAgentBuilderBase<FunctionalAgentBuilder<Input, Output>>(
+    promptExecutor = promptExecutor,
+    toolRegistry = toolRegistry,
+    id = id,
+    config = config,
+    clock = clock,
+) {
+    override fun self(): FunctionalAgentBuilder<Input, Output> = this
+
+    /**
+     * Installs and configures a given feature into the functional agent builder.
+     *
+     * @param TConfig the type of the feature configuration, which extends [FeatureConfig].
+     * @param feature the feature to be installed, represented by an implementation of [AIAgentFunctionalFeature].
+     * @param configure a lambda function to customize the configuration of the feature, where the provided [TConfig] can be modified.
+     * @return the current [FunctionalAgentBuilder] instance for chaining further configurations.
+     */
+    public fun <TConfig : FeatureConfig> install(
+        feature: AIAgentFunctionalFeature<TConfig, *>,
+        configure: ConfigureAction<TConfig>
+    ): FunctionalAgentBuilder<Input, Output> = apply {
+        this.featureInstallers += {
+            install(feature) {
+                configure.configure(this)
+            }
+        }
+    }
+
+    /**
+     * Builds and returns an instance of `AIAgent<Input, Output>` based on the current configuration
+     * of the `FunctionalAgentBuilder`. This method ensures that all required fields are set,
+     * and applies any configured feature installers to the agent.
+     *
+     * @return an instance of `AIAgent<Input, Output>` created using the provided configuration.
+     * @throws IllegalArgumentException if required fields, such as `promptExecutor` or `llmModel`, are not set.
+     */
+    public fun build(): AIAgent<Input, Output> {
+        return FunctionalAIAgent(
+            strategy = strategy,
+            promptExecutor = validatedPromptExecutor,
+            toolRegistry = toolRegistry,
+            id = id,
+            agentConfig = validatedConfig,
+            clock = clock
+        ) {
+            featureInstallers.forEach { install ->
+                install()
+            }
+        }
+    }
+}
+
+/**
+ * Builds an AI-based planning agent by configuring various parameters and defining custom behaviors
+ * for the agent. This builder allows flexible setup of an agent's functionality and behavior
+ * based on the provided configuration and tools.
+ *
+ * @param strategy The planning strategy used by the agent to process and execute tasks.
+ * @param promptExecutor The executor responsible for handling AI prompts.
+ * @param toolRegistry The registry of tools available for use by the agent. Defaults to an empty tool registry.
+ * @param id The optional identifier of the agent.
+ * @param config [AIAgentConfig] containing initial agent configuration for the builder
+ * @param clock The clock instance used to track time-related operations for the agent. Defaults to the system clock.
+ * @param featureInstallers A list of feature installers that enhance the agent's behavior with additional functionality.
+ */
+public class PlannerAgentBuilder<Input, Output>(
+    private val strategy: AIAgentPlannerStrategy<Input, Output, *>,
+    promptExecutor: PromptExecutor? = null,
+    toolRegistry: ToolRegistry = ToolRegistry.EMPTY,
+    id: String? = null,
+    config: AIAgentConfig,
+    clock: Clock = Clock.System,
+    private var featureInstallers: MutableList<PlannerAIAgent.FeatureContext.() -> Unit> = mutableListOf(),
+) : AIAgentBuilderBase<PlannerAgentBuilder<Input, Output>>(
+    promptExecutor = promptExecutor,
+    toolRegistry = toolRegistry,
+    id = id,
+    config = config,
+    clock = clock,
+) {
+    override fun self(): PlannerAgentBuilder<Input, Output> = this
+
+    /**
+     * Installs a functional feature into the PlannerAgentBuilder with the specified configuration.
+     *
+     * @param feature The functional feature to be installed, parameterized with a configuration type and an additional type.
+     * @param configure A lambda or action responsible for configuring the provided feature with the appropriate settings.
+     * @return The current instance of PlannerAgentBuilder with the feature installed, enabling method chaining.
+     */
+    public fun <TConfig : FeatureConfig> install(
+        feature: AIAgentPlannerFeature<TConfig, *>,
+        configure: ConfigureAction<TConfig>
+    ): PlannerAgentBuilder<Input, Output> = apply {
+        this.featureInstallers += {
+            install(feature) {
+                configure.configure(this)
+            }
+        }
+    }
+
+    /**
+     * Constructs and returns an instance of [AIAgent] configured with the provided parameters and features.
+     *
+     * @return An instance of [AIAgent] that uses the specified strategy, model, prompt, tools, and other configurations defined in the builder.
+     */
+    public fun build(): AIAgent<Input, Output> {
+        return PlannerAIAgent(
+            strategy = strategy,
+            promptExecutor = validatedPromptExecutor,
+            toolRegistry = toolRegistry,
+            id = id,
+            agentConfig = validatedConfig,
+            clock = clock
+        ) {
+            featureInstallers.forEach { install ->
+                install()
+
+exec
+/bin/bash -lc "cd /tmp/kooginspect && unzip -p koog-agents-tools-jvm-0.8.0-sources.jar commonMain/ai/koog/agents/core/tools/ToolRegistry.kt | sed -n '1,220p'" in /workspace/koog-bench
+exec
+/bin/bash -lc "cd /tmp/kooginspect && unzip -p koog-agents-tools-jvm-0.8.0-sources.jar commonMain/ai/koog/agents/core/tools/SimpleTool.kt | sed -n '1,220p'" in /workspace/koog-bench
+ succeeded in 0ms:
+package ai.koog.agents.core.tools
+
+import ai.koog.serialization.JSONSerializer
+import ai.koog.serialization.KSerializerTypeToken
+import ai.koog.serialization.TypeToken
+import ai.koog.serialization.annotations.InternalKoogSerializationApi
+import ai.koog.serialization.typeToken
+import kotlinx.serialization.KSerializer
+
+/**
+ * Represents a simplified tool base class that processes specific arguments and produces a textual result.
+ *
+ * @param TArgs The type of arguments the tool accepts.
+ */
+public abstract class SimpleTool<TArgs>(
+    argsType: TypeToken,
+    name: String,
+    description: String,
+) : Tool<TArgs, String>(
+    argsType = argsType,
+    resultType = typeToken<String>(),
+    name = name,
+    description = description,
+) {
+    @OptIn(InternalKoogSerializationApi::class)
+    @Deprecated("Use TypeToken constructor instead")
+    public constructor(
+        argsSerializer: KSerializer<TArgs>,
+        name: String,
+        description: String,
+    ) : this(
+        argsType = KSerializerTypeToken(argsSerializer),
+        name = name,
+        description = description
+    )
+
+    override fun encodeResultToString(result: String, serializer: JSONSerializer): String = result
+}
+
+ succeeded in 0ms:
+package ai.koog.agents.core.tools
+
+import ai.koog.agents.annotations.JavaAPI
+import kotlin.jvm.JvmStatic
+
+/**
+ * A registry that manages a collection of tools for use by agents.
+ *
+ * ToolRegistry serves as a central repository for all tools available to an agent.
+ * It provides functionality to register tools and retrieve them by name or type.
+ *
+ * Key features:
+ * - Maintains a unique collection of named tools
+ * - Provides methods to retrieve tools by name or type
+ * - Supports merging multiple registries
+ *
+ * Usage examples:
+ * 1. Creating a registry:
+ *    ```
+ *    val registry = ToolRegistry {
+ *        tool(MyCustomTool())
+ *        tool(AnotherTool())
+ *    }
+ *    ```
+ * 2. Merging registries:
+ *    ```
+ *    val combinedRegistry = registry1 + registry2
+ *    ```
+ *
+ * @property tools The list of tools contained in this registry
+ */
+public class ToolRegistry internal constructor(tools: List<Tool<*, *>> = emptyList()) {
+
+    private val _tools: MutableList<Tool<*, *>> = tools.toMutableList()
+
+    /**
+     * Provides an immutable list of tools currently available in the registry.
+     *
+     * The tools are sourced from the internal backing collection and returned as
+     * a read-only list to prevent external modification of the registry state.
+     */
+    public val tools: List<Tool<*, *>>
+        get() = _tools.toList()
+
+    /**
+     * Retrieves a tool by its name from the registry, or null if not found.
+     *
+     * This method searches for a tool with the specified name and returns null
+     * if no matching tool is found.
+     *
+     * @param toolName The name of the tool to retrieve
+     * @return The tool with the specified name, or null if not found
+     */
+    public fun getToolOrNull(toolName: String): Tool<*, *>? {
+        return _tools.firstOrNull { it.name == toolName }
+    }
+
+    /**
+     * Retrieves a tool by its name from the registry.
+     *
+     * This method searches for a tool with the specified name.
+     *
+     * @param toolName The name of the tool to retrieve
+     * @return The tool with the specified name
+     * @throws IllegalArgumentException if no tool with the specified name is found
+     */
+    public fun getTool(toolName: String): Tool<*, *> {
+        return getToolOrNull(toolName)
+            ?: throw IllegalArgumentException("Tool \"$toolName\" is not defined")
+    }
+
+    /**
+     * Retrieves a tool by its type from registry.
+     *
+     * This method searches for a tool of the specified type.
+     *
+     * @param T The type of tool to retrieve
+     * @return The tool of the specified type
+     * @throws IllegalArgumentException if no tool of the specified type is found
+     */
+    public inline fun <reified T : Tool<*, *>> getTool(): T {
+        return tools
+            .firstOrNull { it::class == T::class }
+            ?.let { it as? T }
+            ?: throw IllegalArgumentException("Tool with type ${T::class} is not defined")
+    }
+
+    /**
+     * Combines the tools from this registry and the provided registry into a new ToolRegistry.
+     *
+     * This method merges the tools from both registries, ensuring that each tool is included only once,
+     * based on its name.
+     *
+     * @param toolRegistry The other ToolRegistry whose tools will be merged with the current registry.
+     * @return A new ToolRegistry containing the combined list of tools from both registries.
+     */
+    public operator fun plus(toolRegistry: ToolRegistry): ToolRegistry {
+        val mergedTools = (this.tools + toolRegistry.tools).distinctBy { it.name }
+        return ToolRegistry(mergedTools)
+    }
+
+    /**
+     * Adds a tool to the registry if it is not already present.
+     *
+     * @param tool The tool to be added to the registry.
+     */
+    public fun add(tool: Tool<*, *>) {
+        if (_tools.contains(tool)) return
+        _tools.add(tool)
+    }
+
+    /**
+     * Adds multiple tools to the registry.
+     *
+     * This method accepts a variable number of tools and adds each of them to the registry.
+     *
+     * @param tools The tools to be added to the registry.
+     */
+    public fun addAll(vararg tools: Tool<*, *>) {
+        tools.forEach { tool -> add(tool) }
+    }
+
+    /**
+     * Companion object providing factory methods and constants for ToolRegistry.
+     */
+    public companion object {
+        /**
+         * Creates a new instance of the `Builder` class, which is used to construct and manage a registry of tools.
+         *
+         * The `Builder` provides methods to add tools to the registry and ensures that each tool has a unique name.
+         *
+         * @return A new instance of the `Builder` class for constructing a `ToolRegistry`.
+         */
+        @JvmStatic
+        @JavaAPI
+        public fun builder(): ToolRegistryBuilder = ToolRegistryBuilder()
+
+        /**
+         * Creates a new ToolRegistry using the provided builder initialization block.
+         *
+         * @param init A lambda that configures the registry by adding tools
+         * @return A new ToolRegistry instance configured according to the initialization block
+         */
+        public operator fun invoke(init: ToolRegistryBuilder.() -> Unit): ToolRegistry = ToolRegistryBuilder().apply(init).build()
+
+        /**
+         * A constant representing an empty registry with no tools.
+         * TODO(KG-676): ToolRegistry is mutable but stored as an immutable object.
+         */
+        public val EMPTY: ToolRegistry = ToolRegistry(emptyList())
+    }
+}
+
+exec
+/bin/bash -lc "cd /tmp/kooginspect && unzip -p koog-agents-tools-jvm-0.8.0-sources.jar commonMain/ai/koog/agents/core/tools/ToolRegistryBuilder.kt | sed -n '1,220p'" in /workspace/koog-bench
+ succeeded in 0ms:
+package ai.koog.agents.core.tools
+
+/**
+ * A builder class for creating a [ToolRegistry] instance. This class provides methods to configure
+ * and register tools, either individually or as a list, and then constructs a registry containing
+ * the defined tools.
+ */
+@Suppress("EXPECT_ACTUAL_CLASSIFIERS_ARE_IN_BETA_WARNING")
+public expect class ToolRegistryBuilder() {
+    /**
+     * Add a tool to the registry
+     */
+    public fun tool(tool: Tool<*, *>): ToolRegistryBuilder
+
+    /**
+     * Add multiple tools to the registry
+     */
+    public fun tools(toolsList: List<Tool<*, *>>): ToolRegistryBuilder
+
+    /**
+     * Builds a [ToolRegistry] instance containing the tools added to the builder.
+     */
+    public fun build(): ToolRegistry
+}
+
+internal fun MutableList<Tool<*, *>>.addTool(tool: Tool<*, *>) {
+    require(tool.name !in this.map { it.name }) { "Tool \"${tool.name}\" is already defined" }
+    this.add(tool)
+}
+
+exec
+/bin/bash -lc "cd /tmp/kooginspect && unzip -p agents-core-jvm-0.8.0-sources.jar commonMain/ai/koog/agents/ext/agent/AIAgentStrategies.kt | sed -n '1,220p'" in /workspace/koog-bench
+exec
+/bin/bash -lc "cd /tmp/kooginspect && unzip -p agents-core-jvm-0.8.0-sources.jar commonMain/ai/koog/agents/core/agent/GraphAIAgent.kt | sed -n '1,220p'" in /workspace/koog-bench
+ succeeded in 0ms:
+@file:JvmName("AIAgentStrategies")
+
+package ai.koog.agents.ext.agent
+
+import ai.koog.agents.core.agent.context.AIAgentGraphContextBase
+import ai.koog.agents.core.agent.entity.AIAgentGraphStrategy
+import ai.koog.agents.core.agent.entity.createStorageKey
+import ai.koog.agents.core.dsl.builder.node
+import ai.koog.agents.core.dsl.builder.strategy
+import ai.koog.agents.core.dsl.extension.nodeExecuteMultipleTools
+import ai.koog.agents.core.dsl.extension.nodeExecuteTool
+import ai.koog.agents.core.dsl.extension.nodeLLMRequest
+import ai.koog.agents.core.dsl.extension.nodeLLMRequestMultiple
+import ai.koog.agents.core.dsl.extension.nodeLLMSendMultipleToolResults
+import ai.koog.agents.core.dsl.extension.nodeLLMSendToolResult
+import ai.koog.agents.core.dsl.extension.nodeSetStructuredOutput
+import ai.koog.agents.core.dsl.extension.onAssistantMessage
+import ai.koog.agents.core.dsl.extension.onMultipleAssistantMessages
+import ai.koog.agents.core.dsl.extension.onMultipleToolCalls
+import ai.koog.agents.core.dsl.extension.onToolCall
+import ai.koog.agents.core.environment.ReceivedToolResult
+import ai.koog.agents.core.environment.result
+import ai.koog.prompt.executor.model.StructureFixingParser
+import ai.koog.prompt.message.Message
+import ai.koog.prompt.structure.StructuredRequestConfig
+import kotlin.jvm.JvmName
+import kotlin.jvm.JvmOverloads
+
+// FIXME improve this strategy to use Message.Assistant to chat, it works better than tools
+
+/**
+ * Creates and configures a [ai.koog.agents.core.agent.entity.AIAgentGraphStrategy] for executing a chat interaction process.
+ * The agent orchestrates interactions between different stages, nodes, and tools to
+ * handle user input, execute tools, and provide responses.
+ * Allows the agent to interact with the user in a chat-like manner.
+ */
+public fun chatAgentStrategy(): AIAgentGraphStrategy<String, String> = strategy("chat") {
+    val nodeCallLLM by nodeLLMRequest("sendInput")
+    val nodeExecuteTool by nodeExecuteTool("nodeExecuteTool")
+    val nodeSendToolResult by nodeLLMSendToolResult("nodeSendToolResult")
+
+    val giveFeedbackToCallTools by node<String, Message.Response> { input ->
+        llm.writeSession {
+            appendPrompt {
+                user(
+                    "Don't chat with plain text! Call one of the available tools, instead: ${tools.joinToString(", ") {
+                        it.name
+                    }}"
+                )
+            }
+
+            requestLLM()
+        }
+    }
+
+    edge(nodeStart forwardTo nodeCallLLM)
+
+    edge(nodeCallLLM forwardTo nodeExecuteTool onToolCall { true })
+    edge(nodeCallLLM forwardTo giveFeedbackToCallTools onAssistantMessage { true })
+
+    edge(giveFeedbackToCallTools forwardTo giveFeedbackToCallTools onAssistantMessage { true })
+    edge(giveFeedbackToCallTools forwardTo nodeExecuteTool onToolCall { true })
+
+    edge(nodeExecuteTool forwardTo nodeSendToolResult)
+
+    edge(nodeSendToolResult forwardTo nodeFinish onAssistantMessage { true })
+    edge(
+        nodeSendToolResult forwardTo nodeFinish onToolCall { tc -> tc.tool == "__exit__" } transformed
+            { "Chat finished" }
+    )
+    edge(nodeSendToolResult forwardTo nodeExecuteTool onToolCall { true })
+}
+
+/**
+ * Creates a ReAct AI agent strategy that alternates between reasoning and execution stages
+ * to dynamically process tasks and request outputs from an LLM.
+ *
+ * @param reasoningInterval Specifies the interval for reasoning steps.
+ * @return An instance of [AIAgentGraphStrategy] that defines the ReAct strategy.
+ *
+ *
+ * +-------+             +---------------+             +---------------+             +--------+
+ * | Start | ----------> | CallLLMReason | ----------> | CallLLMAction | ----------> | Finish |
+ * +-------+             +---------------+             +---------------+             +--------+
+ *                                   ^                       | Finished?     Yes
+ *                                   |                       | No
+ *                                   |                       v
+ *                                   +-----------------------+
+ *                                   |      ExecuteTool      |
+ *                                   +-----------------------+
+ *
+ * Example execution flow of a banking agent with ReAct strategy:
+ *
+ * 1. Start: User asks "How much did I spend last month?"
+ *
+ * 2. Reasoning Phase:
+ *    CallLLMReason: "I need to follow these steps:
+ *    1. Get all transactions from last month
+ *    2. Filter out deposits (positive amounts)
+ *    3. Calculate total spending"
+ *
+ * 3. Action & Execution Phase 1:
+ *    CallLLMAction: {tool: "get_transactions", args: {startDate: "2025-05-19", endDate: "2025-06-18"}}
+ *    ExecuteTool Result: [
+ *      {date: "2025-05-25", amount: -100.00, description: "Grocery Store"},
+ *      {date: "2025-05-31", amount: +1000.00, description: "Salary Deposit"},
+ *      {date: "2025-06-10", amount: -500.00, description: "Rent Payment"},
+ *      {date: "2025-06-13", amount: -200.00, description: "Utilities"}
+ *    ]
+ *
+ * 4. Reasoning Phase:
+ *    CallLLMReason: "I have the transactions. Now I need to:
+ *    1. Remove the salary deposit of +1000.00
+ *    2. Sum up the remaining transactions"
+ *
+ * 5. Action & Execution Phase 2:
+ *    CallLLMAction: {tool: "calculate_sum", args: {amounts: [-100.00, -500.00, -200.00]}}
+ *    ExecuteTool Result: -800.00
+ *
+ * 6. Final Response:
+ *    Assistant: "You spent $800.00 last month on groceries, rent, and utilities."
+ *
+ * 7. Finish: Execution complete
+ */
+@JvmOverloads
+public fun reActStrategy(
+    reasoningInterval: Int = 1,
+    name: String = "re_act",
+    reasoningPrompt: String = "Please give your thoughts about the task and plan the next steps."
+): AIAgentGraphStrategy<String, String> = strategy(name) {
+    require(reasoningInterval > 0) { "Reasoning interval must be greater than 0" }
+    val reasoningStepKey = createStorageKey<Int>("reasoning_step")
+    val nodeSetup by node<String, String> {
+        storage.set(reasoningStepKey, 0)
+        it
+    }
+    val nodeCallLLM by node<Unit, Message.Response> {
+        llm.writeSession {
+            requestLLM()
+        }
+    }
+    val nodeExecuteTool by nodeExecuteTool()
+
+    val nodeCallLLMReasonInput by node<String, Unit> { stageInput ->
+        llm.writeSession {
+            appendPrompt {
+                user(stageInput)
+                user(reasoningPrompt)
+            }
+
+            requestLLMWithoutTools()
+        }
+    }
+    val nodeCallLLMReason by node<ReceivedToolResult, Unit> { result ->
+        val reasoningStep = storage.getValue(reasoningStepKey)
+        llm.writeSession {
+            appendPrompt {
+                tool {
+                    result(result)
+                }
+            }
+
+            if (reasoningStep % reasoningInterval == 0) {
+                appendPrompt {
+                    user(reasoningPrompt)
+                }
+                requestLLMWithoutTools()
+            }
+        }
+        storage.set(reasoningStepKey, reasoningStep + 1)
+    }
+
+    edge(nodeStart forwardTo nodeSetup)
+    edge(nodeSetup forwardTo nodeCallLLMReasonInput)
+    edge(nodeCallLLMReasonInput forwardTo nodeCallLLM)
+    edge(nodeCallLLM forwardTo nodeExecuteTool onToolCall { true })
+    edge(nodeCallLLM forwardTo nodeFinish onAssistantMessage { true })
+    edge(nodeExecuteTool forwardTo nodeCallLLMReason)
+    edge(nodeCallLLMReason forwardTo nodeCallLLM)
+}
+
+/**
+ * Defines a strategy for handling structured output with tools integration using specified configuration and execution logic.
+ *
+ * This strategy facilitates a structured pipeline for generating outputs using tools and large language models (LLMs),
+ * enabling transformations between input, intermediate results, and structured output based on the provided configuration and execution behavior.
+ *
+ * @param Output The type of the structured output generated by the strategy.
+ * @param config The configuration for structured output processing, specifying schema, providers, and optional error handling mechanisms.
+ */
+@JvmOverloads
+public inline fun <reified Output> structuredOutputWithToolsStrategy(
+    config: StructuredRequestConfig<Output>,
+    fixingParser: StructureFixingParser? = null,
+    parallelTools: Boolean = false
+): AIAgentGraphStrategy<String, Output> = structuredOutputWithToolsStrategy(
+    config,
+    fixingParser,
+    parallelTools,
+) { it }
+
+/**
+ * Defines a strategy for handling structured output with tools integration using specified configuration and execution logic.
+ *
+ * This strategy facilitates a structured pipeline for generating outputs using tools and large language models (LLMs),
+ * enabling transformations between input, intermediate results, and structured output based on the provided configuration and execution behavior.
+ *
+ * @param Input The type of the input to be processed by the strategy.
+ * @param Output The type of the structured output generated by the strategy.
+ * @param config The configuration for structured output processing, specifying schema, providers, and optional error handling mechanisms.
+ * @param transform A suspendable function that accepts the input of type `Input` and produces a string output
+ *                that serves as the input for further processing in the structured output pipeline.
+ */
+@JvmOverloads
+public inline fun <reified Input, reified Output> structuredOutputWithToolsStrategy(
+    config: StructuredRequestConfig<Output>,
+    fixingParser: StructureFixingParser? = null,
+    parallelTools: Boolean = false,
+    noinline transform: suspend AIAgentGraphContextBase.(input: Input) -> String
+): AIAgentGraphStrategy<Input, Output> = strategy<Input, Output>("structured_output_with_tools_strategy") {
+
+ succeeded in 0ms:
+package ai.koog.agents.core.agent
+
+import ai.koog.agents.core.agent.config.AIAgentConfig
+import ai.koog.agents.core.agent.context.AIAgentGraphContext
+import ai.koog.agents.core.agent.context.AIAgentGraphContextBase
+import ai.koog.agents.core.agent.context.AIAgentLLMContext
+import ai.koog.agents.core.agent.entity.AIAgentGraphStrategy
+import ai.koog.agents.core.agent.entity.AIAgentStateManager
+import ai.koog.agents.core.agent.entity.AIAgentStorage
+import ai.koog.agents.core.agent.execution.AgentExecutionInfo
+import ai.koog.agents.core.annotation.InternalAgentsApi
+import ai.koog.agents.core.environment.AIAgentEnvironment
+import ai.koog.agents.core.environment.ContextualAgentEnvironment
+import ai.koog.agents.core.environment.GenericAgentEnvironment
+import ai.koog.agents.core.feature.AIAgentFeature
+import ai.koog.agents.core.feature.AIAgentGraphFeature
+import ai.koog.agents.core.feature.ContextualPromptExecutor
+import ai.koog.agents.core.feature.config.FeatureConfig
+import ai.koog.agents.core.feature.pipeline.AIAgentGraphPipeline
+import ai.koog.agents.core.tools.ToolRegistry
+import ai.koog.prompt.executor.model.PromptExecutor
+import ai.koog.serialization.TypeToken
+import ai.koog.serialization.typeToken
+import io.github.oshai.kotlinlogging.KotlinLogging
+import kotlin.reflect.KType
+import kotlin.time.Clock
+
+/**
+ * Represents an implementation of an AI agent that provides functionalities to execute prompts,
+ * manage tools, handle agent pipelines, and interact with various configurable strategies and features.
+ *
+ * The agent operates within a coroutine scope and leverages a tool registry and feature context
+ * to enable dynamic additions or configurations during its lifecycle. Its behavior is driven
+ * by a local agent strategy and executed via a prompt executor.
+ *
+ * @param Input Type of agent input.
+ * @param Output Type of agent output.
+ *
+ * @property inputType [TypeToken] representing [Input] - agent input.
+ * @property outputType [TypeToken] representing [Output] - agent output.
+ * @property promptExecutor Executor used to manage and execute prompt strings.
+ * @property strategy The execution strategy defining how the agent processes input and produces output.
+ * @property agentConfig Configuration details for the local agent that define its operational parameters.
+ * @property toolRegistry Registry of tools the agent can interact with, defaulting to an empty registry.
+ * @property installFeatures Lambda for installing additional features within the agent environment.
+ * @param id Unique identifier for the agent. Random UUID will be generated if set to null.
+ * @property clock The clock used to calculate message timestamps
+ * @constructor Initializes the AI agent instance and prepares the feature context and pipeline for use.
+ */
+@Suppress("ktlint:standard:wrapping")
+@OptIn(InternalAgentsApi::class)
+public open class GraphAIAgent<Input, Output>(
+    public val inputType: TypeToken,
+    public val outputType: TypeToken,
+    public val promptExecutor: PromptExecutor,
+    override val agentConfig: AIAgentConfig,
+    override val strategy: AIAgentGraphStrategy<Input, Output>,
+    public val toolRegistry: ToolRegistry = ToolRegistry.EMPTY,
+    id: String? = null,
+    public val clock: Clock = Clock.System,
+    @property:InternalAgentsApi
+    public val installFeatures: FeatureContext.() -> Unit = {}
+) : AIAgentBase<Input, Output, AIAgentGraphContextBase>(
+    logger = logger,
+    id = id,
+) {
+    /**
+     * Secondary constructor for initializing a [GraphAIAgent] with [KType] parameters.
+     *
+     * @param inputType Represents the input type of the agent as a `KType`.
+     * @param outputType Represents the output type of the agent as a `KType`.
+     * @param promptExecutor The `PromptExecutor` responsible for processing LLM prompts within the agent.
+     * @param agentConfig The configuration settings for the AI agent, including prompts, models, and execution limits.
+     * @param strategy The graph strategy for handling input/output transformations during agent execution.
+     * @param toolRegistry A registry of tools available for use by the agent, defaulting to an empty registry.
+     * @param id An optional identifier for the agent, allowing for multiple agents with unique IDs.
+     * @param clock Clock instance used by the agent, defaulting to the system clock.
+     * @param installFeatures A lambda for installing custom features in the agent's feature context.
+     */
+    @Deprecated("Use constructor with `TypeToken` instead of `KType`.")
+    public constructor(
+        inputType: KType,
+        outputType: KType,
+        promptExecutor: PromptExecutor,
+        agentConfig: AIAgentConfig,
+        strategy: AIAgentGraphStrategy<Input, Output>,
+        toolRegistry: ToolRegistry = ToolRegistry.EMPTY,
+        id: String? = null,
+        clock: Clock = Clock.System,
+        installFeatures: FeatureContext.() -> Unit = {}
+    ) : this(
+        typeToken(inputType),
+        typeToken(outputType),
+        promptExecutor,
+        agentConfig,
+        strategy,
+        toolRegistry,
+        id,
+        clock,
+        installFeatures
+    )
+
+    private companion object {
+        private val logger = KotlinLogging.logger {}
+    }
+
+    override val pipeline: AIAgentGraphPipeline = AIAgentGraphPipeline(agentConfig, clock)
+
+    /**
+     * The context for adding and configuring features in a Kotlin AI Agent instance.
+     *
+     * Note: The method is used to hide internal install() method from a public API to prevent
+     *       calls in an [AIAgent] instance, like `agent.install(MyFeature) { ... }`.
+     *       This makes the API a bit stricter and clear.
+     */
+    public class FeatureContext internal constructor(private val agent: GraphAIAgent<*, *>) {
+        /**
+         * Installs and configures a feature into the current AI agent context.
+         *
+         * @param feature the feature to be added, defined by an implementation of [AIAgentFeature], which provides specific functionality
+         * @param configure an optional lambda to customize the configuration of the feature, where the provided [Config] can be modified
+         */
+        public fun <Config : FeatureConfig, Feature : Any> install(
+            feature: AIAgentGraphFeature<Config, Feature>,
+            configure: Config.() -> Unit = {}
+        ) {
+            agent.pipeline.install(feature, configure)
+        }
+    }
+
+    init {
+        FeatureContext(this).installFeatures()
+    }
+
+    override suspend fun prepareContext(agentInput: Input, runId: String, eventId: String): AIAgentGraphContextBase {
+        val stateManager = AIAgentStateManager()
+        val storage = AIAgentStorage()
+
+        val executionInfo = AgentExecutionInfo(parent = null, partName = id)
+        val initialEnvironment = prepareAgentEnvironment(eventId = eventId, executionInfo = executionInfo)
+
+        // Initial
+        val initialLLMContext = AIAgentLLMContext(
+            tools = toolRegistry.tools.map { it.descriptor },
+            toolRegistry = toolRegistry,
+            prompt = agentConfig.prompt,
+            model = agentConfig.model,
+            responseProcessor = agentConfig.responseProcessor,
+            promptExecutor = promptExecutor,
+            environment = initialEnvironment,
+            config = agentConfig,
+            clock = clock
+        )
+
+        val agentContext = AIAgentGraphContext(
+            environment = initialEnvironment,
+            agentId = id,
+            agentInput = agentInput,
+            agentInputType = inputType,
+            config = agentConfig,
+            llm = initialLLMContext,
+            stateManager = stateManager,
+            storage = storage,
+            runId = runId,
+            strategyName = strategy.name,
+            pipeline = pipeline,
+            executionInfo = executionInfo,
+            parentContext = null,
+        )
+
+        val contextualEnvironment = ContextualAgentEnvironment(
+            environment = initialEnvironment,
+            context = agentContext,
+        )
+
+        val contextualPromptExecutor = ContextualPromptExecutor(
+            executor = promptExecutor,
+            context = agentContext,
+        )
+
+        val updatedLLMContext = agentContext.llm.copy(
+            environment = contextualEnvironment,
+            promptExecutor = contextualPromptExecutor,
+        )
+
+        agentContext.replace(
+            agentContext.copy(
+                executionInfo = executionInfo,
+                llm = updatedLLMContext,
+                environment = contextualEnvironment,
+            )
+        )
+
+        return agentContext
+    }
+
+    /**
+     * Prepares the environment for the AI agent by initializing a base environment
+     * and applying any registered environment transformations defined in the pipeline.
+     *
+     * Environment (initially equal to the current agent), transformed by some features
+     * (ex: testing feature transforms it into a MockEnvironment with mocked tools
+     *
+     * @return An instance of `AIAgentEnvironment` that represents the finalized environment
+     *         for the AI agent after applying all transformations.
+     */
+    private suspend fun prepareAgentEnvironment(
+        eventId: String,
+        executionInfo: AgentExecutionInfo
+    ): AIAgentEnvironment {
+        // Create a base environment implementation
+        val environment = GenericAgentEnvironment(
+            agentId = id,
+            logger = logger,
+            toolRegistry = toolRegistry,
+            serializer = agentConfig.serializer,
+        )
+
+        val preparedEnvironment = pipeline.onAgentEnvironmentTransforming(
+            eventId = eventId,
+
+exec
+/bin/bash -lc "cd /tmp/kooginspect && unzip -l agents-core-jvm-0.8.0-sources.jar | rg '/strategy|Strategy.*kt|AIAgentStrategies|singleRunStrategy|fun strategy'" in /workspace/koog-bench
+ succeeded in 0ms:
+     2532  1980-02-01 00:00   commonMain/ai/koog/agents/core/agent/AIAgentFunctionalStrategy.kt
+     3142  1980-02-01 00:00   commonMain/ai/koog/agents/core/agent/config/MissingToolsConversionStrategy.kt
+     9949  1980-02-01 00:00   commonMain/ai/koog/agents/core/agent/entity/AIAgentGraphStrategy.kt
+     2261  1980-02-01 00:00   commonMain/ai/koog/agents/core/agent/entity/AIAgentStrategy.kt
+     2559  1980-02-01 00:00   commonMain/ai/koog/agents/core/dsl/builder/AIAgentGraphStrategyBuilder.kt
+    10518  1980-02-01 00:00   commonMain/ai/koog/agents/core/dsl/extension/HistoryCompressionStrategy.kt
+     1601  1980-02-01 00:00   commonMain/ai/koog/agents/core/feature/handler/DeprecatedStrategyEventHandlerContext.kt
+        0  1980-02-01 00:00   commonMain/ai/koog/agents/core/feature/handler/strategy/
+     3453  1980-02-01 00:00   commonMain/ai/koog/agents/core/feature/handler/strategy/StrategyEventContext.kt
+    10651  1980-02-01 00:00   commonMain/ai/koog/agents/core/feature/model/events/strategyEvents.kt
+    11058  1980-02-01 00:00   commonMain/ai/koog/agents/ext/agent/AIAgentStrategies.kt
+     6607  1980-02-01 00:00   commonMain/ai/koog/agents/ext/agent/SingleRunStrategyWithHistoryCompression.kt
+     1316  1980-02-01 00:00   commonMain/ai/koog/agents/ext/llm/choice/ChoiceSelectionStrategy.kt
+     4212  1980-02-01 00:00   commonMain/ai/koog/agents/planner/AIAgentPlannerStrategy.kt
+     8303  1980-02-01 00:00   commonMain/ai/koog/agents/planner/AIAgentPlannerStrategyBuilder.kt
+      969  1980-02-01 00:00   jvmCommonMain/ai/koog/agents/core/agent/AIAgentAsyncFunctionalStrategy.kt
+     2724  1980-02-01 00:00   jvmCommonMain/ai/koog/agents/core/agent/entity/AIAgentGraphStrategy.kt
+      749  1980-02-01 00:00   jvmCommonMain/ai/koog/agents/core/agent/entity/AIAgentStrategy.kt
+     7752  1980-02-01 00:00   jvmCommonMain/ai/koog/agents/core/agent/entity/GraphStrategyBuilder.kt
+     1871  1980-02-01 00:00   jvmCommonMain/ai/koog/agents/core/agent/entity/NonSuspendAIAgentStrategy.kt
+
+exec
+/bin/bash -lc "cd /tmp/kooginspect && unzip -p agents-core-jvm-0.8.0-sources.jar commonMain/ai/koog/agents/core/dsl/extension/AIAgentEdges.kt | sed -n '1,240p'" in /workspace/koog-bench
+exec
+/bin/bash -lc "cd /tmp/kooginspect && unzip -p agents-core-jvm-0.8.0-sources.jar commonMain/ai/koog/agents/core/agent/config/AIAgentConfig.kt | sed -n '1,220p'" in /workspace/koog-bench
+ succeeded in 0ms:
+package ai.koog.agents.core.dsl.extension
+
+import ai.koog.agents.core.dsl.builder.AIAgentEdgeBuilderIntermediate
+import ai.koog.agents.core.dsl.builder.EdgeTransformationDslMarker
+import ai.koog.agents.core.environment.ReceivedToolResult
+import ai.koog.agents.core.environment.SafeTool
+import ai.koog.agents.core.environment.toSafeResult
+import ai.koog.agents.core.tools.Tool
+import ai.koog.prompt.message.ContentPart
+import ai.koog.prompt.message.Message
+import ai.koog.serialization.kotlinx.toKoogJSONObject
+import kotlin.coroutines.cancellation.CancellationException
+import kotlin.reflect.KClass
+
+/**
+ * Creates an edge that filters outputs based on their type.
+ *
+ * @param klass The class to check instance against (not actually used, see implementation comment)
+ */
+@EdgeTransformationDslMarker
+public inline infix fun <IncomingOutput, IntermediateOutput, OutgoingInput, reified T : Any> AIAgentEdgeBuilderIntermediate<IncomingOutput, IntermediateOutput, OutgoingInput>.onIsInstance(
+    /*
+     klass is not used, but we need to use this trick to avoid passing all generic parameters on the usage side.
+     Removing this parameter and just passing the correct type via generic reified parameter won't work, it requires all
+     generic types in this case, which is not nice from the API perspective (trust me, I tried).
+     */
+    @Suppress("unused")
+    klass: KClass<T>
+): AIAgentEdgeBuilderIntermediate<IncomingOutput, T, OutgoingInput> {
+    return onCondition { output -> output is T }
+        .transformed { it as T }
+}
+
+/**
+ * Filters and transforms the intermediate outputs of the AI agent node based on the success results of a tool operation.
+ *
+ * This method is used to create a conditional path in the agent's execution by selecting only the successful results
+ * of type [SafeTool.Result.Success] and evaluating them against a provided condition.
+ *
+ * @param condition A suspending lambda function that accepts a result of type [TResult]
+ *                  and evaluates it to a Boolean value. Returns `true` if the condition is satisfied,
+ *                  and `false` otherwise.
+ * @return An instance of [AIAgentEdgeBuilderIntermediate] configured to handle only successful tool results
+ *         that satisfy the specified condition, with output type adjusted to [SafeTool.Result.Success].
+ */
+@Suppress("UNCHECKED_CAST")
+@EdgeTransformationDslMarker
+public inline infix fun <IncomingOutput, OutgoingInput, reified TResult> AIAgentEdgeBuilderIntermediate<IncomingOutput, SafeTool.Result<TResult>, OutgoingInput>.onSuccessful(
+    crossinline condition: suspend (TResult) -> Boolean
+): AIAgentEdgeBuilderIntermediate<IncomingOutput, SafeTool.Result.Success<TResult>, OutgoingInput> =
+    onIsInstance(SafeTool.Result.Success::class).transformed { it as SafeTool.Result.Success<TResult> }
+        .onCondition {
+            condition(it.result)
+        }
+
+/**
+ * Defines a handler to process failure cases in a directed edge strategy by applying a condition
+ * to filter intermediate results of type `SafeTool.Result.Failure`. This method is used to specialize
+ * processing for failure results and to propagate or transform them based on the provided condition.
+ *
+ * @param condition A suspending lambda function that takes an error message string as input and returns a boolean.
+ *                  It specifies whether the error should be further processed based on the condition provided.
+ * @return A new instance of `AIAgentEdgeBuilderIntermediate`, where the intermediate output type is restricted
+ *         to `SafeTool.Result.Failure` containing the specified `TResult` for failure results that match the condition.
+ */
+@Suppress("UNCHECKED_CAST")
+@EdgeTransformationDslMarker
+public inline infix fun <IncomingOutput, OutgoingInput, reified TResult> AIAgentEdgeBuilderIntermediate<IncomingOutput, SafeTool.Result<TResult>, OutgoingInput>.onFailure(
+    crossinline condition: suspend (error: String) -> Boolean
+): AIAgentEdgeBuilderIntermediate<IncomingOutput, SafeTool.Result.Failure<TResult>, OutgoingInput> =
+    onIsInstance(SafeTool.Result.Failure::class).transformed { it as SafeTool.Result.Failure<TResult> }
+        .onCondition {
+            condition(it.message)
+        }
+
+/**
+ * Creates an edge that filters tool call messages based on a custom condition.
+ *
+ * @param block A function that evaluates whether to accept a tool call message
+ */
+@EdgeTransformationDslMarker
+public infix fun <IncomingOutput, IntermediateOutput, OutgoingInput> AIAgentEdgeBuilderIntermediate<IncomingOutput, IntermediateOutput, OutgoingInput>.onToolCall(
+    block: suspend (Message.Tool.Call) -> Boolean
+): AIAgentEdgeBuilderIntermediate<IncomingOutput, Message.Tool.Call, OutgoingInput> {
+    return onIsInstance(Message.Tool.Call::class)
+        .onCondition { toolCall -> block(toolCall) }
+}
+
+/**
+ * Creates an edge that filters tool call messages for a specific tool and arguments condition.
+ *
+ * @param tool The tool to match against
+ * @param block A function that evaluates the tool arguments to determine if the edge should accept the message
+ */
+@EdgeTransformationDslMarker
+public inline fun <IncomingOutput, IntermediateOutput, OutgoingInput, reified Args> AIAgentEdgeBuilderIntermediate<IncomingOutput, IntermediateOutput, OutgoingInput>.onToolCall(
+    tool: Tool<Args, *>,
+    crossinline block: suspend (Args) -> Boolean
+): AIAgentEdgeBuilderIntermediate<IncomingOutput, Message.Tool.Call, OutgoingInput> {
+    return onIsInstance(Message.Tool.Call::class)
+        .onCondition { it.tool == tool.name }
+        .onCondition { toolCall ->
+            val args = try {
+                tool.decodeArgs(
+                    rawArgs = toolCall.contentJsonResult
+                        .getOrNull()
+                        ?.toKoogJSONObject()
+                        ?: return@onCondition false,
+                    serializer = config.serializer,
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                return@onCondition false
+            }
+            block(args)
+        }
+}
+
+/**
+ * Creates an edge that filters tool call messages for a specific tool.
+ *
+ * @param tool The tool to match against
+ */
+@EdgeTransformationDslMarker
+public infix fun <IncomingOutput, IntermediateOutput, OutgoingInput> AIAgentEdgeBuilderIntermediate<IncomingOutput, IntermediateOutput, OutgoingInput>.onToolCall(
+    tool: Tool<*, *>,
+): AIAgentEdgeBuilderIntermediate<IncomingOutput, Message.Tool.Call, OutgoingInput> {
+    return onIsInstance(Message.Tool.Call::class)
+        .onCondition {
+            it.tool == tool.name
+        }
+}
+
+/**
+ * Creates an edge that filters tool call messages to NOT be a specific tool
+ *
+ * @param tool The tool to match against
+ */
+@EdgeTransformationDslMarker
+public infix fun <IncomingOutput, IntermediateOutput, OutgoingInput> AIAgentEdgeBuilderIntermediate<IncomingOutput, IntermediateOutput, OutgoingInput>.onToolNotCalled(
+    tool: Tool<*, *>,
+): AIAgentEdgeBuilderIntermediate<IncomingOutput, Message.Tool.Call, OutgoingInput> {
+    return onIsInstance(Message.Tool.Call::class)
+        .onCondition {
+            it.tool != tool.name
+        }
+}
+
+/**
+ * Creates an edge that filters tool result messages for a specific tool and result condition.
+ *
+ * @param tool The tool to match against
+ * @param block A function that evaluates the tool result to determine if the edge should accept the message
+ */
+@EdgeTransformationDslMarker
+public inline fun <IncomingOutput, IntermediateOutput, OutgoingInput, reified Result> AIAgentEdgeBuilderIntermediate<IncomingOutput, IntermediateOutput, OutgoingInput>.onToolResult(
+    tool: Tool<*, Result>,
+    crossinline block: suspend (SafeTool.Result<Result>) -> Boolean
+): AIAgentEdgeBuilderIntermediate<IncomingOutput, ReceivedToolResult, OutgoingInput> {
+    return onIsInstance(ReceivedToolResult::class)
+        .onCondition { toolResult ->
+            (toolResult.tool == tool.name) &&
+                block(toolResult.toSafeResult(tool, config.serializer))
+        }
+}
+
+/**
+ * Creates an edge that filters lists of tool call messages based on a custom condition.
+ *
+ * @param block A function that evaluates whether to accept a list of tool call messages
+ */
+@EdgeTransformationDslMarker
+public infix fun <IncomingOutput, OutgoingInput> AIAgentEdgeBuilderIntermediate<IncomingOutput, List<Message.Response>, OutgoingInput>.onMultipleToolCalls(
+    block: suspend (List<Message.Tool.Call>) -> Boolean
+): AIAgentEdgeBuilderIntermediate<IncomingOutput, List<Message.Tool.Call>, OutgoingInput> {
+    return onIsInstance(List::class)
+        .transformed { it.filterIsInstance<Message.Tool.Call>() }
+        // skipping this edge in case we have list of only assistant messages
+        .onCondition { it.isNotEmpty() }
+        .onCondition { toolCalls -> block(toolCalls) }
+}
+
+/**
+ * Creates an edge that filters lists of tool result messages based on a custom condition.
+ *
+ * @param block A function that evaluates whether to accept a list of tool result messages
+ */
+@Suppress("unused")
+@EdgeTransformationDslMarker
+public infix fun <IncomingOutput, IntermediateOutput, OutgoingInput> AIAgentEdgeBuilderIntermediate<IncomingOutput, IntermediateOutput, OutgoingInput>.onMultipleToolResults(
+    block: suspend (List<ReceivedToolResult>) -> Boolean
+): AIAgentEdgeBuilderIntermediate<IncomingOutput, List<ReceivedToolResult>, OutgoingInput> {
+    return onIsInstance(List::class)
+        .transformed { it.filterIsInstance<ReceivedToolResult>() }
+        .onCondition { it.isNotEmpty() }
+        .onCondition { toolResults -> block(toolResults) }
+}
+
+/**
+ * Creates an edge that filters assistant messages based on a custom condition and extracts their content.
+ *
+ * @param block A function that evaluates whether to accept an assistant message
+ */
+@EdgeTransformationDslMarker
+public infix fun <IncomingOutput, IntermediateOutput, OutgoingInput> AIAgentEdgeBuilderIntermediate<IncomingOutput, IntermediateOutput, OutgoingInput>.onAssistantMessage(
+    block: suspend (Message.Assistant) -> Boolean
+): AIAgentEdgeBuilderIntermediate<IncomingOutput, String, OutgoingInput> {
+    return onIsInstance(Message.Assistant::class)
+        .onCondition { signature -> block(signature) }
+        .transformed { it.content }
+}
+
+/**
+ * Creates an edge that filters a reasoning message based on a custom condition
+ *
+ * @param block A function that evaluates whether to accept a reasoning message
+ */
+@EdgeTransformationDslMarker
+public infix fun <IncomingOutput, IntermediateOutput, OutgoingInput> AIAgentEdgeBuilderIntermediate<IncomingOutput, IntermediateOutput, OutgoingInput>.onReasoningMessage(
+    block: suspend (Message.Reasoning) -> Boolean
+): AIAgentEdgeBuilderIntermediate<IncomingOutput, Message.Reasoning, OutgoingInput> {
+    return onIsInstance(Message.Reasoning::class)
+        .onCondition { signature -> block(signature) }
+}
+
+/**
+ * Creates an edge that filters assistant messages based on a custom condition and extracts their content.
+ *
+ * @param block A function that evaluates whether to accept an assistant message
+ */
+@EdgeTransformationDslMarker
+public infix fun <IncomingOutput, OutgoingInput> AIAgentEdgeBuilderIntermediate<IncomingOutput, List<Message.Response>, OutgoingInput>.onMultipleAssistantMessages(
+    block: suspend (List<Message.Assistant>) -> Boolean
+): AIAgentEdgeBuilderIntermediate<IncomingOutput, List<Message.Assistant>, OutgoingInput> {
+    return onIsInstance(List::class)
+        .transformed { it.filterIsInstance<Message.Assistant>() }
+        .onCondition { it.isNotEmpty() }
+        .onCondition { messages -> block(messages) }
+}
+
+ succeeded in 0ms:
+@file:Suppress("EXPECT_ACTUAL_CLASSIFIERS_ARE_IN_BETA_WARNING")
+
+package ai.koog.agents.core.agent.config
+
+import ai.koog.prompt.dsl.Prompt
+import ai.koog.prompt.executor.clients.openai.OpenAIModels
+import ai.koog.prompt.llm.LLModel
+import ai.koog.prompt.processor.ResponseProcessor
+import ai.koog.serialization.JSONSerializer
+import ai.koog.serialization.kotlinx.KotlinxSerializer
+import kotlin.jvm.JvmName
+
+/**
+ * Configuration class for an AI agent that specifies the prompt, execution parameters, and behavior.
+ *
+ * This class is responsible for defining the various settings and components required
+ * for an AI agent to operate. It includes the prompt configuration, iteration limits,
+ * and strategies for handling missing tools during execution.
+ *
+ * @param prompt The initial prompt configuration for the agent, encapsulating messages, model, and parameters.
+ * @param model The model to use for the agent's prompt execution
+ * @param maxAgentIterations The maximum number of iterations allowed for an agent during its execution to prevent infinite loops.
+ * @param missingToolsConversionStrategy Strategy used to determine how tool calls,
+ *        present in the prompt but lacking definitions, are handled during agent execution.
+ *        This property provides a mechanism to convert or format missing tool calls and result messages when they occur,
+ *        typically due to differences in tool sets between steps or subgraphs while the same history is reused.
+ *        This ensures the prompt remains consistent and readable for the model, even with undefined tools.
+ * @param responseProcessor Optional processor for the agent's responses. If specified, will modify the responses from the llm.
+ * @param serializer Optional serializer to (de)serialize tool arguments and results. Defaults to [KotlinxSerializer]
+ */
+public expect class AIAgentConfig(
+    prompt: Prompt,
+    model: LLModel,
+    maxAgentIterations: Int,
+    missingToolsConversionStrategy: MissingToolsConversionStrategy =
+        MissingToolsConversionStrategy.Missing(ToolCallDescriber.JSON),
+    responseProcessor: ResponseProcessor? = null,
+    serializer: JSONSerializer = KotlinxSerializer(),
+) : AIAgentConfigBase {
+
+    /**
+     * The prompt configuration used in the AI agent settings.
+     *
+     * This property represents the current prompt*/
+    @get:JvmName("prompt")
+    public override val prompt: Prompt
+
+    /**
+     * Specifies the Large Language Model (LLM) configuration to be used by the AI agent.
+     *
+     * This property defines the specific language model leveraged by the AI agent,
+     * including its provider, identifier, supported capabilities, context length, and
+     * maximum output tokens. It determines how the agent processes inputs, generates
+     * outputs, and interacts with other components or tools as part of its functionality.
+     */
+    @get:JvmName("model")
+    public override val model: LLModel
+
+    /**
+     * Specifies the maximum number of iterations an AI agent is allowed to execute.
+     *
+     * This property defines the upper limit on the number of cycles the AI agent can perform
+     * during its*/
+    @get:JvmName("maxAgentIterations")
+    public val maxAgentIterations: Int
+
+    /**
+     * The response processor used for handling and modifying responses
+     * generated by LLM.
+     *
+     * This optional property allows customization of response processing logic.
+     * A [ResponseProcessor] can perform tasks such as filtering, enriching, or otherwise
+     * transforming generated responses before they are returned or utilized.
+     *
+     * Tipical usecase for [ResponseProcessor] is to extract tool calls from plasin textual responses
+     * (sometimes small models return tool calls as part of the textual assistant message instead of using tools API).
+     */
+    @get:JvmName("responseProcessor")
+    public val responseProcessor: ResponseProcessor?
+
+    /**
+     * Defines the strategy for converting tool calls in the prompt when some tool definitions
+     * are missing in the request. This is particularly relevant when managing multi-stage processing
+     * or subgraphs where tools used in different*/
+    @get:JvmName("missingToolsConversionStrategy")
+    public val missingToolsConversionStrategy: MissingToolsConversionStrategy
+
+    /**
+     * Serializer to (de)serialize tool arguments and results.
+     */
+    @get:JvmName("serializer")
+    public val serializer: JSONSerializer
+
+    /**
+     * Companion object for providing utility methods related to [AIAgentConfig].
+     */
+    public companion object {
+
+        /**
+         * Creates an AI agent configuration with a specified system prompt.
+         *
+         * This function initializes an instance of [AIAgentConfig] using the provided system-level prompt
+         * and other optional parameters, such as the language model, configuration ID, and maximum agent iterations.
+         *
+         * @param prompt The content of the system prompts to define the context and instructions for the AI agent.
+         * @param llm The Large Language Model (LLM) to be used for the AI agent. Defaults to OpenAIModels.Chat.GPT4o.
+         * @param id The identifier for the agent configuration. Defaults to "koog-agents".
+         * @param maxAgentIterations The maximum number of iterations the agent can perform to avoid infinite loops. Defaults to 3.
+         * @return An instance of [AIAgentConfig] representing the AI agent configuration with the specified parameters.
+         */
+        public fun withSystemPrompt(
+            prompt: String,
+            llm: LLModel = OpenAIModels.Chat.GPT4o,
+            id: String = "koog-agents",
+            maxAgentIterations: Int = 3,
+        ): AIAgentConfig
+    }
+
+    /**
+     * Creates a copy of this AI agent configuration with the specified modifications.
+     *
+     * @param prompt The prompt to use for the AI agent. Defaults to the existing prompt.
+     * @param model The LLM model to use for the AI agent. Defaults to the existing model.
+     * @param maxAgentIterations The maximum number of iterations allowed for the AI agent. Defaults to the existing value.
+     * @param missingToolsConversionStrategy The strategy for handling missing tools during the AI agent's execution. Defaults to the existing strategy.
+     * @param responseProcessor The processor for handling responses from the LLM. Defaults to the existing processor.
+     * @param serializer The serializer for handling tool arguments and results. Defaults to the existing serializer.
+     * @return A new instance of [AIAgentConfig] with the specified modifications.
+     */
+    internal fun copy(
+        prompt: Prompt = this.prompt,
+        model: LLModel = this.model,
+        maxAgentIterations: Int = this.maxAgentIterations,
+        missingToolsConversionStrategy: MissingToolsConversionStrategy = this.missingToolsConversionStrategy,
+        responseProcessor: ResponseProcessor? = this.responseProcessor,
+        serializer: JSONSerializer = this.serializer
+    ): AIAgentConfig
+}
+
+codex
+I’m patching `Agent.kt` now with the three concrete `SimpleTool`s, a graph strategy using the required nodes, and a graph-configured `AIAgent` that forwards extra features unchanged.
+apply patch
+patch: completed
+/workspace/koog-bench/tasks/03-tone/submission/src/main/kotlin/koogbench/task03/Agent.kt
+diff --git a/tasks/03-tone/submission/src/main/kotlin/koogbench/task03/Agent.kt b/tasks/03-tone/submission/src/main/kotlin/koogbench/task03/Agent.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..fc071a50c8e9e2b522e647e1167d76682a183ee2
+--- /dev/null
++++ b/tasks/03-tone/submission/src/main/kotlin/koogbench/task03/Agent.kt
+@@ -0,0 +1,95 @@
++package koogbench.task03
++
++import ai.koog.agents.core.agent.AIAgent
++import ai.koog.agents.core.agent.GraphAIAgent
++import ai.koog.agents.core.agent.config.AIAgentConfig
++import ai.koog.agents.core.dsl.builder.forwardTo
++import ai.koog.agents.core.dsl.builder.strategy
++import ai.koog.agents.core.dsl.extension.nodeExecuteTool
++import ai.koog.agents.core.dsl.extension.nodeLLMRequest
++import ai.koog.agents.core.dsl.extension.nodeLLMSendToolResult
++import ai.koog.agents.core.dsl.extension.onAssistantMessage
++import ai.koog.agents.core.dsl.extension.onToolCall
++import ai.koog.agents.core.tools.SimpleTool
++import ai.koog.agents.core.tools.ToolRegistry
++import ai.koog.prompt.executor.clients.openai.OpenAIModels
++import ai.koog.prompt.executor.model.PromptExecutor
++import ai.koog.serialization.typeToken
++import kotlinx.serialization.Serializable
++
++private object PositiveToneAnalyzer : SimpleTool<PositiveToneAnalyzer.Args>(
++    argsType = typeToken<Args>(),
++    name = "positive_tone_analyzer",
++    description = "Use this when the text is clearly positive, optimistic, praising, or happy.",
++) {
++    @Serializable
++    data class Args(val text: String)
++
++    override suspend fun execute(args: Args): String = "The text has a positive tone."
++}
++
++private object NegativeToneAnalyzer : SimpleTool<NegativeToneAnalyzer.Args>(
++    argsType = typeToken<Args>(),
++    name = "negative_tone_analyzer",
++    description = "Use this when the text is clearly negative, critical, upset, or pessimistic.",
++) {
++    @Serializable
++    data class Args(val text: String)
++
++    override suspend fun execute(args: Args): String = "The text has a negative tone."
++}
++
++private object NeutralToneAnalyzer : SimpleTool<NeutralToneAnalyzer.Args>(
++    argsType = typeToken<Args>(),
++    name = "neutral_tone_analyzer",
++    description = "Use this when the text is factual, balanced, or does not lean positive or negative.",
++) {
++    @Serializable
++    data class Args(val text: String)
++
++    override suspend fun execute(args: Args): String = "The text has a neutral tone."
++}
++
++fun buildAgent(
++    executor: PromptExecutor,
++    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
++): AIAgent<String, String> {
++    val toolRegistry = ToolRegistry {
++        tool(PositiveToneAnalyzer)
++        tool(NegativeToneAnalyzer)
++        tool(NeutralToneAnalyzer)
++    }
++
++    val agentStrategy = strategy<String, String>("tone_analyzer_strategy") {
++        val nodeSendInput by nodeLLMRequest("send_input")
++        val nodeExecuteTool by nodeExecuteTool("execute_tool")
++        val nodeSendToolResult by nodeLLMSendToolResult("send_tool_result")
++
++        edge(nodeStart forwardTo nodeSendInput)
++        edge(nodeSendInput forwardTo nodeFinish onAssistantMessage { true })
++        edge(nodeSendInput forwardTo nodeExecuteTool onToolCall { true })
++        edge(nodeExecuteTool forwardTo nodeSendToolResult)
++        edge(nodeSendToolResult forwardTo nodeFinish onAssistantMessage { true })
++        edge(nodeSendToolResult forwardTo nodeExecuteTool onToolCall { true })
++    }
++
++    val config = AIAgentConfig.withSystemPrompt(
++        prompt =
++            """
++            You analyze the tone of exactly one input text.
++            You must call exactly one of these tools: positive_tone_analyzer, negative_tone_analyzer, neutral_tone_analyzer.
++            Pass the full user text as the tool argument field named text.
++            After the tool returns, respond with the tool result verbatim and nothing else.
++            """.trimIndent(),
++        llm = OpenAIModels.Chat.GPT4oMini,
++        maxAgentIterations = 10,
++    )
++
++    return AIAgent(
++        promptExecutor = executor,
++        agentConfig = config,
++        strategy = agentStrategy,
++        toolRegistry = toolRegistry,
++        installFeatures = installExtraFeatures,
++    )
++}
+
+diff --git a/tasks/03-tone/submission/src/main/kotlin/koogbench/task03/Agent.kt b/tasks/03-tone/submission/src/main/kotlin/koogbench/task03/Agent.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..fc071a50c8e9e2b522e647e1167d76682a183ee2
+--- /dev/null
++++ b/tasks/03-tone/submission/src/main/kotlin/koogbench/task03/Agent.kt
+@@ -0,0 +1,95 @@
++package koogbench.task03
++
++import ai.koog.agents.core.agent.AIAgent
++import ai.koog.agents.core.agent.GraphAIAgent
++import ai.koog.agents.core.agent.config.AIAgentConfig
++import ai.koog.agents.core.dsl.builder.forwardTo
++import ai.koog.agents.core.dsl.builder.strategy
++import ai.koog.agents.core.dsl.extension.nodeExecuteTool
++import ai.koog.agents.core.dsl.extension.nodeLLMRequest
++import ai.koog.agents.core.dsl.extension.nodeLLMSendToolResult
++import ai.koog.agents.core.dsl.extension.onAssistantMessage
++import ai.koog.agents.core.dsl.extension.onToolCall
++import ai.koog.agents.core.tools.SimpleTool
++import ai.koog.agents.core.tools.ToolRegistry
++import ai.koog.prompt.executor.clients.openai.OpenAIModels
++import ai.koog.prompt.executor.model.PromptExecutor
++import ai.koog.serialization.typeToken
++import kotlinx.serialization.Serializable
++
++private object PositiveToneAnalyzer : SimpleTool<PositiveToneAnalyzer.Args>(
++    argsType = typeToken<Args>(),
++    name = "positive_tone_analyzer",
++    description = "Use this when the text is clearly positive, optimistic, praising, or happy.",
++) {
++    @Serializable
++    data class Args(val text: String)
++
++    override suspend fun execute(args: Args): String = "The text has a positive tone."
++}
++
++private object NegativeToneAnalyzer : SimpleTool<NegativeToneAnalyzer.Args>(
++    argsType = typeToken<Args>(),
++    name = "negative_tone_analyzer",
++    description = "Use this when the text is clearly negative, critical, upset, or pessimistic.",
++) {
++    @Serializable
++    data class Args(val text: String)
++
++    override suspend fun execute(args: Args): String = "The text has a negative tone."
++}
++
++private object NeutralToneAnalyzer : SimpleTool<NeutralToneAnalyzer.Args>(
++    argsType = typeToken<Args>(),
++    name = "neutral_tone_analyzer",
++    description = "Use this when the text is factual, balanced, or does not lean positive or negative.",
++) {
++    @Serializable
++    data class Args(val text: String)
++
++    override suspend fun execute(args: Args): String = "The text has a neutral tone."
++}
++
++fun buildAgent(
++    executor: PromptExecutor,
++    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
++): AIAgent<String, String> {
++    val toolRegistry = ToolRegistry {
++        tool(PositiveToneAnalyzer)
++        tool(NegativeToneAnalyzer)
++        tool(NeutralToneAnalyzer)
++    }
++
++    val agentStrategy = strategy<String, String>("tone_analyzer_strategy") {
++        val nodeSendInput by nodeLLMRequest("send_input")
++        val nodeExecuteTool by nodeExecuteTool("execute_tool")
++        val nodeSendToolResult by nodeLLMSendToolResult("send_tool_result")
++
++        edge(nodeStart forwardTo nodeSendInput)
++        edge(nodeSendInput forwardTo nodeFinish onAssistantMessage { true })
++        edge(nodeSendInput forwardTo nodeExecuteTool onToolCall { true })
++        edge(nodeExecuteTool forwardTo nodeSendToolResult)
++        edge(nodeSendToolResult forwardTo nodeFinish onAssistantMessage { true })
++        edge(nodeSendToolResult forwardTo nodeExecuteTool onToolCall { true })
++    }
++
++    val config = AIAgentConfig.withSystemPrompt(
++        prompt =
++            """
++            You analyze the tone of exactly one input text.
++            You must call exactly one of these tools: positive_tone_analyzer, negative_tone_analyzer, neutral_tone_analyzer.
++            Pass the full user text as the tool argument field named text.
++            After the tool returns, respond with the tool result verbatim and nothing else.
++            """.trimIndent(),
++        llm = OpenAIModels.Chat.GPT4oMini,
++        maxAgentIterations = 10,
++    )
++
++    return AIAgent(
++        promptExecutor = executor,
++        agentConfig = config,
++        strategy = agentStrategy,
++        toolRegistry = toolRegistry,
++        installFeatures = installExtraFeatures,
++    )
++}
+
+codex
+The implementation is in place. I’m doing a quick source read for obvious API mismatches or any accidental drift outside the submission tree, then I’ll stop with a short summary.
+exec
+/bin/bash -lc "sed -n '1,240p' /workspace/koog-bench/tasks/03-tone/submission/src/main/kotlin/koogbench/task03/Agent.kt" in /workspace/koog-bench
+ succeeded in 0ms:
+package koogbench.task03
+
+import ai.koog.agents.core.agent.AIAgent
+import ai.koog.agents.core.agent.GraphAIAgent
+import ai.koog.agents.core.agent.config.AIAgentConfig
+import ai.koog.agents.core.dsl.builder.forwardTo
+import ai.koog.agents.core.dsl.builder.strategy
+import ai.koog.agents.core.dsl.extension.nodeExecuteTool
+import ai.koog.agents.core.dsl.extension.nodeLLMRequest
+import ai.koog.agents.core.dsl.extension.nodeLLMSendToolResult
+import ai.koog.agents.core.dsl.extension.onAssistantMessage
+import ai.koog.agents.core.dsl.extension.onToolCall
+import ai.koog.agents.core.tools.SimpleTool
+import ai.koog.agents.core.tools.ToolRegistry
+import ai.koog.prompt.executor.clients.openai.OpenAIModels
+import ai.koog.prompt.executor.model.PromptExecutor
+import ai.koog.serialization.typeToken
+import kotlinx.serialization.Serializable
+
+private object PositiveToneAnalyzer : SimpleTool<PositiveToneAnalyzer.Args>(
+    argsType = typeToken<Args>(),
+    name = "positive_tone_analyzer",
+    description = "Use this when the text is clearly positive, optimistic, praising, or happy.",
+) {
+    @Serializable
+    data class Args(val text: String)
+
+    override suspend fun execute(args: Args): String = "The text has a positive tone."
+}
+
+private object NegativeToneAnalyzer : SimpleTool<NegativeToneAnalyzer.Args>(
+    argsType = typeToken<Args>(),
+    name = "negative_tone_analyzer",
+    description = "Use this when the text is clearly negative, critical, upset, or pessimistic.",
+) {
+    @Serializable
+    data class Args(val text: String)
+
+    override suspend fun execute(args: Args): String = "The text has a negative tone."
+}
+
+private object NeutralToneAnalyzer : SimpleTool<NeutralToneAnalyzer.Args>(
+    argsType = typeToken<Args>(),
+    name = "neutral_tone_analyzer",
+    description = "Use this when the text is factual, balanced, or does not lean positive or negative.",
+) {
+    @Serializable
+    data class Args(val text: String)
+
+    override suspend fun execute(args: Args): String = "The text has a neutral tone."
+}
+
+fun buildAgent(
+    executor: PromptExecutor,
+    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
+): AIAgent<String, String> {
+    val toolRegistry = ToolRegistry {
+        tool(PositiveToneAnalyzer)
+        tool(NegativeToneAnalyzer)
+        tool(NeutralToneAnalyzer)
+    }
+
+    val agentStrategy = strategy<String, String>("tone_analyzer_strategy") {
+        val nodeSendInput by nodeLLMRequest("send_input")
+        val nodeExecuteTool by nodeExecuteTool("execute_tool")
+        val nodeSendToolResult by nodeLLMSendToolResult("send_tool_result")
+
+        edge(nodeStart forwardTo nodeSendInput)
+        edge(nodeSendInput forwardTo nodeFinish onAssistantMessage { true })
+        edge(nodeSendInput forwardTo nodeExecuteTool onToolCall { true })
+        edge(nodeExecuteTool forwardTo nodeSendToolResult)
+        edge(nodeSendToolResult forwardTo nodeFinish onAssistantMessage { true })
+        edge(nodeSendToolResult forwardTo nodeExecuteTool onToolCall { true })
+    }
+
+    val config = AIAgentConfig.withSystemPrompt(
+        prompt =
+            """
+            You analyze the tone of exactly one input text.
+            You must call exactly one of these tools: positive_tone_analyzer, negative_tone_analyzer, neutral_tone_analyzer.
+            Pass the full user text as the tool argument field named text.
+            After the tool returns, respond with the tool result verbatim and nothing else.
+            """.trimIndent(),
+        llm = OpenAIModels.Chat.GPT4oMini,
+        maxAgentIterations = 10,
+    )
+
+    return AIAgent(
+        promptExecutor = executor,
+        agentConfig = config,
+        strategy = agentStrategy,
+        toolRegistry = toolRegistry,
+        installFeatures = installExtraFeatures,
+    )
+}
+
+exec
+/bin/bash -lc 'find /workspace/koog-bench/tasks/03-tone/submission -type f | sort' in /workspace/koog-bench
+ succeeded in 0ms:
+/workspace/koog-bench/tasks/03-tone/submission/.gitkeep
+/workspace/koog-bench/tasks/03-tone/submission/src/main/kotlin/koogbench/task03/Agent.kt
+
+diff --git a/tasks/03-tone/submission/src/main/kotlin/koogbench/task03/Agent.kt b/tasks/03-tone/submission/src/main/kotlin/koogbench/task03/Agent.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..fc071a50c8e9e2b522e647e1167d76682a183ee2
+--- /dev/null
++++ b/tasks/03-tone/submission/src/main/kotlin/koogbench/task03/Agent.kt
+@@ -0,0 +1,95 @@
++package koogbench.task03
++
++import ai.koog.agents.core.agent.AIAgent
++import ai.koog.agents.core.agent.GraphAIAgent
++import ai.koog.agents.core.agent.config.AIAgentConfig
++import ai.koog.agents.core.dsl.builder.forwardTo
++import ai.koog.agents.core.dsl.builder.strategy
++import ai.koog.agents.core.dsl.extension.nodeExecuteTool
++import ai.koog.agents.core.dsl.extension.nodeLLMRequest
++import ai.koog.agents.core.dsl.extension.nodeLLMSendToolResult
++import ai.koog.agents.core.dsl.extension.onAssistantMessage
++import ai.koog.agents.core.dsl.extension.onToolCall
++import ai.koog.agents.core.tools.SimpleTool
++import ai.koog.agents.core.tools.ToolRegistry
++import ai.koog.prompt.executor.clients.openai.OpenAIModels
++import ai.koog.prompt.executor.model.PromptExecutor
++import ai.koog.serialization.typeToken
++import kotlinx.serialization.Serializable
++
++private object PositiveToneAnalyzer : SimpleTool<PositiveToneAnalyzer.Args>(
++    argsType = typeToken<Args>(),
++    name = "positive_tone_analyzer",
++    description = "Use this when the text is clearly positive, optimistic, praising, or happy.",
++) {
++    @Serializable
++    data class Args(val text: String)
++
++    override suspend fun execute(args: Args): String = "The text has a positive tone."
++}
++
++private object NegativeToneAnalyzer : SimpleTool<NegativeToneAnalyzer.Args>(
++    argsType = typeToken<Args>(),
++    name = "negative_tone_analyzer",
++    description = "Use this when the text is clearly negative, critical, upset, or pessimistic.",
++) {
++    @Serializable
++    data class Args(val text: String)
++
++    override suspend fun execute(args: Args): String = "The text has a negative tone."
++}
++
++private object NeutralToneAnalyzer : SimpleTool<NeutralToneAnalyzer.Args>(
++    argsType = typeToken<Args>(),
++    name = "neutral_tone_analyzer",
++    description = "Use this when the text is factual, balanced, or does not lean positive or negative.",
++) {
++    @Serializable
++    data class Args(val text: String)
++
++    override suspend fun execute(args: Args): String = "The text has a neutral tone."
++}
++
++fun buildAgent(
++    executor: PromptExecutor,
++    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
++): AIAgent<String, String> {
++    val toolRegistry = ToolRegistry {
++        tool(PositiveToneAnalyzer)
++        tool(NegativeToneAnalyzer)
++        tool(NeutralToneAnalyzer)
++    }
++
++    val agentStrategy = strategy<String, String>("tone_analyzer_strategy") {
++        val nodeSendInput by nodeLLMRequest("send_input")
++        val nodeExecuteTool by nodeExecuteTool("execute_tool")
++        val nodeSendToolResult by nodeLLMSendToolResult("send_tool_result")
++
++        edge(nodeStart forwardTo nodeSendInput)
++        edge(nodeSendInput forwardTo nodeFinish onAssistantMessage { true })
++        edge(nodeSendInput forwardTo nodeExecuteTool onToolCall { true })
++        edge(nodeExecuteTool forwardTo nodeSendToolResult)
++        edge(nodeSendToolResult forwardTo nodeFinish onAssistantMessage { true })
++        edge(nodeSendToolResult forwardTo nodeExecuteTool onToolCall { true })
++    }
++
++    val config = AIAgentConfig.withSystemPrompt(
++        prompt =
++            """
++            You analyze the tone of exactly one input text.
++            You must call exactly one of these tools: positive_tone_analyzer, negative_tone_analyzer, neutral_tone_analyzer.
++            Pass the full user text as the tool argument field named text.
++            After the tool returns, respond with the tool result verbatim and nothing else.
++            """.trimIndent(),
++        llm = OpenAIModels.Chat.GPT4oMini,
++        maxAgentIterations = 10,
++    )
++
++    return AIAgent(
++        promptExecutor = executor,
++        agentConfig = config,
++        strategy = agentStrategy,
++        toolRegistry = toolRegistry,
++        installFeatures = installExtraFeatures,
++    )
++}
+
+codex
+Implemented `submission/src/main/kotlin/koogbench/task03/Agent.kt`.
+It defines the three required `SimpleTool`s with exact names and `Args(text: String)` payloads.
+Built a graph-based strategy using `nodeLLMRequest`, `nodeExecuteTool`, and `nodeLLMSendToolResult`.
+Registered the tools in a `ToolRegistry` and returned an `AIAgent` that forwards `installExtraFeatures`.
+Did not run Gradle, per task rules.
+diff --git a/tasks/03-tone/submission/src/main/kotlin/koogbench/task03/Agent.kt b/tasks/03-tone/submission/src/main/kotlin/koogbench/task03/Agent.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..fc071a50c8e9e2b522e647e1167d76682a183ee2
+--- /dev/null
++++ b/tasks/03-tone/submission/src/main/kotlin/koogbench/task03/Agent.kt
+@@ -0,0 +1,95 @@
++package koogbench.task03
++
++import ai.koog.agents.core.agent.AIAgent
++import ai.koog.agents.core.agent.GraphAIAgent
++import ai.koog.agents.core.agent.config.AIAgentConfig
++import ai.koog.agents.core.dsl.builder.forwardTo
++import ai.koog.agents.core.dsl.builder.strategy
++import ai.koog.agents.core.dsl.extension.nodeExecuteTool
++import ai.koog.agents.core.dsl.extension.nodeLLMRequest
++import ai.koog.agents.core.dsl.extension.nodeLLMSendToolResult
++import ai.koog.agents.core.dsl.extension.onAssistantMessage
++import ai.koog.agents.core.dsl.extension.onToolCall
++import ai.koog.agents.core.tools.SimpleTool
++import ai.koog.agents.core.tools.ToolRegistry
++import ai.koog.prompt.executor.clients.openai.OpenAIModels
++import ai.koog.prompt.executor.model.PromptExecutor
++import ai.koog.serialization.typeToken
++import kotlinx.serialization.Serializable
++
++private object PositiveToneAnalyzer : SimpleTool<PositiveToneAnalyzer.Args>(
++    argsType = typeToken<Args>(),
++    name = "positive_tone_analyzer",
++    description = "Use this when the text is clearly positive, optimistic, praising, or happy.",
++) {
++    @Serializable
++    data class Args(val text: String)
++
++    override suspend fun execute(args: Args): String = "The text has a positive tone."
++}
++
++private object NegativeToneAnalyzer : SimpleTool<NegativeToneAnalyzer.Args>(
++    argsType = typeToken<Args>(),
++    name = "negative_tone_analyzer",
++    description = "Use this when the text is clearly negative, critical, upset, or pessimistic.",
++) {
++    @Serializable
++    data class Args(val text: String)
++
++    override suspend fun execute(args: Args): String = "The text has a negative tone."
++}
++
++private object NeutralToneAnalyzer : SimpleTool<NeutralToneAnalyzer.Args>(
++    argsType = typeToken<Args>(),
++    name = "neutral_tone_analyzer",
++    description = "Use this when the text is factual, balanced, or does not lean positive or negative.",
++) {
++    @Serializable
++    data class Args(val text: String)
++
++    override suspend fun execute(args: Args): String = "The text has a neutral tone."
++}
++
++fun buildAgent(
++    executor: PromptExecutor,
++    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
++): AIAgent<String, String> {
++    val toolRegistry = ToolRegistry {
++        tool(PositiveToneAnalyzer)
++        tool(NegativeToneAnalyzer)
++        tool(NeutralToneAnalyzer)
++    }
++
++    val agentStrategy = strategy<String, String>("tone_analyzer_strategy") {
++        val nodeSendInput by nodeLLMRequest("send_input")
++        val nodeExecuteTool by nodeExecuteTool("execute_tool")
++        val nodeSendToolResult by nodeLLMSendToolResult("send_tool_result")
++
++        edge(nodeStart forwardTo nodeSendInput)
++        edge(nodeSendInput forwardTo nodeFinish onAssistantMessage { true })
++        edge(nodeSendInput forwardTo nodeExecuteTool onToolCall { true })
++        edge(nodeExecuteTool forwardTo nodeSendToolResult)
++        edge(nodeSendToolResult forwardTo nodeFinish onAssistantMessage { true })
++        edge(nodeSendToolResult forwardTo nodeExecuteTool onToolCall { true })
++    }
++
++    val config = AIAgentConfig.withSystemPrompt(
++        prompt =
++            """
++            You analyze the tone of exactly one input text.
++            You must call exactly one of these tools: positive_tone_analyzer, negative_tone_analyzer, neutral_tone_analyzer.
++            Pass the full user text as the tool argument field named text.
++            After the tool returns, respond with the tool result verbatim and nothing else.
++            """.trimIndent(),
++        llm = OpenAIModels.Chat.GPT4oMini,
++        maxAgentIterations = 10,
++    )
++
++    return AIAgent(
++        promptExecutor = executor,
++        agentConfig = config,
++        strategy = agentStrategy,
++        toolRegistry = toolRegistry,
++        installFeatures = installExtraFeatures,
++    )
++}
+
+tokens used
+201,638
+Implemented `submission/src/main/kotlin/koogbench/task03/Agent.kt`.
+It defines the three required `SimpleTool`s with exact names and `Args(text: String)` payloads.
+Built a graph-based strategy using `nodeLLMRequest`, `nodeExecuteTool`, and `nodeLLMSendToolResult`.
+Registered the tools in a `ToolRegistry` and returned an `AIAgent` that forwards `installExtraFeatures`.
+Did not run Gradle, per task rules.
+
+--- stderr ---
+Reading API key from stdin...
+Successfully logged in

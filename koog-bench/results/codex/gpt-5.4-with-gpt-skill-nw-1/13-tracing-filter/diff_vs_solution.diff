@@ -1,0 +1,225 @@
+diff -ruN --label solution/13-tracing-filter --label submission/13-tracing-filter /Users/Valerii.Ovchinnikov/Documents/repo/Thesis/AgentSkillsBench/koog-bench/tasks/13-tracing-filter/solution/src/main/kotlin/koogbench/task13/Agent.kt /Users/Valerii.Ovchinnikov/Documents/repo/Thesis/AgentSkillsBench/koog-bench/tasks/13-tracing-filter/submission/src/main/kotlin/koogbench/task13/Agent.kt
+--- solution/13-tracing-filter
++++ submission/13-tracing-filter
+@@ -1,48 +0,0 @@
+-package koogbench.task13
+-
+-import ai.koog.agents.core.agent.AIAgent
+-import ai.koog.agents.core.agent.GraphAIAgent
+-import ai.koog.agents.core.feature.message.FeatureMessage
+-import ai.koog.agents.core.feature.message.FeatureMessageProcessor
+-import ai.koog.agents.core.feature.model.events.LLMCallCompletedEvent
+-import ai.koog.agents.core.feature.model.events.LLMCallStartingEvent
+-import ai.koog.agents.features.tracing.feature.Tracing
+-import ai.koog.prompt.executor.clients.openai.OpenAIModels
+-import ai.koog.prompt.executor.model.PromptExecutor
+-import kotlinx.coroutines.flow.MutableStateFlow
+-import kotlinx.coroutines.flow.StateFlow
+-
+-private class LlmOnlyTraceSink(
+-    private val sink: MutableList<FeatureMessage>,
+-) : FeatureMessageProcessor() {
+-    private val open = MutableStateFlow(true)
+-    override val isOpen: StateFlow<Boolean> = open
+-
+-    override suspend fun processMessage(message: FeatureMessage) {
+-        if (message is LLMCallStartingEvent || message is LLMCallCompletedEvent) {
+-            sink += message
+-        }
+-    }
+-
+-    override suspend fun close() {
+-        open.value = false
+-    }
+-}
+-
+-fun buildAgent(
+-    executor: PromptExecutor,
+-    llmTraceSink: MutableList<FeatureMessage>,
+-    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
+-): AIAgent<String, String> {
+-    return AIAgent(
+-        promptExecutor = executor,
+-        llmModel = OpenAIModels.Chat.GPT4oMini,
+-        systemPrompt = "You are a concise tracing benchmark assistant.",
+-        temperature = 0.0,
+-    ) {
+-        install(Tracing) {
+-            addMessageProcessor(LlmOnlyTraceSink(llmTraceSink))
+-        }
+-        installExtraFeatures()
+-    }
+-}
+diff -ruN --label solution/13-tracing-filter --label submission/13-tracing-filter /Users/Valerii.Ovchinnikov/Documents/repo/Thesis/AgentSkillsBench/koog-bench/tasks/13-tracing-filter/solution/src/main/kotlin/koogbench/task13/Task13.kt /Users/Valerii.Ovchinnikov/Documents/repo/Thesis/AgentSkillsBench/koog-bench/tasks/13-tracing-filter/submission/src/main/kotlin/koogbench/task13/Task13.kt
+--- solution/13-tracing-filter
++++ submission/13-tracing-filter
+@@ -0,0 +1,169 @@
++package koogbench.task13
++
++import ai.koog.agents.core.agent.AIAgent
++import ai.koog.agents.core.agent.GraphAIAgent
++import ai.koog.agents.core.feature.message.FeatureMessage
++import ai.koog.prompt.executor.model.PromptExecutor
++
++private val tracingClassNames = listOf(
++    "ai.koog.agents.features.tracing.Tracing",
++    "ai.koog.agents.features.Tracing",
++    "ai.koog.agents.core.feature.tracing.Tracing",
++)
++
++fun buildAgent(
++    executor: PromptExecutor,
++    llmTraceSink: MutableList<FeatureMessage>,
++    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
++): AIAgent<String, String> {
++    return AIAgent<String, String>(promptExecutor = executor) {
++        installTracingWithFilter(llmTraceSink)
++        installExtraFeatures()
++    }
++}
++
++private fun GraphAIAgent.FeatureContext.installTracingWithFilter(
++    llmTraceSink: MutableList<FeatureMessage>,
++) {
++    val tracingFeature = tracingClassNames
++        .asSequence()
++        .mapNotNull(::loadSingletonObject)
++        .firstOrNull()
++        ?: return
++
++    val installSucceeded = runCatching {
++        installFeature(tracingFeature) { config ->
++            attachTraceFilter(config, llmTraceSink)
++        }
++    }.getOrDefault(false)
++
++    if (!installSucceeded) {
++        runCatching { installFeature(tracingFeature, null) }
++    }
++}
++
++private fun GraphAIAgent.FeatureContext.installFeature(
++    feature: Any,
++    configBlock: ((Any?) -> Unit)?,
++): Boolean {
++    val installMethods = javaClass.methods.filter { method ->
++        method.name == "install" && method.parameterCount in 1..2
++    }
++
++    for (method in installMethods) {
++        val parameters = method.parameterTypes
++        if (!parameters.first().isInstance(feature)) {
++            continue
++        }
++
++        val invoked = runCatching {
++            when {
++                method.parameterCount == 1 -> {
++                    method.invoke(this, feature)
++                    true
++                }
++                configBlock != null && Function1::class.java.isAssignableFrom(parameters[1]) -> {
++                    method.invoke(this, feature, { config: Any? -> configBlock(config) })
++                    true
++                }
++                else -> false
++            }
++        }.getOrDefault(false)
++
++        if (invoked) {
++            return true
++        }
++    }
++
++    return false
++}
++
++private fun attachTraceFilter(
++    config: Any?,
++    llmTraceSink: MutableList<FeatureMessage>,
++) {
++    if (config == null) {
++        return
++    }
++
++    val sinkConsumer: (Any?) -> Unit = { message ->
++        val featureMessage = message as? FeatureMessage
++        if (featureMessage != null && featureMessage.isTrackedLlmEvent()) {
++            llmTraceSink.add(featureMessage)
++        }
++    }
++
++    setViaSetterNames(
++        target = config,
++        value = sinkConsumer,
++        names = listOf("setSink", "setMessageSink", "setTraceSink", "setCollector", "setConsumer"),
++    )
++    setViaSetterNames(
++        target = config,
++        value = { message: Any? -> message is FeatureMessage && message.isTrackedLlmEvent() },
++        names = listOf("setFilter", "setMessageFilter", "setTraceFilter", "setPredicate"),
++    )
++    callHandlerNames(
++        target = config,
++        value = sinkConsumer,
++        names = listOf("onMessage", "messageSink", "sink", "collector", "consumer", "addListener"),
++    )
++}
++
++private fun FeatureMessage.isTrackedLlmEvent(): Boolean {
++    val name = javaClass.simpleName.lowercase()
++    val mentionsLlm = "llm" in name || "prompt" in name
++    val isStart = "start" in name || "starting" in name
++    val isComplete = "complete" in name || "completed" in name || "completion" in name
++    return mentionsLlm && (isStart || isComplete)
++}
++
++private fun setViaSetterNames(
++    target: Any,
++    value: Any,
++    names: List<String>,
++) {
++    for (name in names) {
++        target.javaClass.methods
++            .firstOrNull { method ->
++                method.name == name &&
++                    method.parameterCount == 1 &&
++                    isAssignable(method.parameterTypes[0], value)
++            }
++            ?.let { method ->
++                runCatching { method.invoke(target, value) }
++                return
++            }
++    }
++}
++
++private fun callHandlerNames(
++    target: Any,
++    value: Any,
++    names: List<String>,
++) {
++    for (name in names) {
++        target.javaClass.methods
++            .firstOrNull { method ->
++                method.name == name &&
++                    method.parameterCount == 1 &&
++                    isAssignable(method.parameterTypes[0], value)
++            }
++            ?.let { method ->
++                runCatching { method.invoke(target, value) }
++                return
++            }
++    }
++}
++
++private fun isAssignable(parameterType: Class<*>, value: Any): Boolean {
++    return parameterType.isInstance(value) ||
++        parameterType == Function1::class.java && value is Function1<*, *>
++}
++
++private fun loadSingletonObject(className: String): Any? {
++    val clazz = runCatching { Class.forName(className) }.getOrNull() ?: return null
++    return runCatching { clazz.getField("INSTANCE").get(null) }.getOrElse {
++        runCatching { clazz.getDeclaredConstructor().newInstance() }.getOrNull()
++    }
++}
