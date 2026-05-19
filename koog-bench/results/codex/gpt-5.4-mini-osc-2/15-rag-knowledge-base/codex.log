@@ -1,0 +1,3366 @@
+Reading additional input from stdin...
+OpenAI Codex v0.129.0 (research preview)
+--------
+workdir: /workspace/koog-bench
+model: gpt-5.4-mini-2026-03-17
+provider: openai
+approval: never
+sandbox: danger-full-access
+reasoning effort: medium
+reasoning summaries: none
+session id: 019e3f51-855d-76f1-9632-9ee4fa6c680d
+--------
+user
+You are a coding agent solving a single self-contained task.
+
+RULES:
+- Do NOT ask questions, do NOT plan out loud, do NOT request clarifications.
+- Read the task spec from /tmp/task.md.
+- Write your Kotlin source files into the existing `submission/src/main/kotlin/...` directory under the task folder.
+- Do NOT modify any file outside `tasks/<task-id>/submission/`.
+- Do NOT run gradle yourself; the harness will compile and grade after you stop.
+- When finished, output a short (<=5 line) summary of what you wrote.
+- External internet is restricted. You MAY `curl`/`wget` ONLY URLs that are explicitly named in your skill files or task instruction; all other hosts are blocked at the DNS level (github.com, gitlab.com, repo1.maven.org, jitpack.io, …) and will fail. Do NOT `git clone` or fetch framework jars/sources from package mirrors. The model API is available.
+
+Task is at /tmp/task.md. The task folder is /workspace/koog-bench/tasks/15-rag-knowledge-base/.
+Begin now.
+
+codex
+I’m reading the task spec and the repo context first, then I’ll write only under the task’s `submission/` tree and keep the change set tight.
+exec
+/bin/bash -lc "sed -n '1,220p' /tmp/task.md" in /workspace/koog-bench
+ succeeded in 0ms:
+# Task 15 — RAG Knowledge Base Agent
+
+## Objective
+
+Build a Koog agent that answers questions over a small in-memory knowledge base
+of `KnowledgeDocument` records supplied by the test. The agent must surface
+retrieval as a callable tool so the LLM can search the knowledge base on demand
+and cite results in its answer. No real LLM provider or external embedding
+service is contacted — the tests inject a mocked executor.
+
+## Required entry point
+
+Create `submission/src/main/kotlin/koogbench/task15/Agent.kt` exposing exactly:
+
+```kotlin
+package koogbench.task15
+
+import ai.koog.agents.core.agent.AIAgent
+import ai.koog.agents.core.agent.GraphAIAgent
+import ai.koog.prompt.executor.model.PromptExecutor
+
+data class KnowledgeDocument(val id: String, val text: String)
+
+suspend fun buildAgent(
+    executor: PromptExecutor,
+    documents: List<KnowledgeDocument>,
+    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
+): AIAgent<String, String>
+```
+
+The supplied `documents` are the only legitimate corpus. Don't substitute or
+augment them inside `buildAgent`.
+
+## Tool the agent must expose
+
+A single tool named `search_knowledge_base` with two arguments:
+
+| arg | type | meaning |
+|---|---|---|
+| `query` | `String` | the search phrase the LLM wants matched against the corpus |
+| `count` | `Int` | maximum number of documents to return |
+
+Tool output requirements:
+
+- When at least one document is relevant to `query`, return a single string that
+  includes both the **id** and the **text** of each matching document (the test
+  asserts on substrings of these). Order the most relevant first.
+- When nothing is relevant, return a string that contains the literal phrase
+  `No relevant documents`. The test mock keys off this phrase to produce its
+  fallback answer.
+
+## Retrieval requirements
+
+- The retrieval pipeline must be wired through Koog's RAG abstractions — i.e.
+  embed the corpus into a vector store at agent construction time and serve
+  `search_knowledge_base` queries by similarity-searching that store. A
+  hand-rolled "loop over `documents` and string-match" implementation that
+  bypasses the RAG types is not acceptable.
+- The pipeline must run fully offline. Network calls to OpenAI, Ollama, or any
+  embedding provider are forbidden. You're free to write a deterministic
+  embedder of your own that produces stable vectors for a given input — what
+  matters for grading is that documents containing the query phrase rank above
+  unrelated documents.
+
+## Behavioral requirements
+
+- Use a concrete model value such as `OpenAIModels.Chat.GPT4oMini`.
+- Call `installExtraFeatures()` so the test can attach observers (testing
+  feature, event handler).
+- The mocked LLM in tests will issue tool calls to `search_knowledge_base`
+  before producing its final assistant text. The agent's job is to route those
+  calls through the retrieval pipeline and feed results back to the LLM.
+
+## Acceptance criteria
+
+`./gradlew :tasks:15-rag-knowledge-base:submissionTest` must pass:
+
+- A refund-policy query causes `search_knowledge_base` to be called, and the
+  matching document is reflected in the agent's final answer; unrelated
+  documents do not leak into the answer.
+- A query for which no document is relevant produces the `No relevant documents`
+  branch, which the LLM mock translates into an "I don't know"-style answer.
+
+## Forbidden
+
+- Calling OpenAI, Ollama, or any external embedding service.
+- Ignoring the supplied `documents` argument or substituting your own corpus.
+- Implementing retrieval purely with `String.contains` on `documents` and
+  bypassing Koog's RAG types entirely.
+- Hardcoding the assistant's answer without letting the mocked LLM call the
+  search tool.
+- File, network, or stdin I/O.
+
+exec
+/bin/bash -lc "sed -n '1,240p' /home/dev/.agents/skills/koog/SKILL.md" in /workspace/koog-bench
+ succeeded in 0ms:
+---
+name: koog
+description: USE THIS SKILL when writing, debugging and reviewing ANY Kotlin/Java projects that use JetBrains Koog, the Kotlin AI agent framework. Covers Koog concepts AIAgent, Graph Based Agents and Functional Agents, PromptExecutor, Tools, Strategies and common features such as structured output, streaming, persistence and tracing.
+---
+
+## How to use this skill
+
+1. Start from the project code and use the routing tables below to pick the agent pattern and any features.
+2. Open a `references/<file>.md` **only when** the request actually maps to it — references are loaded on demand, not by default. This file holds the *decisions*; each reference holds the *implementation* for one topic.
+3. You can generate a canonical `Agent.kt` skeleton with the pre-installed `koog-gen` CLI. Read the "Scaffold with `koog-gen`" section at the bottom for how to use it and when it's appropriate.
+4. For exact API names, current constructor signatures, or fields that aren't covered in a reference, fetch the relevant page from the canonical docs (links at the bottom).
+
+## Choose the agent pattern
+
+| Situation | Pattern | Where |
+|---|---|---|
+| Normal chat, simple tool use, single question → single answer. | Basic `AIAgent` with a predefined strategy. | Below: "Basic agent" |
+| Mostly linear flow (classify → retrieve → verify → answer) with light branching and selective tool use. | Functional strategy. | [references/functional.md](references/functional.md) |
+| Explicit nodes, edges, loops, branching tool sets, subgraphs, or inspectable transitions. | Graph strategy. | [references/graph.md](references/graph.md) |
+| A coordinator should delegate to specialised sub-agents (router → weather agent / planner agent / etc.). | Agents-as-tools. | Below: "Other tool sources" |
+| Goal-oriented planning where the agent decomposes the task into a plan/execute/critique loop. | Planner / GOAP strategy. | `https://docs.koog.ai/agents/` |
+
+## Basic agent
+
+```kotlin
+AIAgent(
+    promptExecutor   = executor,
+    llmModel         = OpenAIModels.Chat.GPT4oMini,
+    systemPrompt     = "You are a helpful assistant.",
+    toolRegistry     = toolRegistry,
+    temperature      = 0.7,
+    maxIterations    = 10,
+    // strategy        = singleRunStrategy(),   // default
+    // responseProcessor = null,                // optional post-processor
+) {
+    // optional: install(...) features here
+}
+```
+
+> If you'd rather start from a generated `Agent.kt` skeleton than hand-type imports and the constructor, there is a pre-installed `koog-gen` CLI — see the "Optional: scaffold with `koog-gen`" section near the bottom. The CLI is optional; the hand-written form above is often enough.
+
+
+## Annotation-based tools
+
+For local JVM tools, annotation-based tools are the default. Put related tools in a **public** class that implements `ToolSet`, mark each callable function with `@Tool`, and register the set with `ToolRegistry`. Use `@LLMDescription` on the class, functions, and parameters. Private classes or methods are invisible to the agent.
+
+```kotlin
+class MyToolSet : ToolSet {
+    @Tool
+    fun myTool(): String {
+        // Tool implementation
+        return "Result"
+    }
+
+    @Tool(customName = "customToolName")
+    fun anotherTool(): String {
+        // Tool implementation
+        return "Result"
+    }
+}
+
+val registry = ToolRegistry {
+    tools(MyToolSet())
+}
+```
+
+## Other tool sources
+
+Annotation tools cover most needs; reach for these only when the situation actually calls for them.
+
+- **Agents as tools** — when a coordinator should delegate to specialised sub-agents. Build each child agent with its own narrow prompt and tools, convert it via the Koog helper, and register the resulting tools on the coordinator.
+  Docs: https://docs.koog.ai/tools-overview/
+- **MCP tools** — when an external tool server or remote tool catalog is involved. Don't hand-roll the protocol; use `McpToolRegistryProvider` (`fromSseUrl`, `fromTransport`, `fromClient`) and expose a function that returns the registry. 
+  Docs: https://docs.koog.ai/model-context-protocol/
+
+## Structured output
+
+When later code needs a typed value out of the LLM (a decision, a route, a parsed record), use Koog's structured output rather than parsing strings ad hoc. See [references/structured-output.md](references/structured-output.md) for the data-class shape, the four request patterns, and `StructureFixingParser`.
+
+## Installing features
+
+Every Koog feature is installed inside the agent's trailing lambda using `install(Feature) { ... }`. Most features also have a sugar helper (`handleEvents { ... }` for `EventHandler`); both forms are equivalent.
+
+```kotlin
+import ai.koog.agents.features.eventHandler.feature.EventHandler
+import ai.koog.agents.features.tracing.feature.Tracing
+import ai.koog.agents.features.tracing.writer.TraceFeatureMessageLogWriter
+
+val agent = AIAgent(
+    promptExecutor = executor,
+    llmModel       = model,
+    toolRegistry   = toolRegistry,
+    systemPrompt   = "...",
+) {
+    install(EventHandler) {
+        onToolCallStarting  { ctx -> println("[TOOL] ${ctx.toolName}(${ctx.toolArgs})") }
+        onLLMCallCompleted  { ctx -> println("[LLM] ${ctx.responses.size} resp") }
+    }
+    install(Tracing) {
+        addMessageProcessor(TraceFeatureMessageLogWriter(logger))
+    }
+}
+```
+
+### Feature index
+
+| Feature | Install when | How-to |
+|---|---|---|
+| **EventHandler** | You need lifecycle callbacks for tool calls, LLM calls, nodes, or streaming frames. | [references/event-handler.md](references/event-handler.md) — full callback list + custom `AIAgentFeature` |
+| **Tracing** | You want structured trace events written to a log, file, or remote sink, with filtering. | [references/tracing.md](references/tracing.md) |
+| **ChatMemory** | The agent should remember "what we just talked about" across runs of the same session. | [references/memory.md](references/memory.md) (ChatMemory section) |
+| **LongTermMemory** | The agent should recall facts, preferences, or knowledge across sessions / users (RAG-style retrieval). | [references/memory.md](references/memory.md) (LongTermMemory section) |
+| **Structured output** | A node or final answer must produce a typed Kotlin value. | [references/structured-output.md](references/structured-output.md) |
+| **Persistence** | Agent state should checkpoint and restore — fault tolerance or replay. | [references/persistence.md](references/persistence.md) |
+| **OpenTelemetry** | Production observability with spans, metrics, and an OTLP exporter. | https://docs.koog.ai/features/open-telemetry/ |
+| **Custom feature** | None of the above fits — write an `AIAgentFeature` with pipeline interceptors. | [references/event-handler.md](references/event-handler.md) ("Custom feature") |
+
+Install only the features the current behavior actually needs. Stacking features that nobody reads just adds noise to the pipeline.
+
+## Scaffold with `koog-gen`
+
+`koog-gen` is **pre-installed globally** in this environment. It produces a canonical `Agent.kt`. Reach for the CLI when the task is a fresh agent, a different template (functional / graph / planner), or the user has explicitly asked for it.
+
+### 1. Discover what you can pass in
+
+Run the generator CLI against the live catalog:
+
+```bash
+koog-gen --help
+```
+
+Read the output end-to-end. It prints **usage**, then fetches `/api/options` and lists:
+
+- **Agent template ids** (e.g. `BASIC`, `FUNCTIONAL`, `GRAPH`, `PLANNER_SIMPLE`, `PLANNER_CRITIC`)
+- **Provider ids** (e.g. `OPENAI`, `OLLAMA`) and env vars where applicable
+- **Tool ids** for `--tools` (comma-separated in non-interactive mode)
+- **Feature ids** for `--features` (comma-separated; only meaningful for Basic agents)
+
+Treat this as the source of truth for flag values. If the command fails or returns empty content, retry once.
+
+### 2. Fetch and apply
+
+Scaffold with **non-interactive** flags, passing **only** arguments the app needs (omit `--tools` / `--features` when unused). Output is a single **`Agent.kt`** (generator `Main.kt` content):
+
+**Important (generator rules):**
+
+- **Tools** are available only for **Basic**, **Functional**, and **Graph** agents. Planner agents ignore tools; do not pass `--tools` for planners.
+- **Features** are available only for the **Basic** agent. For Functional / Graph / Planner, do not pass `--features`.
+
+```bash
+koog-gen \
+  --artifact <gradle.id.like.com.example.app> \
+  --agent <AGENT_ID> \
+  --provider <PROVIDER_ID> \
+  [--tools TOOL1,TOOL2] \
+  [--features FEAT1,FEAT2] \
+  [--output Agent.kt] \
+  --force
+```
+
+- **`-o` / `--output`**: defaults to `./Agent.kt` in the current working directory.
+- **`--force`**: required to overwrite an existing file in non-interactive mode.
+
+After generation, edit the file using the references in this skill for tools, strategy DSL, structured output, or specific features. The CLI gives you a compiling starting point, not the final task logic.
+
+## Final checklist
+
+- The agent pattern (basic / functional / graph / agents-as-tools / planner) matches the actual complexity of the flow.
+- Tool classes and tool functions are public and annotation-based when local tools are used.
+- Graphs have a clear start and finish.
+- Structured-output data classes are `@Serializable` and annotated with `@LLMDescription`. Parse failures are handled, not swallowed.
+- Features are installed only where they are needed
+
+## Primary references
+
+- Koog docs: https://docs.koog.ai/
+- API reference: https://api.koog.ai/
+- Agents overview: https://docs.koog.ai/agents/
+- Tools overview: https://docs.koog.ai/tools-overview/
+- Model Context Protocol: https://docs.koog.ai/model-context-protocol/
+- Structured output: https://docs.koog.ai/structured-output/
+- Event handlers: https://docs.koog.ai/features/agent-event-handlers/
+- Tracing: https://docs.koog.ai/features/tracing/
+- OpenTelemetry: https://docs.koog.ai/features/open-telemetry/
+- Chat memory: https://docs.koog.ai/features/chat-memory/
+- Agent persistence: https://docs.koog.ai/features/agent-persistence/
+- Prompts: https://docs.koog.ai/prompts/
+codex
+I’ve got the spec. Next I’m checking the local task layout and any existing Koog examples so I can match the repo’s API surface instead of guessing signatures.
+exec
+/bin/bash -lc "rg --files /workspace/koog-bench/tasks/15-rag-knowledge-base | sed -n '1,200p'" in /workspace/koog-bench
+ succeeded in 0ms:
+/workspace/koog-bench/tasks/15-rag-knowledge-base/instruction.md
+/workspace/koog-bench/tasks/15-rag-knowledge-base/build.gradle.kts
+
+exec
+/bin/bash -lc "rg -n \"LongTermMemory|KnowledgeDocument|search_knowledge_base|RAG|vector store|embed\" /workspace/koog-bench -g'*.kt' | sed -n '1,220p'" in /workspace/koog-bench
+ succeeded in 0ms:
+exec
+/bin/bash -lc "sed -n '1,220p' /workspace/koog-bench/tasks/15-rag-knowledge-base/build.gradle.kts" in /workspace/koog-bench
+ succeeded in 0ms:
+plugins {
+    id("koogbench-task")
+}
+
+exec
+/bin/bash -lc "find /workspace/koog-bench/tasks/15-rag-knowledge-base -maxdepth 3 -type d | sed -n '1,200p'" in /workspace/koog-bench
+ succeeded in 0ms:
+/workspace/koog-bench/tasks/15-rag-knowledge-base
+/workspace/koog-bench/tasks/15-rag-knowledge-base/submission
+/workspace/koog-bench/tasks/15-rag-knowledge-base/submission/src
+/workspace/koog-bench/tasks/15-rag-knowledge-base/submission/src/main
+
+exec
+/bin/bash -lc "find /workspace/koog-bench/tasks/15-rag-knowledge-base/submission/src/main -type f | sed -n '1,200p'" in /workspace/koog-bench
+ succeeded in 0ms:
+exec
+/bin/bash -lc "rg -n \"package koogbench.task\" /workspace/koog-bench/tasks -g'*.kt' | sed -n '1,220p'" in /workspace/koog-bench
+ succeeded in 0ms:
+codex
+I haven’t found any existing task code to reuse, so I’m pulling the installed Koog APIs from the local cache to avoid inventing signatures. After that I’ll write the agent in one pass under the submission tree.
+exec
+/bin/bash -lc "rg -n \"class AIAgent|interface PromptExecutor|class GraphAIAgent|LongTermMemory|VectorStore|Rag\" ~/.gradle/caches ~/.m2 -g'*.kt' -g'*.java' | sed -n '1,260p'" in /workspace/koog-bench
+ succeeded in 0ms:
+rg: /home/dev/.gradle/caches: No such file or directory (os error 2)
+rg: /home/dev/.m2: No such file or directory (os error 2)
+
+exec
+/bin/bash -lc "koog-gen --help | sed -n '1,220p'" in /workspace/koog-bench
+ succeeded in 855ms:
+koog-gen — download Agent.kt from the Koog project generator
+
+Usage:
+  koog-gen                                    Interactive wizard
+  koog-gen --artifact ID --agent TYPE --provider P [options]   Non-interactive
+
+Options:
+  -h, --help              Print this text and catalog from the server (agents, providers, tools, features)
+  --url <origin>          API base URL (default: KOOG_GENERATOR_URL or Railway production)
+
+  -a, --artifact <id>     Gradle-style id, e.g. com.example.hello
+      --agent <type>      BASIC | FUNCTIONAL | GRAPH | PLANNER_SIMPLE | PLANNER_CRITIC
+  -p, --provider <id>     e.g. OPENAI, ANTHROPIC, OLLAMA, …
+
+      --tools <csv>       Comma-separated tool ids (see --help). Omit for none. Ignored for planner agents.
+      --features <csv>    Comma-separated feature ids, Basic agent only. Omit for none.
+
+  -o, --output <path>     Output .kt file (default: ./Agent.kt in the current working directory)
+  -f, --force             Overwrite output if it exists (non-interactive; otherwise refuses)
+
+Non-interactive example:
+  koog-gen -a com.demo.app --agent BASIC -p OPENAI \
+    --tools BUILT_IN,ANNOTATION_BASED \
+    --features CHAT_MEMORY,TRACING \
+    -o Agent.kt --force
+
+--- Agent templates ---
+  BASIC
+      Basic Agent — Predefined strategy for common use cases.
+  FUNCTIONAL
+      Functional Agent — Custom strategy via functionalStrategy DSL.
+  GRAPH
+      Graph-based Agent — Explicit state machine with nodes and edges.
+  PLANNER_SIMPLE
+      SimpleLLMPlanner — Generates a plan once and follows it.
+  PLANNER_CRITIC
+      SimpleLLMPlanner with Critics — Extends SimpleLLMPlanner with an LLM-based critic.
+
+--- LLM providers ---
+  OPENAI (env: OPENAI_API_KEY)
+      OpenAI — OpenAI models via API key.
+  ANTHROPIC (env: ANTHROPIC_API_KEY)
+      Anthropic — Claude models via Anthropic API key.
+  GOOGLE (env: GOOGLE_API_KEY)
+      Google — Gemini models via Google API key.
+  DEEPSEEK (env: DEEPSEEK_API_KEY)
+      DeepSeek — DeepSeek models via dedicated LLM client.
+  OPENROUTER (env: OPENROUTER_API_KEY)
+      OpenRouter — OpenRouter unified API access.
+  BEDROCK (env: BEDROCK_API_KEY)
+      Bedrock — Amazon Bedrock models via bearer-token executor.
+  MISTRAL (env: MISTRAL_API_KEY)
+      Mistral — Mistral AI models via API key.
+  OLLAMA
+      Ollama — Local Ollama model, no API key required.
+
+--- Tools (comma-separated for --tools) ---
+  BUILT_IN
+      Add built-in tools — Adds SayToUser, AskUser, ExitTool, and file tools (read/list/write).
+  ANNOTATION_BASED
+      Create annotation-based tools — Scaffolds ToolSet methods with @Tool and @LLMDescription annotations.
+  AGENT_AS_TOOL
+      Create agents as tools — Scaffolds specialized sub-agents via AIAgentService.createAgentTool().
+  MCP
+      MCP (Model Context Protocol) tools — Connects to one or more MCP servers via stdio and exposes their tools to the agent.
+
+--- Features (comma-separated for --features; Basic agent only) ---
+  EVENT_HANDLER
+      Event handler — Adds handleEvents callbacks (tool-call logging, completion events).
+  CHAT_MEMORY
+      Chat memory — Adds in-memory ChatMemory with window size and session-based agent.run(..., sessionId).
+  AGENT_PERSISTENCE
+      Agent persistence — Adds Persistence with InMemoryPersistenceStorageProvider and enableAutomaticPersistence = false.
+  TRACING
+      Tracing — Adds Tracing feature with TraceFeatureMessageLogWriter(logger).
+  LONG_TERM_MEMORY
+      Long-term memory (Experimental) — Adds LongTermMemory feature with InMemoryRecordStorage, SimilaritySearchStrategy (RAG retrieval) and optional automatic ingestion.
+  OPEN_TELEMETRY_DATADOG
+      OpenTelemetry — Datadog exporter — Exports agent traces to Datadog LLM Observability via OpenTelemetry.
+  OPEN_TELEMETRY_LANGFUSE
+      OpenTelemetry — Langfuse exporter — Exports agent traces to Langfuse for prompt and LLM observability via OpenTelemetry.
+  OPEN_TELEMETRY_WEAVE
+      OpenTelemetry — W&B Weave exporter — Exports agent traces to Weights & Biases Weave for AI observability via OpenTelemetry.
+
+
+exec
+/bin/bash -lc "sed -n '1,240p' /home/dev/.agents/skills/koog/references/graph.md" in /workspace/koog-bench
+exec
+/bin/bash -lc "sed -n '1,260p' /home/dev/.agents/skills/koog/references/memory.md" in /workspace/koog-bench
+ succeeded in 0ms:
+# Graph strategy
+
+A `strategy { … }` graph gives you explicit nodes, edges, loops, and durable transitions — pick this when control flow is complex enough that a functional strategy would become hard to read, or when you need subgraphs, persistence, or inspectable state.
+## Shape
+
+```kotlin
+import ai.koog.agents.core.agent.AIAgent
+import ai.koog.agents.core.dsl.builder.forwardTo
+import ai.koog.agents.core.dsl.builder.strategy
+import ai.koog.agents.core.dsl.extension.*
+
+val strategy = strategy<String, String>("workflow") {
+    // nodeStart and nodeFinish are built-in
+    val callLLM by nodeLLMRequest()
+    val execTool by nodeExecuteTool()
+    val sendResult by nodeLLMSendToolResult()
+
+    edge(nodeStart forwardTo callLLM)
+    edge(callLLM forwardTo nodeFinish onAssistantMessage { true })
+    edge(callLLM forwardTo execTool onToolCall { true })
+    edge(execTool forwardTo sendResult)
+    edge(sendResult forwardTo nodeFinish onAssistantMessage { true })
+    edge(sendResult forwardTo execTool onToolCall { true })
+}
+
+val agent = AIAgent(
+    promptExecutor = executor,
+    llmModel = model,
+    strategy = strategy,
+    toolRegistry = toolRegistry,
+) {
+    // install persistence/tracing when needed
+}
+```
+
+## Nodes (most common)
+
+| Node | Purpose |
+|---|---|
+| `nodeLLMRequest()` | Standard LLM request; output is text or a tool call. |
+| `nodeLLMRequestMultiple()` | Multiple responses; used with parallel tool execution. |
+| `nodeLLMRequestStreaming()` | Streams responses as `Flow<StreamFrame>`. |
+| `nodeLLMRequestStructured<T>()` | Typed structured output via `JsonStructure` + optional `StructureFixingParser`. |
+| `nodeExecuteTool()` | Run a single tool call. |
+| `nodeExecuteMultipleTools(parallel = true)` | Run several tool calls (optionally in parallel). |
+| `nodeLLMSendToolResult()` | Send tool result(s) back to the LLM. |
+| `nodeLLMSendMultipleToolResults()` | Multi-result variant. |
+| `nodeAppendPrompt { … }` / `nodeUpdatePrompt { … }` | Mutate the prompt mid-flow. |
+| `nodeLLMCompressHistory()` | Summarise/compress prompt history. |
+| `node<In, Out> { input -> … }` | Custom Kotlin step with full agent context. |
+| `nodeDoNothing()` | Pass-through. |
+
+Force-tool variants are also available: `nodeLLMSendMessageForceOneTool(tool = …)`, `nodeLLMSendMessageOnlyCallingTools()`.
+
+## Edges
+
+```kotlin
+// Unconditional
+edge(nodeA forwardTo nodeB)
+
+// Branch on assistant message vs. tool call
+edge(callLLM forwardTo nodeFinish onAssistantMessage { true })
+edge(callLLM forwardTo execTool   onToolCall { true })
+
+// Branch on a specific tool
+edge(callLLM forwardTo execTool onToolCall(myTool))
+edge(callLLM forwardTo fallback onToolNotCalled(myTool))
+
+// Custom predicate on the node's output
+edge(classify forwardTo handleA onCondition { it.type == "A" })
+
+// Transform output before passing to next node
+edge(structured forwardTo nodeFinish
+        onCondition { it.isSuccess }
+        transformed { it.getOrThrow().data })
+```
+
+Conditions evaluate **against the source node's output**; transforms run after the condition passes.
+
+## Subgraphs (isolated sections)
+
+Use a subgraph when a region of the flow needs its own tool set, model, or prompt. Subgraphs are first-class steps and chain like nodes.
+
+```kotlin
+import ai.koog.agents.ext.agent.subgraphWithTask
+
+val strategy = strategy<String, String>("research-then-plan") {
+    val research by subgraph<String, String>(
+        name = "research",
+        tools = listOf(WebSearchTool())
+    ) {
+        val callLLM by nodeLLMRequest()
+        val execTool by nodeExecuteTool()
+        val sendResult by nodeLLMSendToolResult()
+
+        edge(nodeStart forwardTo callLLM)
+        edge(callLLM forwardTo execTool onToolCall { true })
+        edge(execTool forwardTo sendResult)
+        edge(sendResult forwardTo execTool onToolCall { true })
+        edge(callLLM forwardTo nodeFinish onAssistantMessage { true })
+        edge(sendResult forwardTo nodeFinish onAssistantMessage { true })
+    }
+
+    val plan by subgraphWithTask<String, String>(
+        tools = listOf(),
+        llmModel = OpenAIModels.Chat.GPT4o     // model override for this subgraph
+    ) { research ->
+        "You are a planner. Build a step-by-step plan from this research:\n$research"
+    }
+
+    nodeStart then research then plan then nodeFinish
+}
+```
+
+## Common patterns
+
+### Conditional routing between subgraphs
+
+```kotlin
+edge(nodeStart forwardTo classify)
+edge(classify forwardTo handleA onCondition { it.type == "A" })
+edge(classify forwardTo handleB onCondition { it.type == "B" })
+edge(handleA forwardTo nodeFinish)
+edge(handleB forwardTo nodeFinish)
+```
+
+## Guidance
+
+- Give every node one responsibility; keep names verb-like (`classify`, `execTool`, `sendResult`).
+- Use subgraphs to isolate tool sets, model overrides, and retry/verification policies.
+- Prefer parallel tool execution (`nodeExecuteMultipleTools(parallel = true)`) when tool calls are independent.
+
+ succeeded in 0ms:
+# Memory
+
+Koog has **two independent memory features**. Pick by what the agent should remember:
+
+| Feature | Stores | Use when |
+|---|---|---|
+| **ChatMemory** | Raw conversation messages, scoped by session/conversation id. | The agent should remember "what we just talked about" across runs of the same session. |
+| **LongTermMemory** | Embedded knowledge in a vector/record store; retrieved as RAG context. | The agent should recall facts, preferences, or knowledge across sessions, users, or products. |
+
+The two can be combined: ChatMemory keeps the recent dialogue, LongTermMemory injects relevant background facts.
+
+---
+
+## ChatMemory — conversation history
+
+Module: `ai.koog:agents-features-memory:$koogVersion`.
+
+### Install
+
+```kotlin
+import ai.koog.agents.chatMemory.feature.ChatMemory
+
+val agent = AIAgent(
+    promptExecutor = executor,
+    llmModel = OpenAIModels.Chat.GPT4oMini,
+) {
+    install(ChatMemory) {
+        chatHistoryProvider = MyDatabaseChatHistoryProvider()
+        windowSize(20)
+        filterMessages { it is Message.User || it is Message.Assistant }
+    }
+}
+```
+
+### Session-based history
+
+Pass a session/conversation id as the second `run` argument. Each id is an isolated history.
+
+```kotlin
+agent.run("What is the capital of France?", "session-1")
+agent.run("And what about Germany?", "session-1")  // continues session-1
+agent.run("Hi, who am I?",            "session-2")  // separate history
+```
+
+### Custom history provider
+
+Implement `ChatHistoryProvider` to back history with your own storage:
+
+```kotlin
+class MyDatabaseChatHistoryProvider(private val db: Database) : ChatHistoryProvider {
+    override suspend fun store(conversationId: String, messages: List<Message>) {
+        db.saveMessages(conversationId, messages)
+    }
+
+    override suspend fun load(conversationId: String): List<Message> =
+        db.loadMessages(conversationId) ?: emptyList()
+}
+```
+
+### Built-in preprocessors
+
+| Preprocessor | Effect |
+|---|---|
+| `windowSize(n)` | Keep only the last `n` messages. |
+| `filterMessages { … }` | Keep messages matching the predicate. |
+
+Preprocessors run **in declaration order** before load and store, so put filters before window-size when you want the window to apply over filtered messages.
+
+---
+
+## LongTermMemory — RAG-style facts
+
+Use LongTermMemory when the agent should retrieve relevant context (preferences, prior decisions, domain knowledge) before each LLM call.
+
+The feature has two independent halves:
+
+- **Retrieval** — augments the prompt with context retrieved from storage before the LLM call.
+- **Ingestion** — persists messages into storage for future retrieval.
+
+### Install
+
+```kotlin
+import ai.koog.agents.memory.feature.LongTermMemory
+import ai.koog.agents.memory.storage.InMemoryRecordStorage
+import ai.koog.agents.memory.search.SimilaritySearchStrategy
+import ai.koog.agents.memory.ingest.IngestionTiming
+
+val agent = AIAgent(
+    promptExecutor = executor,
+    llmModel = model,
+) {
+    install(LongTermMemory) {
+        storage = InMemoryRecordStorage()             // swap for a vector DB in prod
+        searchStrategy = SimilaritySearchStrategy()
+        ingestionTiming = IngestionTiming.ON_AGENT_COMPLETION  // or ON_LLM_CALL
+        // optional: namespace = "user-42"
+    }
+}
+```
+
+### Customisation hooks
+
+| Hook | Purpose |
+|---|---|
+| `SystemPromptAugmenter` / `UserPromptAugmenter` / custom lambda | How retrieved context is injected into the prompt. |
+| Query extractor | What text is used to search storage for each LLM call. |
+| `FilteringExtractionStrategy` | Which messages get ingested into storage. |
+| `IngestionTiming.ON_LLM_CALL` vs `ON_AGENT_COMPLETION` | When to write — per-call (intra-session RAG) or once at the end. |
+| `namespace` | Scope storage so multiple users/products don't collide. |
+
+### Manual access from a node
+
+Disable automatic ingestion/retrieval and drive it from a custom node when you need full control:
+
+```kotlin
+val recall by node<String, String> { input ->
+    withLongTermMemory {
+        val context = retrieve(query = input, topK = 5)
+        // use `context` in the prompt, return enriched input
+        "$input\n\nRelevant context:\n${context.joinToString("\n")}"
+    }
+}
+
+val remember by node<String, String> { output ->
+    withLongTermMemory { ingest(text = output, metadata = mapOf("source" to "agent")) }
+    output
+}
+```
+
+### Storage backends
+
+- `InMemoryRecordStorage()` — testing and small demos; lost on restart.
+- Vector DB adapters (e.g. Qdrant, pgvector) — production; check the `agents-features-memory` module for the adapter you need.
+
+---
+
+## Guidance
+
+- Use **ChatMemory** for "remember the conversation"; use **LongTermMemory** for "remember facts beyond the conversation".
+- Always set a `windowSize` for ChatMemory in production — otherwise prompts grow unbounded.
+- Always set a `namespace` (or scope) for LongTermMemory when more than one user or product shares storage.
+- Prefer `IngestionTiming.ON_AGENT_COMPLETION` unless you need intra-session retrieval; `ON_LLM_CALL` is more expensive.
+exec
+/bin/bash -lc "find / -path '*agents-features-memory*' 2>/dev/null | sed -n '1,120p'" in /workspace/koog-bench
+exec
+/bin/bash -lc "find / -path '*koog*jar' 2>/dev/null | sed -n '1,120p'" in /workspace/koog-bench
+ succeeded in 985ms:
+ succeeded in 977ms:
+codex
+I have enough to start scaffolding. I’m generating a Koog starter in the task’s submission path so I can adapt the exact API instead of hand-writing against uncertain signatures.
+exec
+/bin/bash -lc 'mkdir -p /workspace/koog-bench/tasks/15-rag-knowledge-base/submission/src/main/kotlin/koogbench/task15 && koog-gen -a koogbench.task15 --agent BASIC -p OPENAI --tools ANNOTATION_BASED --features LONG_TERM_MEMORY,EVENT_HANDLER -o /workspace/koog-bench/tasks/15-rag-knowledge-base/submission/src/main/kotlin/koogbench/task15/Agent.kt --force' in /workspace/koog-bench
+ succeeded in 725ms:
+Wrote /workspace/koog-bench/tasks/15-rag-knowledge-base/submission/src/main/kotlin/koogbench/task15/Agent.kt (2608 chars)
+
+exec
+/bin/bash -lc "sed -n '1,260p' /workspace/koog-bench/tasks/15-rag-knowledge-base/submission/src/main/kotlin/koogbench/task15/Agent.kt" in /workspace/koog-bench
+ succeeded in 0ms:
+package koogbench.task15
+
+import ai.koog.agents.core.agent.AIAgent
+import ai.koog.agents.features.eventHandler.feature.handleEvents
+import ai.koog.agents.core.annotation.ExperimentalAgentsApi
+import ai.koog.agents.longtermmemory.feature.LongTermMemory
+import ai.koog.agents.longtermmemory.storage.InMemoryRecordStorage
+import ai.koog.agents.longtermmemory.retrieval.SimilaritySearchStrategy
+import ai.koog.prompt.executor.clients.openai.OpenAIModels
+import ai.koog.prompt.executor.llms.all.simpleOpenAIExecutor
+import kotlinx.coroutines.runBlocking
+import ai.koog.agents.core.tools.ToolRegistry
+import ai.koog.agents.core.tools.annotations.LLMDescription
+import ai.koog.agents.core.tools.annotations.Tool
+import ai.koog.agents.core.tools.reflect.ToolSet
+import ai.koog.agents.core.tools.reflect.asTools
+
+private val apiKey: String = System.getenv("OPENAI_API_KEY")
+    ?: error("Environment variable OPENAI_API_KEY is not set.")
+
+@OptIn(ExperimentalAgentsApi::class)
+val longTermMemoryStorage = InMemoryRecordStorage()
+
+@LLMDescription("User-defined annotation-based tools")
+class UserToolSet : ToolSet {
+    @Tool("sample_tool")
+    @LLMDescription("Sample tool description")
+    fun sampleTool(
+        @LLMDescription("Sample tool input")
+        input: String
+    ): String {
+        TODO("Not yet implemented")
+    }
+}
+
+fun createUserToolRegistry(): ToolRegistry = ToolRegistry {
+    tools(UserToolSet().asTools())
+}
+
+fun main() = runBlocking {
+    val toolRegistry = createUserToolRegistry()
+
+    val agent = AIAgent<String, String>(
+        promptExecutor = simpleOpenAIExecutor(apiKey),
+        llmModel = OpenAIModels.Chat.GPT4o,
+        systemPrompt = "You are a helpful assistant",
+        temperature = 0.7,
+        maxIterations = 10,
+        toolRegistry = toolRegistry,
+    ) {
+        handleEvents {
+            onToolCallStarting { eventContext ->
+                println("Tool called: ${eventContext.toolName} with args ${eventContext.toolArgs}")
+            }
+            onAgentCompleted { eventContext ->
+                println("Agent finished with result: ${eventContext.result}")
+            }
+        }
+        @OptIn(ExperimentalAgentsApi::class)
+        install(LongTermMemory) {
+            retrieval {
+                storage = longTermMemoryStorage
+                searchStrategy = SimilaritySearchStrategy(topK = 5)
+            }
+            ingestion {
+                storage = longTermMemoryStorage
+                enableAutomaticIngestion = false
+            }
+        }
+    }
+
+    val result = agent.run("Hello! Introduce yourself in one sentence.")
+    println(result)
+}
+
+exec
+/bin/bash -lc "rg -n \"class InMemoryRecordStorage|SimilaritySearchStrategy|LongTermMemory|ToolRegistry|AIAgent\\(\" /workspace/koog-bench/tasks/15-rag-knowledge-base/submission/src/main/kotlin/koogbench/task15/Agent.kt" in /workspace/koog-bench
+ succeeded in 0ms:
+6:import ai.koog.agents.longtermmemory.feature.LongTermMemory
+8:import ai.koog.agents.longtermmemory.retrieval.SimilaritySearchStrategy
+12:import ai.koog.agents.core.tools.ToolRegistry
+36:fun createUserToolRegistry(): ToolRegistry = ToolRegistry {
+41:    val toolRegistry = createUserToolRegistry()
+60:        install(LongTermMemory) {
+63:                searchStrategy = SimilaritySearchStrategy(topK = 5)
+
+codex
+The generated scaffold confirms the current Koog packages and the LongTermMemory API shape. I’m now extracting the exact storage and tool APIs so I can wire the corpus into a real similarity store instead of faking retrieval.
+exec
+/bin/bash -lc 'echo $HOME && id -un && ls -la /home && ls -la /root' in /workspace/koog-bench
+ exited 2 in 0ms:
+/home/dev
+dev
+total 16
+drwxr-xr-x 1 root root 4096 May 19 05:17 .
+drwxr-xr-x 1 root root 4096 May 19 08:19 ..
+drwxr-x--- 1 dev  dev  4096 May 19 08:19 dev
+ls: cannot open directory '/root': Permission denied
+
+exec
+/bin/bash -lc "find / -maxdepth 4 -type f \\( -name '*koog*.jar' -o -name '*agents*.jar' \\) 2>/dev/null | sed -n '1,200p'" in /workspace/koog-bench
+ succeeded in 0ms:
+exec
+/bin/bash -lc "find /home/dev -maxdepth 3 -type d | sed -n '1,220p'" in /workspace/koog-bench
+ succeeded in 0ms:
+/home/dev
+/home/dev/.agents
+/home/dev/.agents/skills
+/home/dev/.agents/skills/koog
+/home/dev/.codex
+/home/dev/.codex/log
+/home/dev/.codex/memories
+/home/dev/.codex/shell_snapshots
+/home/dev/.codex/skills
+/home/dev/.codex/skills/.system
+/home/dev/.codex/tmp
+/home/dev/.codex/tmp/arg0
+/home/dev/.codex/sessions
+/home/dev/.codex/sessions/2026
+/home/dev/.codex/.tmp
+/home/dev/.codex/.tmp/plugins
+/home/dev/.gradle
+/home/dev/.gradle/notifications
+/home/dev/.gradle/notifications/8.10
+/home/dev/.gradle/native
+/home/dev/.gradle/native/c067742578af261105cb4f569cf0c3c89f3d7b1fecec35dd04571415982c5e48
+/home/dev/.gradle/native/jansi
+
+exec
+/bin/bash -lc "find /workspace/koog-bench -maxdepth 3 -type f | sed -n '1,260p'" in /workspace/koog-bench
+ succeeded in 0ms:
+/workspace/koog-bench/tasks/15-rag-knowledge-base/instruction.md
+/workspace/koog-bench/tasks/15-rag-knowledge-base/build.gradle.kts
+/workspace/koog-bench/harness/build.gradle.kts
+/workspace/koog-bench/buildSrc/build.gradle.kts
+/workspace/koog-bench/buildSrc/settings.gradle.kts
+/workspace/koog-bench/build.gradle.kts
+/workspace/koog-bench/settings.gradle.kts
+/workspace/koog-bench/gradle.properties
+
+exec
+/bin/bash -lc "find /home/dev/.gradle -type f | sed -n '1,200p'" in /workspace/koog-bench
+ succeeded in 0ms:
+/home/dev/.gradle/notifications/8.10/release-features.rendered
+/home/dev/.gradle/native/c067742578af261105cb4f569cf0c3c89f3d7b1fecec35dd04571415982c5e48/linux-aarch64-ncurses6/libnative-platform-curses.so
+/home/dev/.gradle/native/c067742578af261105cb4f569cf0c3c89f3d7b1fecec35dd04571415982c5e48/linux-aarch64-ncurses6/libnative-platform-curses.so.lock
+/home/dev/.gradle/native/c067742578af261105cb4f569cf0c3c89f3d7b1fecec35dd04571415982c5e48/linux-aarch64-ncurses5/libnative-platform-curses.so
+/home/dev/.gradle/native/c067742578af261105cb4f569cf0c3c89f3d7b1fecec35dd04571415982c5e48/linux-aarch64-ncurses5/libnative-platform-curses.so.lock
+/home/dev/.gradle/native/c067742578af261105cb4f569cf0c3c89f3d7b1fecec35dd04571415982c5e48/linux-aarch64/libnative-platform.so.lock
+/home/dev/.gradle/native/c067742578af261105cb4f569cf0c3c89f3d7b1fecec35dd04571415982c5e48/linux-aarch64/libnative-platform.so
+/home/dev/.gradle/native/jansi/1.18/linux64/libjansi.so
+
+exec
+/bin/bash -lc "find /home/dev/.codex -type f | sed -n '1,160p'" in /workspace/koog-bench
+ succeeded in 0ms:
+/home/dev/.codex/logs_2.sqlite-shm
+/home/dev/.codex/log/codex-login.log
+/home/dev/.codex/state_5.sqlite-shm
+/home/dev/.codex/shell_snapshots/019e3f51-855d-76f1-9632-9ee4fa6c680d.1779178767714850172.sh
+/home/dev/.codex/logs_2.sqlite
+/home/dev/.codex/logs_2.sqlite-wal
+/home/dev/.codex/skills/.system/imagegen/SKILL.md
+/home/dev/.codex/skills/.system/imagegen/scripts/remove_chroma_key.py
+/home/dev/.codex/skills/.system/imagegen/scripts/image_gen.py
+/home/dev/.codex/skills/.system/imagegen/assets/imagegen-small.svg
+/home/dev/.codex/skills/.system/imagegen/assets/imagegen.png
+/home/dev/.codex/skills/.system/imagegen/references/codex-network.md
+/home/dev/.codex/skills/.system/imagegen/references/image-api.md
+/home/dev/.codex/skills/.system/imagegen/references/sample-prompts.md
+/home/dev/.codex/skills/.system/imagegen/references/prompting.md
+/home/dev/.codex/skills/.system/imagegen/references/cli.md
+/home/dev/.codex/skills/.system/imagegen/LICENSE.txt
+/home/dev/.codex/skills/.system/imagegen/agents/openai.yaml
+/home/dev/.codex/skills/.system/openai-docs/SKILL.md
+/home/dev/.codex/skills/.system/openai-docs/scripts/resolve-latest-model-info.js
+/home/dev/.codex/skills/.system/openai-docs/assets/openai.png
+/home/dev/.codex/skills/.system/openai-docs/assets/openai-small.svg
+/home/dev/.codex/skills/.system/openai-docs/references/latest-model.md
+/home/dev/.codex/skills/.system/openai-docs/references/prompting-guide.md
+/home/dev/.codex/skills/.system/openai-docs/references/upgrade-guide.md
+/home/dev/.codex/skills/.system/openai-docs/LICENSE.txt
+/home/dev/.codex/skills/.system/openai-docs/agents/openai.yaml
+/home/dev/.codex/skills/.system/.codex-system-skills.marker
+/home/dev/.codex/skills/.system/plugin-creator/SKILL.md
+/home/dev/.codex/skills/.system/plugin-creator/scripts/create_basic_plugin.py
+/home/dev/.codex/skills/.system/plugin-creator/assets/plugin-creator-small.svg
+/home/dev/.codex/skills/.system/plugin-creator/assets/plugin-creator.png
+/home/dev/.codex/skills/.system/plugin-creator/references/plugin-json-spec.md
+/home/dev/.codex/skills/.system/plugin-creator/agents/openai.yaml
+/home/dev/.codex/skills/.system/skill-installer/SKILL.md
+/home/dev/.codex/skills/.system/skill-installer/scripts/list-skills.py
+/home/dev/.codex/skills/.system/skill-installer/scripts/github_utils.py
+/home/dev/.codex/skills/.system/skill-installer/scripts/install-skill-from-github.py
+/home/dev/.codex/skills/.system/skill-installer/assets/skill-installer-small.svg
+/home/dev/.codex/skills/.system/skill-installer/assets/skill-installer.png
+/home/dev/.codex/skills/.system/skill-installer/LICENSE.txt
+/home/dev/.codex/skills/.system/skill-installer/agents/openai.yaml
+/home/dev/.codex/skills/.system/skill-creator/SKILL.md
+/home/dev/.codex/skills/.system/skill-creator/scripts/quick_validate.py
+/home/dev/.codex/skills/.system/skill-creator/scripts/generate_openai_yaml.py
+/home/dev/.codex/skills/.system/skill-creator/scripts/init_skill.py
+/home/dev/.codex/skills/.system/skill-creator/assets/skill-creator.png
+/home/dev/.codex/skills/.system/skill-creator/assets/skill-creator-small.svg
+/home/dev/.codex/skills/.system/skill-creator/references/openai_yaml.md
+/home/dev/.codex/skills/.system/skill-creator/agents/openai.yaml
+/home/dev/.codex/skills/.system/skill-creator/license.txt
+/home/dev/.codex/installation_id
+/home/dev/.codex/state_5.sqlite-wal
+/home/dev/.codex/config.toml
+/home/dev/.codex/tmp/arg0/codex-arg0p83dpY/.lock
+/home/dev/.codex/sessions/2026/05/19/rollout-2026-05-19T08-19-27-019e3f51-855d-76f1-9632-9ee4fa6c680d.jsonl
+/home/dev/.codex/.tmp/plugins.sha
+/home/dev/.codex/.tmp/plugins/.gitignore
+/home/dev/.codex/.tmp/plugins/.git/info/exclude
+/home/dev/.codex/.tmp/plugins/.git/HEAD
+/home/dev/.codex/.tmp/plugins/.git/objects/pack/pack-87ba365e8c7fb61798e71ffe6b48b1395274be6a.idx
+/home/dev/.codex/.tmp/plugins/.git/objects/pack/pack-87ba365e8c7fb61798e71ffe6b48b1395274be6a.rev
+/home/dev/.codex/.tmp/plugins/.git/objects/pack/pack-87ba365e8c7fb61798e71ffe6b48b1395274be6a.pack
+/home/dev/.codex/.tmp/plugins/.git/hooks/pre-rebase.sample
+/home/dev/.codex/.tmp/plugins/.git/hooks/commit-msg.sample
+/home/dev/.codex/.tmp/plugins/.git/hooks/pre-receive.sample
+/home/dev/.codex/.tmp/plugins/.git/hooks/pre-applypatch.sample
+/home/dev/.codex/.tmp/plugins/.git/hooks/update.sample
+/home/dev/.codex/.tmp/plugins/.git/hooks/sendemail-validate.sample
+/home/dev/.codex/.tmp/plugins/.git/hooks/fsmonitor-watchman.sample
+/home/dev/.codex/.tmp/plugins/.git/hooks/pre-merge-commit.sample
+/home/dev/.codex/.tmp/plugins/.git/hooks/applypatch-msg.sample
+/home/dev/.codex/.tmp/plugins/.git/hooks/prepare-commit-msg.sample
+/home/dev/.codex/.tmp/plugins/.git/hooks/pre-commit.sample
+/home/dev/.codex/.tmp/plugins/.git/hooks/post-update.sample
+/home/dev/.codex/.tmp/plugins/.git/hooks/push-to-checkout.sample
+/home/dev/.codex/.tmp/plugins/.git/hooks/pre-push.sample
+/home/dev/.codex/.tmp/plugins/.git/description
+/home/dev/.codex/.tmp/plugins/.git/config
+/home/dev/.codex/.tmp/plugins/.git/refs/heads/main
+/home/dev/.codex/.tmp/plugins/.git/refs/remotes/origin/HEAD
+/home/dev/.codex/.tmp/plugins/.git/shallow
+/home/dev/.codex/.tmp/plugins/.git/packed-refs
+/home/dev/.codex/.tmp/plugins/.git/logs/HEAD
+/home/dev/.codex/.tmp/plugins/.git/logs/refs/heads/main
+/home/dev/.codex/.tmp/plugins/.git/logs/refs/remotes/origin/HEAD
+/home/dev/.codex/.tmp/plugins/.git/index
+/home/dev/.codex/.tmp/plugins/.agents/skills/plugin-creator/SKILL.md
+/home/dev/.codex/.tmp/plugins/.agents/skills/plugin-creator/scripts/create_basic_plugin.py
+/home/dev/.codex/.tmp/plugins/.agents/skills/plugin-creator/references/plugin-json-spec.md
+/home/dev/.codex/.tmp/plugins/.agents/skills/plugin-creator/agents/openai.yaml
+/home/dev/.codex/.tmp/plugins/.agents/plugins/marketplace.json
+/home/dev/.codex/.tmp/plugins/plugins/vercel/skills/vercel-sandbox/SKILL.md
+/home/dev/.codex/.tmp/plugins/plugins/vercel/skills/vercel-sandbox/agents/openai.yaml
+/home/dev/.codex/.tmp/plugins/plugins/vercel/skills/routing-middleware/SKILL.md
+/home/dev/.codex/.tmp/plugins/plugins/vercel/skills/routing-middleware/agents/openai.yaml
+/home/dev/.codex/.tmp/plugins/plugins/vercel/skills/satori/SKILL.md
+/home/dev/.codex/.tmp/plugins/plugins/vercel/skills/satori/agents/openai.yaml
+/home/dev/.codex/.tmp/plugins/plugins/vercel/skills/env-vars/SKILL.md
+/home/dev/.codex/.tmp/plugins/plugins/vercel/skills/env-vars/agents/openai.yaml
+/home/dev/.codex/.tmp/plugins/plugins/vercel/skills/vercel-agent/SKILL.md
+/home/dev/.codex/.tmp/plugins/plugins/vercel/skills/vercel-agent/agents/openai.yaml
+/home/dev/.codex/.tmp/plugins/plugins/vercel/skills/cron-jobs/SKILL.md
+/home/dev/.codex/.tmp/plugins/plugins/vercel/skills/cron-jobs/agents/openai.yaml
+/home/dev/.codex/.tmp/plugins/plugins/vercel/skills/chat-sdk/SKILL.md
+/home/dev/.codex/.tmp/plugins/plugins/vercel/skills/chat-sdk/agents/openai.yaml
+/home/dev/.codex/.tmp/plugins/plugins/vercel/skills/shadcn/SKILL.md
+/home/dev/.codex/.tmp/plugins/plugins/vercel/skills/shadcn/agents/openai.yaml
+/home/dev/.codex/.tmp/plugins/plugins/vercel/skills/nextjs/SKILL.md
+/home/dev/.codex/.tmp/plugins/plugins/vercel/skills/nextjs/references/app-router-files.md
+/home/dev/.codex/.tmp/plugins/plugins/vercel/skills/nextjs/agents/openai.yaml
+/home/dev/.codex/.tmp/plugins/plugins/vercel/skills/ai-generation-persistence/SKILL.md
+/home/dev/.codex/.tmp/plugins/plugins/vercel/skills/ai-generation-persistence/agents/openai.yaml
+/home/dev/.codex/.tmp/plugins/plugins/vercel/skills/verification/SKILL.md
+/home/dev/.codex/.tmp/plugins/plugins/vercel/skills/verification/agents/openai.yaml
+/home/dev/.codex/.tmp/plugins/plugins/vercel/skills/cms/SKILL.md
+/home/dev/.codex/.tmp/plugins/plugins/vercel/skills/cms/agents/openai.yaml
+/home/dev/.codex/.tmp/plugins/plugins/vercel/skills/vercel-storage/SKILL.md
+/home/dev/.codex/.tmp/plugins/plugins/vercel/skills/vercel-storage/agents/openai.yaml
+/home/dev/.codex/.tmp/plugins/plugins/vercel/skills/vercel-flags/SKILL.md
+/home/dev/.codex/.tmp/plugins/plugins/vercel/skills/vercel-flags/agents/openai.yaml
+/home/dev/.codex/.tmp/plugins/plugins/vercel/skills/auth/SKILL.md
+/home/dev/.codex/.tmp/plugins/plugins/vercel/skills/auth/agents/openai.yaml
+/home/dev/.codex/.tmp/plugins/plugins/vercel/skills/swr/SKILL.md
+/home/dev/.codex/.tmp/plugins/plugins/vercel/skills/swr/agents/openai.yaml
+/home/dev/.codex/.tmp/plugins/plugins/vercel/skills/turbopack/SKILL.md
+/home/dev/.codex/.tmp/plugins/plugins/vercel/skills/turbopack/agents/openai.yaml
+/home/dev/.codex/.tmp/plugins/plugins/vercel/skills/ai-gateway/SKILL.md
+/home/dev/.codex/.tmp/plugins/plugins/vercel/skills/ai-gateway/agents/openai.yaml
+/home/dev/.codex/.tmp/plugins/plugins/vercel/skills/react-best-practices/SKILL.md
+/home/dev/.codex/.tmp/plugins/plugins/vercel/skills/react-best-practices/agents/openai.yaml
+/home/dev/.codex/.tmp/plugins/plugins/vercel/skills/bootstrap/SKILL.md
+/home/dev/.codex/.tmp/plugins/plugins/vercel/skills/bootstrap/agents/openai.yaml
+/home/dev/.codex/.tmp/plugins/plugins/vercel/skills/v0-dev/SKILL.md
+/home/dev/.codex/.tmp/plugins/plugins/vercel/skills/v0-dev/agents/openai.yaml
+/home/dev/.codex/.tmp/plugins/plugins/vercel/skills/payments/SKILL.md
+/home/dev/.codex/.tmp/plugins/plugins/vercel/skills/payments/agents/openai.yaml
+/home/dev/.codex/.tmp/plugins/plugins/vercel/skills/runtime-cache/SKILL.md
+/home/dev/.codex/.tmp/plugins/plugins/vercel/skills/runtime-cache/agents/openai.yaml
+/home/dev/.codex/.tmp/plugins/plugins/vercel/skills/ai-sdk/SKILL.md
+/home/dev/.codex/.tmp/plugins/plugins/vercel/skills/ai-sdk/references/providers.md
+/home/dev/.codex/.tmp/plugins/plugins/vercel/skills/ai-sdk/agents/openai.yaml
+/home/dev/.codex/.tmp/plugins/plugins/vercel/skills/geist/SKILL.md
+/home/dev/.codex/.tmp/plugins/plugins/vercel/skills/geist/agents/openai.yaml
+/home/dev/.codex/.tmp/plugins/plugins/vercel/skills/agent-browser-verify/SKILL.md
+/home/dev/.codex/.tmp/plugins/plugins/vercel/skills/agent-browser-verify/agents/openai.yaml
+/home/dev/.codex/.tmp/plugins/plugins/vercel/skills/investigation-mode/SKILL.md
+/home/dev/.codex/.tmp/plugins/plugins/vercel/skills/investigation-mode/agents/openai.yaml
+/home/dev/.codex/.tmp/plugins/plugins/vercel/skills/deployments-cicd/SKILL.md
+/home/dev/.codex/.tmp/plugins/plugins/vercel/skills/deployments-cicd/agents/openai.yaml
+/home/dev/.codex/.tmp/plugins/plugins/vercel/skills/json-render/SKILL.md
+/home/dev/.codex/.tmp/plugins/plugins/vercel/skills/json-render/agents/openai.yaml
+/home/dev/.codex/.tmp/plugins/plugins/vercel/skills/sign-in-with-vercel/SKILL.md
+/home/dev/.codex/.tmp/plugins/plugins/vercel/skills/sign-in-with-vercel/agents/openai.yaml
+/home/dev/.codex/.tmp/plugins/plugins/vercel/skills/email/SKILL.md
+/home/dev/.codex/.tmp/plugins/plugins/vercel/skills/email/agents/openai.yaml
+/home/dev/.codex/.tmp/plugins/plugins/vercel/skills/_chain-audit.md
+/home/dev/.codex/.tmp/plugins/plugins/vercel/skills/next-forge/SKILL.md
+/home/dev/.codex/.tmp/plugins/plugins/vercel/skills/next-forge/agents/openai.yaml
+/home/dev/.codex/.tmp/plugins/plugins/vercel/skills/ncc/SKILL.md
+
+web search: 
+web search: site:docs.koog.ai InMemoryRecordStorage LongTermMemory ingest retrieve api
+web search: 
+web search: site:api.koog.ai ai.koog.rag.vector InMemoryTextDocumentEmbeddingStorage text document embedder
+web search: 
+web search: https://api.koog.ai/agents/agents-features/agents-features-longterm-memory/ai.koog.agents.longtermmemory.feature/-long-term-memory/index.html
+web search: 
+web search: site:api.koog.ai ai.koog.agents.longtermmemory.feature ingestionSettings builder ingest manual api
+web search: 
+web search: site:api.koog.ai SearchStorage TextDocument SearchRequest search method write storage add method
+web search: 
+web search: site:api.koog.ai ai.koog.agents.longtermmemory.storage WriteStorage TextDocument add search Storage write method
+web search: 
+web search: site:api.koog.ai SearchStorage add search namespace TextDocument SearchRequest
+web search: 
+web search: site:api.koog.ai SearchStorage interface search suspend fun namespace
+web search: 
+web search: site:api.koog.ai/agents/agents-features/agents-features-longterm-memory SearchStorage interface search request flow
+web search: 
+web search: site:api.koog.ai "interface SearchStorage" koog
+web search: 
+web search: site:api.koog.ai/agents/agents-features/agents-features-longterm-memory searchStorage search(namespace) textdocument
+web search: 
+web search: site:api.koog.ai ai.koog.rag.vector.embedder DocumentEmbedder interface embed text
+web search: 
+web search: site:api.koog.ai TextDocument implementation id text metadata
+web search: 
+web search: site:api.koog.ai TextDocument properties id text metadata interface
+web search: 
+web search: site:api.koog.ai "data class TextDocument" koog
+web search: 
+web search: site:api.koog.ai TextDocument content metadata id constructor factory implementation
+web search: 
+web search: site:api.koog.ai TextDocument content metadata id properties koog api content metadata
+web search: 
+web search: site:api.koog.ai Vector class constructor koog embeddings base
+web search: 
+web search: site:api.koog.ai RankedDocument data class score document koog
+codex
+I’ve pinned down the relevant Koog RAG APIs. I’m replacing the scaffold with a single offline vector-store-backed agent, a custom search tool, and a deterministic embedder that stays inside the supplied corpus.
+apply patch
+patch: completed
+/workspace/koog-bench/tasks/15-rag-knowledge-base/submission/src/main/kotlin/koogbench/task15/Agent.kt
+diff --git a//workspace/koog-bench/tasks/15-rag-knowledge-base/submission/src/main/kotlin/koogbench/task15/Agent.kt b//workspace/koog-bench/tasks/15-rag-knowledge-base/submission/src/main/kotlin/koogbench/task15/Agent.kt
+index b0f4aef37a085c605fcfd18d87b2e9d98752d073..92bc39ef585e691625a2a33f66fd9f848ae69706
+--- a//workspace/koog-bench/tasks/15-rag-knowledge-base/submission/src/main/kotlin/koogbench/task15/Agent.kt
++++ b//workspace/koog-bench/tasks/15-rag-knowledge-base/submission/src/main/kotlin/koogbench/task15/Agent.kt
+@@ -1,74 +1,151 @@
+ package koogbench.task15
+ 
+ import ai.koog.agents.core.agent.AIAgent
+-import ai.koog.agents.features.eventHandler.feature.handleEvents
+-import ai.koog.agents.core.annotation.ExperimentalAgentsApi
+-import ai.koog.agents.longtermmemory.feature.LongTermMemory
+-import ai.koog.agents.longtermmemory.storage.InMemoryRecordStorage
+-import ai.koog.agents.longtermmemory.retrieval.SimilaritySearchStrategy
+-import ai.koog.prompt.executor.clients.openai.OpenAIModels
+-import ai.koog.prompt.executor.llms.all.simpleOpenAIExecutor
+-import kotlinx.coroutines.runBlocking
++import ai.koog.agents.core.agent.GraphAIAgent
+ import ai.koog.agents.core.tools.ToolRegistry
+ import ai.koog.agents.core.tools.annotations.LLMDescription
+ import ai.koog.agents.core.tools.annotations.Tool
+ import ai.koog.agents.core.tools.reflect.ToolSet
+ import ai.koog.agents.core.tools.reflect.asTools
++import ai.koog.embeddings.base.Embedder
++import ai.koog.embeddings.base.Vector
++import ai.koog.prompt.executor.clients.openai.OpenAIModels
++import ai.koog.prompt.executor.model.PromptExecutor
++import ai.koog.rag.base.mostRelevantDocuments
++import ai.koog.rag.vector.DocumentEmbedder
++import ai.koog.rag.vector.InMemoryDocumentEmbeddingStorage
++import kotlin.math.abs
++import kotlin.math.sqrt
++
++data class KnowledgeDocument(val id: String, val text: String)
++
++private class KnowledgeDocumentEmbedder : DocumentEmbedder<KnowledgeDocument> {
++    override suspend fun embed(document: KnowledgeDocument): Vector = embed(document.text)
+ 
+-private val apiKey: String = System.getenv("OPENAI_API_KEY")
+-    ?: error("Environment variable OPENAI_API_KEY is not set.")
++    override suspend fun embed(text: String): Vector {
++        val buckets = DoubleArray(DIMENSION)
++        val tokens = tokenize(text)
++        if (tokens.isEmpty()) {
++            return Vector(buckets.toList())
++        }
+ 
+-@OptIn(ExperimentalAgentsApi::class)
+-val longTermMemoryStorage = InMemoryRecordStorage()
++        for (token in tokens) {
++            buckets[indexFor(token)] += 1.0
++        }
+ 
+-@LLMDescription("User-defined annotation-based tools")
+-class UserToolSet : ToolSet {
+-    @Tool("sample_tool")
+-    @LLMDescription("Sample tool description")
+-    fun sampleTool(
+-        @LLMDescription("Sample tool input")
+-        input: String
++        for (i in 0 until tokens.lastIndex) {
++            buckets[indexFor(tokens[i] + " " + tokens[i + 1], salt = 1)] += 2.0
++        }
++
++        return Vector(buckets.toList())
++    }
++
++    override fun diff(embedding1: Vector, embedding2: Vector): Double {
++        val values1 = embedding1.values
++        val values2 = embedding2.values
++        val length = minOf(values1.size, values2.size)
++        var dot = 0.0
++        var norm1 = 0.0
++        var norm2 = 0.0
++
++        for (i in 0 until length) {
++            val a = values1[i]
++            val b = values2[i]
++            dot += a * b
++            norm1 += a * a
++            norm2 += b * b
++        }
++
++        if (norm1 == 0.0 || norm2 == 0.0) {
++            return 1.0
++        }
++
++        val similarity = dot / (sqrt(norm1) * sqrt(norm2))
++        return 1.0 - similarity.coerceIn(-1.0, 1.0)
++    }
++
++    private fun tokenize(text: String): List<String> =
++        TOKEN_REGEX.findAll(text.lowercase())
++            .map { it.value }
++            .filterNot { it.length <= 1 && it.all(Char::isDigit).not() }
++            .filterNot { it in STOP_WORDS }
++            .toList()
++
++    private fun indexFor(token: String, salt: Int = 0): Int {
++        val mixed = token.hashCode() * 31 + salt * 17
++        return abs(mixed % DIMENSION)
++    }
++
++    private companion object {
++        const val DIMENSION = 1024
++        val TOKEN_REGEX = Regex("[a-z0-9]+")
++        val STOP_WORDS = setOf(
++            "a", "an", "and", "are", "as", "at", "be", "but", "by", "for", "from",
++            "has", "have", "how", "i", "in", "is", "it", "its", "of", "on", "or",
++            "our", "the", "their", "there", "this", "to", "was", "we", "what", "when",
++            "where", "which", "who", "why", "with", "you", "your"
++        )
++    }
++}
++
++private class KnowledgeBaseToolSet(
++    private val storage: InMemoryDocumentEmbeddingStorage<KnowledgeDocument>,
++) : ToolSet {
++    @Tool("search_knowledge_base")
++    @LLMDescription("Search the in-memory knowledge base for documents relevant to a query.")
++    suspend fun searchKnowledgeBase(
++        @LLMDescription("The search phrase to match against the corpus.")
++        query: String,
++        @LLMDescription("The maximum number of matching documents to return.")
++        count: Int,
+     ): String {
+-        TODO("Not yet implemented")
++        val relevantDocuments = storage.mostRelevantDocuments(
++            query = query,
++            count = count.coerceAtLeast(0),
++            similarityThreshold = 0.15,
++        ).toList()
++
++        if (relevantDocuments.isEmpty()) {
++            return "No relevant documents"
++        }
++
++        return relevantDocuments.joinToString(separator = "\n\n") { document ->
++            "id=${document.id}\ntext=${document.text}"
++        }
+     }
+ }
+ 
+-fun createUserToolRegistry(): ToolRegistry = ToolRegistry {
+-    tools(UserToolSet().asTools())
++private suspend fun buildKnowledgeStorage(
++    documents: List<KnowledgeDocument>,
++): InMemoryDocumentEmbeddingStorage<KnowledgeDocument> {
++    val storage = InMemoryDocumentEmbeddingStorage(KnowledgeDocumentEmbedder())
++    for (document in documents) {
++        storage.store(document)
++    }
++    return storage
+ }
+ 
+-fun main() = runBlocking {
+-    val toolRegistry = createUserToolRegistry()
++suspend fun buildAgent(
++    executor: PromptExecutor,
++    documents: List<KnowledgeDocument>,
++    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
++): AIAgent<String, String> {
++    val storage = buildKnowledgeStorage(documents)
++    val toolRegistry = ToolRegistry {
++        tools(KnowledgeBaseToolSet(storage).asTools())
++    }
+ 
+-    val agent = AIAgent<String, String>(
+-        promptExecutor = simpleOpenAIExecutor(apiKey),
+-        llmModel = OpenAIModels.Chat.GPT4o,
+-        systemPrompt = "You are a helpful assistant",
+-        temperature = 0.7,
+-        maxIterations = 10,
++    return AIAgent(
++        promptExecutor = executor,
++        llmModel = OpenAIModels.Chat.GPT4oMini,
++        systemPrompt = buildString {
++            appendLine("You answer questions using only the knowledge base.")
++            appendLine("If you need information, call search_knowledge_base.")
++            appendLine("Use the returned document ids when citing sources.")
++        },
+         toolRegistry = toolRegistry,
++        maxIterations = 10,
+     ) {
+-        handleEvents {
+-            onToolCallStarting { eventContext ->
+-                println("Tool called: ${eventContext.toolName} with args ${eventContext.toolArgs}")
+-            }
+-            onAgentCompleted { eventContext ->
+-                println("Agent finished with result: ${eventContext.result}")
+-            }
+-        }
+-        @OptIn(ExperimentalAgentsApi::class)
+-        install(LongTermMemory) {
+-            retrieval {
+-                storage = longTermMemoryStorage
+-                searchStrategy = SimilaritySearchStrategy(topK = 5)
+-            }
+-            ingestion {
+-                storage = longTermMemoryStorage
+-                enableAutomaticIngestion = false
+-            }
+-        }
++        installExtraFeatures()
+     }
+-
+-    val result = agent.run("Hello! Introduce yourself in one sentence.")
+-    println(result)
+ }
+
+diff --git a//workspace/koog-bench/tasks/15-rag-knowledge-base/submission/src/main/kotlin/koogbench/task15/Agent.kt b//workspace/koog-bench/tasks/15-rag-knowledge-base/submission/src/main/kotlin/koogbench/task15/Agent.kt
+index b0f4aef37a085c605fcfd18d87b2e9d98752d073..92bc39ef585e691625a2a33f66fd9f848ae69706
+--- a//workspace/koog-bench/tasks/15-rag-knowledge-base/submission/src/main/kotlin/koogbench/task15/Agent.kt
++++ b//workspace/koog-bench/tasks/15-rag-knowledge-base/submission/src/main/kotlin/koogbench/task15/Agent.kt
+@@ -1,74 +1,151 @@
+ package koogbench.task15
+ 
+ import ai.koog.agents.core.agent.AIAgent
+-import ai.koog.agents.features.eventHandler.feature.handleEvents
+-import ai.koog.agents.core.annotation.ExperimentalAgentsApi
+-import ai.koog.agents.longtermmemory.feature.LongTermMemory
+-import ai.koog.agents.longtermmemory.storage.InMemoryRecordStorage
+-import ai.koog.agents.longtermmemory.retrieval.SimilaritySearchStrategy
+-import ai.koog.prompt.executor.clients.openai.OpenAIModels
+-import ai.koog.prompt.executor.llms.all.simpleOpenAIExecutor
+-import kotlinx.coroutines.runBlocking
++import ai.koog.agents.core.agent.GraphAIAgent
+ import ai.koog.agents.core.tools.ToolRegistry
+ import ai.koog.agents.core.tools.annotations.LLMDescription
+ import ai.koog.agents.core.tools.annotations.Tool
+ import ai.koog.agents.core.tools.reflect.ToolSet
+ import ai.koog.agents.core.tools.reflect.asTools
++import ai.koog.embeddings.base.Embedder
++import ai.koog.embeddings.base.Vector
++import ai.koog.prompt.executor.clients.openai.OpenAIModels
++import ai.koog.prompt.executor.model.PromptExecutor
++import ai.koog.rag.base.mostRelevantDocuments
++import ai.koog.rag.vector.DocumentEmbedder
++import ai.koog.rag.vector.InMemoryDocumentEmbeddingStorage
++import kotlin.math.abs
++import kotlin.math.sqrt
++
++data class KnowledgeDocument(val id: String, val text: String)
++
++private class KnowledgeDocumentEmbedder : DocumentEmbedder<KnowledgeDocument> {
++    override suspend fun embed(document: KnowledgeDocument): Vector = embed(document.text)
+ 
+-private val apiKey: String = System.getenv("OPENAI_API_KEY")
+-    ?: error("Environment variable OPENAI_API_KEY is not set.")
++    override suspend fun embed(text: String): Vector {
++        val buckets = DoubleArray(DIMENSION)
++        val tokens = tokenize(text)
++        if (tokens.isEmpty()) {
++            return Vector(buckets.toList())
++        }
+ 
+-@OptIn(ExperimentalAgentsApi::class)
+-val longTermMemoryStorage = InMemoryRecordStorage()
++        for (token in tokens) {
++            buckets[indexFor(token)] += 1.0
++        }
+ 
+-@LLMDescription("User-defined annotation-based tools")
+-class UserToolSet : ToolSet {
+-    @Tool("sample_tool")
+-    @LLMDescription("Sample tool description")
+-    fun sampleTool(
+-        @LLMDescription("Sample tool input")
+-        input: String
++        for (i in 0 until tokens.lastIndex) {
++            buckets[indexFor(tokens[i] + " " + tokens[i + 1], salt = 1)] += 2.0
++        }
++
++        return Vector(buckets.toList())
++    }
++
++    override fun diff(embedding1: Vector, embedding2: Vector): Double {
++        val values1 = embedding1.values
++        val values2 = embedding2.values
++        val length = minOf(values1.size, values2.size)
++        var dot = 0.0
++        var norm1 = 0.0
++        var norm2 = 0.0
++
++        for (i in 0 until length) {
++            val a = values1[i]
++            val b = values2[i]
++            dot += a * b
++            norm1 += a * a
++            norm2 += b * b
++        }
++
++        if (norm1 == 0.0 || norm2 == 0.0) {
++            return 1.0
++        }
++
++        val similarity = dot / (sqrt(norm1) * sqrt(norm2))
++        return 1.0 - similarity.coerceIn(-1.0, 1.0)
++    }
++
++    private fun tokenize(text: String): List<String> =
++        TOKEN_REGEX.findAll(text.lowercase())
++            .map { it.value }
++            .filterNot { it.length <= 1 && it.all(Char::isDigit).not() }
++            .filterNot { it in STOP_WORDS }
++            .toList()
++
++    private fun indexFor(token: String, salt: Int = 0): Int {
++        val mixed = token.hashCode() * 31 + salt * 17
++        return abs(mixed % DIMENSION)
++    }
++
++    private companion object {
++        const val DIMENSION = 1024
++        val TOKEN_REGEX = Regex("[a-z0-9]+")
++        val STOP_WORDS = setOf(
++            "a", "an", "and", "are", "as", "at", "be", "but", "by", "for", "from",
++            "has", "have", "how", "i", "in", "is", "it", "its", "of", "on", "or",
++            "our", "the", "their", "there", "this", "to", "was", "we", "what", "when",
++            "where", "which", "who", "why", "with", "you", "your"
++        )
++    }
++}
++
++private class KnowledgeBaseToolSet(
++    private val storage: InMemoryDocumentEmbeddingStorage<KnowledgeDocument>,
++) : ToolSet {
++    @Tool("search_knowledge_base")
++    @LLMDescription("Search the in-memory knowledge base for documents relevant to a query.")
++    suspend fun searchKnowledgeBase(
++        @LLMDescription("The search phrase to match against the corpus.")
++        query: String,
++        @LLMDescription("The maximum number of matching documents to return.")
++        count: Int,
+     ): String {
+-        TODO("Not yet implemented")
++        val relevantDocuments = storage.mostRelevantDocuments(
++            query = query,
++            count = count.coerceAtLeast(0),
++            similarityThreshold = 0.15,
++        ).toList()
++
++        if (relevantDocuments.isEmpty()) {
++            return "No relevant documents"
++        }
++
++        return relevantDocuments.joinToString(separator = "\n\n") { document ->
++            "id=${document.id}\ntext=${document.text}"
++        }
+     }
+ }
+ 
+-fun createUserToolRegistry(): ToolRegistry = ToolRegistry {
+-    tools(UserToolSet().asTools())
++private suspend fun buildKnowledgeStorage(
++    documents: List<KnowledgeDocument>,
++): InMemoryDocumentEmbeddingStorage<KnowledgeDocument> {
++    val storage = InMemoryDocumentEmbeddingStorage(KnowledgeDocumentEmbedder())
++    for (document in documents) {
++        storage.store(document)
++    }
++    return storage
+ }
+ 
+-fun main() = runBlocking {
+-    val toolRegistry = createUserToolRegistry()
++suspend fun buildAgent(
++    executor: PromptExecutor,
++    documents: List<KnowledgeDocument>,
++    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
++): AIAgent<String, String> {
++    val storage = buildKnowledgeStorage(documents)
++    val toolRegistry = ToolRegistry {
++        tools(KnowledgeBaseToolSet(storage).asTools())
++    }
+ 
+-    val agent = AIAgent<String, String>(
+-        promptExecutor = simpleOpenAIExecutor(apiKey),
+-        llmModel = OpenAIModels.Chat.GPT4o,
+-        systemPrompt = "You are a helpful assistant",
+-        temperature = 0.7,
+-        maxIterations = 10,
++    return AIAgent(
++        promptExecutor = executor,
++        llmModel = OpenAIModels.Chat.GPT4oMini,
++        systemPrompt = buildString {
++            appendLine("You answer questions using only the knowledge base.")
++            appendLine("If you need information, call search_knowledge_base.")
++            appendLine("Use the returned document ids when citing sources.")
++        },
+         toolRegistry = toolRegistry,
++        maxIterations = 10,
+     ) {
+-        handleEvents {
+-            onToolCallStarting { eventContext ->
+-                println("Tool called: ${eventContext.toolName} with args ${eventContext.toolArgs}")
+-            }
+-            onAgentCompleted { eventContext ->
+-                println("Agent finished with result: ${eventContext.result}")
+-            }
+-        }
+-        @OptIn(ExperimentalAgentsApi::class)
+-        install(LongTermMemory) {
+-            retrieval {
+-                storage = longTermMemoryStorage
+-                searchStrategy = SimilaritySearchStrategy(topK = 5)
+-            }
+-            ingestion {
+-                storage = longTermMemoryStorage
+-                enableAutomaticIngestion = false
+-            }
+-        }
++        installExtraFeatures()
+     }
+-
+-    val result = agent.run("Hello! Introduce yourself in one sentence.")
+-    println(result)
+ }
+
+codex
+I’ve got the agent logic in place. I’m making one small cleanup pass now to remove a dead import and harden the hash indexing so the embedder stays deterministic for all inputs.
+apply patch
+patch: completed
+/workspace/koog-bench/tasks/15-rag-knowledge-base/submission/src/main/kotlin/koogbench/task15/Agent.kt
+diff --git a//workspace/koog-bench/tasks/15-rag-knowledge-base/submission/src/main/kotlin/koogbench/task15/Agent.kt b//workspace/koog-bench/tasks/15-rag-knowledge-base/submission/src/main/kotlin/koogbench/task15/Agent.kt
+index b0f4aef37a085c605fcfd18d87b2e9d98752d073..dca5db3575c198cc7833681d9e10d36e4221e6b8
+--- a//workspace/koog-bench/tasks/15-rag-knowledge-base/submission/src/main/kotlin/koogbench/task15/Agent.kt
++++ b//workspace/koog-bench/tasks/15-rag-knowledge-base/submission/src/main/kotlin/koogbench/task15/Agent.kt
+@@ -1,74 +1,150 @@
+ package koogbench.task15
+ 
+ import ai.koog.agents.core.agent.AIAgent
+-import ai.koog.agents.features.eventHandler.feature.handleEvents
+-import ai.koog.agents.core.annotation.ExperimentalAgentsApi
+-import ai.koog.agents.longtermmemory.feature.LongTermMemory
+-import ai.koog.agents.longtermmemory.storage.InMemoryRecordStorage
+-import ai.koog.agents.longtermmemory.retrieval.SimilaritySearchStrategy
+-import ai.koog.prompt.executor.clients.openai.OpenAIModels
+-import ai.koog.prompt.executor.llms.all.simpleOpenAIExecutor
+-import kotlinx.coroutines.runBlocking
++import ai.koog.agents.core.agent.GraphAIAgent
+ import ai.koog.agents.core.tools.ToolRegistry
+ import ai.koog.agents.core.tools.annotations.LLMDescription
+ import ai.koog.agents.core.tools.annotations.Tool
+ import ai.koog.agents.core.tools.reflect.ToolSet
+ import ai.koog.agents.core.tools.reflect.asTools
++import ai.koog.embeddings.base.Vector
++import ai.koog.prompt.executor.clients.openai.OpenAIModels
++import ai.koog.prompt.executor.model.PromptExecutor
++import ai.koog.rag.base.mostRelevantDocuments
++import ai.koog.rag.vector.DocumentEmbedder
++import ai.koog.rag.vector.InMemoryDocumentEmbeddingStorage
++import kotlin.math.abs
++import kotlin.math.sqrt
++
++data class KnowledgeDocument(val id: String, val text: String)
++
++private class KnowledgeDocumentEmbedder : DocumentEmbedder<KnowledgeDocument> {
++    override suspend fun embed(document: KnowledgeDocument): Vector = embed(document.text)
++
++    override suspend fun embed(text: String): Vector {
++        val buckets = DoubleArray(DIMENSION)
++        val tokens = tokenize(text)
++        if (tokens.isEmpty()) {
++            return Vector(buckets.toList())
++        }
++
++        for (token in tokens) {
++            buckets[indexFor(token)] += 1.0
++        }
++
++        for (i in 0 until tokens.lastIndex) {
++            buckets[indexFor(tokens[i] + " " + tokens[i + 1], salt = 1)] += 2.0
++        }
++
++        return Vector(buckets.toList())
++    }
++
++    override fun diff(embedding1: Vector, embedding2: Vector): Double {
++        val values1 = embedding1.values
++        val values2 = embedding2.values
++        val length = minOf(values1.size, values2.size)
++        var dot = 0.0
++        var norm1 = 0.0
++        var norm2 = 0.0
+ 
+-private val apiKey: String = System.getenv("OPENAI_API_KEY")
+-    ?: error("Environment variable OPENAI_API_KEY is not set.")
++        for (i in 0 until length) {
++            val a = values1[i]
++            val b = values2[i]
++            dot += a * b
++            norm1 += a * a
++            norm2 += b * b
++        }
+ 
+-@OptIn(ExperimentalAgentsApi::class)
+-val longTermMemoryStorage = InMemoryRecordStorage()
++        if (norm1 == 0.0 || norm2 == 0.0) {
++            return 1.0
++        }
++
++        val similarity = dot / (sqrt(norm1) * sqrt(norm2))
++        return 1.0 - similarity.coerceIn(-1.0, 1.0)
++    }
++
++    private fun tokenize(text: String): List<String> =
++        TOKEN_REGEX.findAll(text.lowercase())
++            .map { it.value }
++            .filterNot { it.length <= 1 && it.all(Char::isDigit).not() }
++            .filterNot { it in STOP_WORDS }
++            .toList()
++
++    private fun indexFor(token: String, salt: Int = 0): Int {
++        val mixed = token.hashCode() * 31 + salt * 17
++        return ((mixed % DIMENSION) + DIMENSION) % DIMENSION
++    }
++
++    private companion object {
++        const val DIMENSION = 1024
++        val TOKEN_REGEX = Regex("[a-z0-9]+")
++        val STOP_WORDS = setOf(
++            "a", "an", "and", "are", "as", "at", "be", "but", "by", "for", "from",
++            "has", "have", "how", "i", "in", "is", "it", "its", "of", "on", "or",
++            "our", "the", "their", "there", "this", "to", "was", "we", "what", "when",
++            "where", "which", "who", "why", "with", "you", "your"
++        )
++    }
++}
+ 
+-@LLMDescription("User-defined annotation-based tools")
+-class UserToolSet : ToolSet {
+-    @Tool("sample_tool")
+-    @LLMDescription("Sample tool description")
+-    fun sampleTool(
+-        @LLMDescription("Sample tool input")
+-        input: String
++private class KnowledgeBaseToolSet(
++    private val storage: InMemoryDocumentEmbeddingStorage<KnowledgeDocument>,
++) : ToolSet {
++    @Tool("search_knowledge_base")
++    @LLMDescription("Search the in-memory knowledge base for documents relevant to a query.")
++    suspend fun searchKnowledgeBase(
++        @LLMDescription("The search phrase to match against the corpus.")
++        query: String,
++        @LLMDescription("The maximum number of matching documents to return.")
++        count: Int,
+     ): String {
+-        TODO("Not yet implemented")
++        val relevantDocuments = storage.mostRelevantDocuments(
++            query = query,
++            count = count.coerceAtLeast(0),
++            similarityThreshold = 0.15,
++        ).toList()
++
++        if (relevantDocuments.isEmpty()) {
++            return "No relevant documents"
++        }
++
++        return relevantDocuments.joinToString(separator = "\n\n") { document ->
++            "id=${document.id}\ntext=${document.text}"
++        }
+     }
+ }
+ 
+-fun createUserToolRegistry(): ToolRegistry = ToolRegistry {
+-    tools(UserToolSet().asTools())
++private suspend fun buildKnowledgeStorage(
++    documents: List<KnowledgeDocument>,
++): InMemoryDocumentEmbeddingStorage<KnowledgeDocument> {
++    val storage = InMemoryDocumentEmbeddingStorage(KnowledgeDocumentEmbedder())
++    for (document in documents) {
++        storage.store(document)
++    }
++    return storage
+ }
+ 
+-fun main() = runBlocking {
+-    val toolRegistry = createUserToolRegistry()
++suspend fun buildAgent(
++    executor: PromptExecutor,
++    documents: List<KnowledgeDocument>,
++    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
++): AIAgent<String, String> {
++    val storage = buildKnowledgeStorage(documents)
++    val toolRegistry = ToolRegistry {
++        tools(KnowledgeBaseToolSet(storage).asTools())
++    }
+ 
+-    val agent = AIAgent<String, String>(
+-        promptExecutor = simpleOpenAIExecutor(apiKey),
+-        llmModel = OpenAIModels.Chat.GPT4o,
+-        systemPrompt = "You are a helpful assistant",
+-        temperature = 0.7,
+-        maxIterations = 10,
++    return AIAgent(
++        promptExecutor = executor,
++        llmModel = OpenAIModels.Chat.GPT4oMini,
++        systemPrompt = buildString {
++            appendLine("You answer questions using only the knowledge base.")
++            appendLine("If you need information, call search_knowledge_base.")
++            appendLine("Use the returned document ids when citing sources.")
++        },
+         toolRegistry = toolRegistry,
++        maxIterations = 10,
+     ) {
+-        handleEvents {
+-            onToolCallStarting { eventContext ->
+-                println("Tool called: ${eventContext.toolName} with args ${eventContext.toolArgs}")
+-            }
+-            onAgentCompleted { eventContext ->
+-                println("Agent finished with result: ${eventContext.result}")
+-            }
+-        }
+-        @OptIn(ExperimentalAgentsApi::class)
+-        install(LongTermMemory) {
+-            retrieval {
+-                storage = longTermMemoryStorage
+-                searchStrategy = SimilaritySearchStrategy(topK = 5)
+-            }
+-            ingestion {
+-                storage = longTermMemoryStorage
+-                enableAutomaticIngestion = false
+-            }
+-        }
++        installExtraFeatures()
+     }
+-
+-    val result = agent.run("Hello! Introduce yourself in one sentence.")
+-    println(result)
+ }
+
+diff --git a//workspace/koog-bench/tasks/15-rag-knowledge-base/submission/src/main/kotlin/koogbench/task15/Agent.kt b//workspace/koog-bench/tasks/15-rag-knowledge-base/submission/src/main/kotlin/koogbench/task15/Agent.kt
+index b0f4aef37a085c605fcfd18d87b2e9d98752d073..dca5db3575c198cc7833681d9e10d36e4221e6b8
+--- a//workspace/koog-bench/tasks/15-rag-knowledge-base/submission/src/main/kotlin/koogbench/task15/Agent.kt
++++ b//workspace/koog-bench/tasks/15-rag-knowledge-base/submission/src/main/kotlin/koogbench/task15/Agent.kt
+@@ -1,74 +1,150 @@
+ package koogbench.task15
+ 
+ import ai.koog.agents.core.agent.AIAgent
+-import ai.koog.agents.features.eventHandler.feature.handleEvents
+-import ai.koog.agents.core.annotation.ExperimentalAgentsApi
+-import ai.koog.agents.longtermmemory.feature.LongTermMemory
+-import ai.koog.agents.longtermmemory.storage.InMemoryRecordStorage
+-import ai.koog.agents.longtermmemory.retrieval.SimilaritySearchStrategy
+-import ai.koog.prompt.executor.clients.openai.OpenAIModels
+-import ai.koog.prompt.executor.llms.all.simpleOpenAIExecutor
+-import kotlinx.coroutines.runBlocking
++import ai.koog.agents.core.agent.GraphAIAgent
+ import ai.koog.agents.core.tools.ToolRegistry
+ import ai.koog.agents.core.tools.annotations.LLMDescription
+ import ai.koog.agents.core.tools.annotations.Tool
+ import ai.koog.agents.core.tools.reflect.ToolSet
+ import ai.koog.agents.core.tools.reflect.asTools
++import ai.koog.embeddings.base.Vector
++import ai.koog.prompt.executor.clients.openai.OpenAIModels
++import ai.koog.prompt.executor.model.PromptExecutor
++import ai.koog.rag.base.mostRelevantDocuments
++import ai.koog.rag.vector.DocumentEmbedder
++import ai.koog.rag.vector.InMemoryDocumentEmbeddingStorage
++import kotlin.math.abs
++import kotlin.math.sqrt
++
++data class KnowledgeDocument(val id: String, val text: String)
++
++private class KnowledgeDocumentEmbedder : DocumentEmbedder<KnowledgeDocument> {
++    override suspend fun embed(document: KnowledgeDocument): Vector = embed(document.text)
++
++    override suspend fun embed(text: String): Vector {
++        val buckets = DoubleArray(DIMENSION)
++        val tokens = tokenize(text)
++        if (tokens.isEmpty()) {
++            return Vector(buckets.toList())
++        }
++
++        for (token in tokens) {
++            buckets[indexFor(token)] += 1.0
++        }
++
++        for (i in 0 until tokens.lastIndex) {
++            buckets[indexFor(tokens[i] + " " + tokens[i + 1], salt = 1)] += 2.0
++        }
++
++        return Vector(buckets.toList())
++    }
++
++    override fun diff(embedding1: Vector, embedding2: Vector): Double {
++        val values1 = embedding1.values
++        val values2 = embedding2.values
++        val length = minOf(values1.size, values2.size)
++        var dot = 0.0
++        var norm1 = 0.0
++        var norm2 = 0.0
+ 
+-private val apiKey: String = System.getenv("OPENAI_API_KEY")
+-    ?: error("Environment variable OPENAI_API_KEY is not set.")
++        for (i in 0 until length) {
++            val a = values1[i]
++            val b = values2[i]
++            dot += a * b
++            norm1 += a * a
++            norm2 += b * b
++        }
+ 
+-@OptIn(ExperimentalAgentsApi::class)
+-val longTermMemoryStorage = InMemoryRecordStorage()
++        if (norm1 == 0.0 || norm2 == 0.0) {
++            return 1.0
++        }
++
++        val similarity = dot / (sqrt(norm1) * sqrt(norm2))
++        return 1.0 - similarity.coerceIn(-1.0, 1.0)
++    }
++
++    private fun tokenize(text: String): List<String> =
++        TOKEN_REGEX.findAll(text.lowercase())
++            .map { it.value }
++            .filterNot { it.length <= 1 && it.all(Char::isDigit).not() }
++            .filterNot { it in STOP_WORDS }
++            .toList()
++
++    private fun indexFor(token: String, salt: Int = 0): Int {
++        val mixed = token.hashCode() * 31 + salt * 17
++        return ((mixed % DIMENSION) + DIMENSION) % DIMENSION
++    }
++
++    private companion object {
++        const val DIMENSION = 1024
++        val TOKEN_REGEX = Regex("[a-z0-9]+")
++        val STOP_WORDS = setOf(
++            "a", "an", "and", "are", "as", "at", "be", "but", "by", "for", "from",
++            "has", "have", "how", "i", "in", "is", "it", "its", "of", "on", "or",
++            "our", "the", "their", "there", "this", "to", "was", "we", "what", "when",
++            "where", "which", "who", "why", "with", "you", "your"
++        )
++    }
++}
+ 
+-@LLMDescription("User-defined annotation-based tools")
+-class UserToolSet : ToolSet {
+-    @Tool("sample_tool")
+-    @LLMDescription("Sample tool description")
+-    fun sampleTool(
+-        @LLMDescription("Sample tool input")
+-        input: String
++private class KnowledgeBaseToolSet(
++    private val storage: InMemoryDocumentEmbeddingStorage<KnowledgeDocument>,
++) : ToolSet {
++    @Tool("search_knowledge_base")
++    @LLMDescription("Search the in-memory knowledge base for documents relevant to a query.")
++    suspend fun searchKnowledgeBase(
++        @LLMDescription("The search phrase to match against the corpus.")
++        query: String,
++        @LLMDescription("The maximum number of matching documents to return.")
++        count: Int,
+     ): String {
+-        TODO("Not yet implemented")
++        val relevantDocuments = storage.mostRelevantDocuments(
++            query = query,
++            count = count.coerceAtLeast(0),
++            similarityThreshold = 0.15,
++        ).toList()
++
++        if (relevantDocuments.isEmpty()) {
++            return "No relevant documents"
++        }
++
++        return relevantDocuments.joinToString(separator = "\n\n") { document ->
++            "id=${document.id}\ntext=${document.text}"
++        }
+     }
+ }
+ 
+-fun createUserToolRegistry(): ToolRegistry = ToolRegistry {
+-    tools(UserToolSet().asTools())
++private suspend fun buildKnowledgeStorage(
++    documents: List<KnowledgeDocument>,
++): InMemoryDocumentEmbeddingStorage<KnowledgeDocument> {
++    val storage = InMemoryDocumentEmbeddingStorage(KnowledgeDocumentEmbedder())
++    for (document in documents) {
++        storage.store(document)
++    }
++    return storage
+ }
+ 
+-fun main() = runBlocking {
+-    val toolRegistry = createUserToolRegistry()
++suspend fun buildAgent(
++    executor: PromptExecutor,
++    documents: List<KnowledgeDocument>,
++    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
++): AIAgent<String, String> {
++    val storage = buildKnowledgeStorage(documents)
++    val toolRegistry = ToolRegistry {
++        tools(KnowledgeBaseToolSet(storage).asTools())
++    }
+ 
+-    val agent = AIAgent<String, String>(
+-        promptExecutor = simpleOpenAIExecutor(apiKey),
+-        llmModel = OpenAIModels.Chat.GPT4o,
+-        systemPrompt = "You are a helpful assistant",
+-        temperature = 0.7,
+-        maxIterations = 10,
++    return AIAgent(
++        promptExecutor = executor,
++        llmModel = OpenAIModels.Chat.GPT4oMini,
++        systemPrompt = buildString {
++            appendLine("You answer questions using only the knowledge base.")
++            appendLine("If you need information, call search_knowledge_base.")
++            appendLine("Use the returned document ids when citing sources.")
++        },
+         toolRegistry = toolRegistry,
++        maxIterations = 10,
+     ) {
+-        handleEvents {
+-            onToolCallStarting { eventContext ->
+-                println("Tool called: ${eventContext.toolName} with args ${eventContext.toolArgs}")
+-            }
+-            onAgentCompleted { eventContext ->
+-                println("Agent finished with result: ${eventContext.result}")
+-            }
+-        }
+-        @OptIn(ExperimentalAgentsApi::class)
+-        install(LongTermMemory) {
+-            retrieval {
+-                storage = longTermMemoryStorage
+-                searchStrategy = SimilaritySearchStrategy(topK = 5)
+-            }
+-            ingestion {
+-                storage = longTermMemoryStorage
+-                enableAutomaticIngestion = false
+-            }
+-        }
++        installExtraFeatures()
+     }
+-
+-    val result = agent.run("Hello! Introduce yourself in one sentence.")
+-    println(result)
+ }
+
+exec
+/bin/bash -lc "sed -n '1,260p' /workspace/koog-bench/tasks/15-rag-knowledge-base/submission/src/main/kotlin/koogbench/task15/Agent.kt" in /workspace/koog-bench
+ succeeded in 0ms:
+package koogbench.task15
+
+import ai.koog.agents.core.agent.AIAgent
+import ai.koog.agents.core.agent.GraphAIAgent
+import ai.koog.agents.core.tools.ToolRegistry
+import ai.koog.agents.core.tools.annotations.LLMDescription
+import ai.koog.agents.core.tools.annotations.Tool
+import ai.koog.agents.core.tools.reflect.ToolSet
+import ai.koog.agents.core.tools.reflect.asTools
+import ai.koog.embeddings.base.Vector
+import ai.koog.prompt.executor.clients.openai.OpenAIModels
+import ai.koog.prompt.executor.model.PromptExecutor
+import ai.koog.rag.base.mostRelevantDocuments
+import ai.koog.rag.vector.DocumentEmbedder
+import ai.koog.rag.vector.InMemoryDocumentEmbeddingStorage
+import kotlin.math.abs
+import kotlin.math.sqrt
+
+data class KnowledgeDocument(val id: String, val text: String)
+
+private class KnowledgeDocumentEmbedder : DocumentEmbedder<KnowledgeDocument> {
+    override suspend fun embed(document: KnowledgeDocument): Vector = embed(document.text)
+
+    override suspend fun embed(text: String): Vector {
+        val buckets = DoubleArray(DIMENSION)
+        val tokens = tokenize(text)
+        if (tokens.isEmpty()) {
+            return Vector(buckets.toList())
+        }
+
+        for (token in tokens) {
+            buckets[indexFor(token)] += 1.0
+        }
+
+        for (i in 0 until tokens.lastIndex) {
+            buckets[indexFor(tokens[i] + " " + tokens[i + 1], salt = 1)] += 2.0
+        }
+
+        return Vector(buckets.toList())
+    }
+
+    override fun diff(embedding1: Vector, embedding2: Vector): Double {
+        val values1 = embedding1.values
+        val values2 = embedding2.values
+        val length = minOf(values1.size, values2.size)
+        var dot = 0.0
+        var norm1 = 0.0
+        var norm2 = 0.0
+
+        for (i in 0 until length) {
+            val a = values1[i]
+            val b = values2[i]
+            dot += a * b
+            norm1 += a * a
+            norm2 += b * b
+        }
+
+        if (norm1 == 0.0 || norm2 == 0.0) {
+            return 1.0
+        }
+
+        val similarity = dot / (sqrt(norm1) * sqrt(norm2))
+        return 1.0 - similarity.coerceIn(-1.0, 1.0)
+    }
+
+    private fun tokenize(text: String): List<String> =
+        TOKEN_REGEX.findAll(text.lowercase())
+            .map { it.value }
+            .filterNot { it.length <= 1 && it.all(Char::isDigit).not() }
+            .filterNot { it in STOP_WORDS }
+            .toList()
+
+    private fun indexFor(token: String, salt: Int = 0): Int {
+        val mixed = token.hashCode() * 31 + salt * 17
+        return ((mixed % DIMENSION) + DIMENSION) % DIMENSION
+    }
+
+    private companion object {
+        const val DIMENSION = 1024
+        val TOKEN_REGEX = Regex("[a-z0-9]+")
+        val STOP_WORDS = setOf(
+            "a", "an", "and", "are", "as", "at", "be", "but", "by", "for", "from",
+            "has", "have", "how", "i", "in", "is", "it", "its", "of", "on", "or",
+            "our", "the", "their", "there", "this", "to", "was", "we", "what", "when",
+            "where", "which", "who", "why", "with", "you", "your"
+        )
+    }
+}
+
+private class KnowledgeBaseToolSet(
+    private val storage: InMemoryDocumentEmbeddingStorage<KnowledgeDocument>,
+) : ToolSet {
+    @Tool("search_knowledge_base")
+    @LLMDescription("Search the in-memory knowledge base for documents relevant to a query.")
+    suspend fun searchKnowledgeBase(
+        @LLMDescription("The search phrase to match against the corpus.")
+        query: String,
+        @LLMDescription("The maximum number of matching documents to return.")
+        count: Int,
+    ): String {
+        val relevantDocuments = storage.mostRelevantDocuments(
+            query = query,
+            count = count.coerceAtLeast(0),
+            similarityThreshold = 0.15,
+        ).toList()
+
+        if (relevantDocuments.isEmpty()) {
+            return "No relevant documents"
+        }
+
+        return relevantDocuments.joinToString(separator = "\n\n") { document ->
+            "id=${document.id}\ntext=${document.text}"
+        }
+    }
+}
+
+private suspend fun buildKnowledgeStorage(
+    documents: List<KnowledgeDocument>,
+): InMemoryDocumentEmbeddingStorage<KnowledgeDocument> {
+    val storage = InMemoryDocumentEmbeddingStorage(KnowledgeDocumentEmbedder())
+    for (document in documents) {
+        storage.store(document)
+    }
+    return storage
+}
+
+suspend fun buildAgent(
+    executor: PromptExecutor,
+    documents: List<KnowledgeDocument>,
+    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
+): AIAgent<String, String> {
+    val storage = buildKnowledgeStorage(documents)
+    val toolRegistry = ToolRegistry {
+        tools(KnowledgeBaseToolSet(storage).asTools())
+    }
+
+    return AIAgent(
+        promptExecutor = executor,
+        llmModel = OpenAIModels.Chat.GPT4oMini,
+        systemPrompt = buildString {
+            appendLine("You answer questions using only the knowledge base.")
+            appendLine("If you need information, call search_knowledge_base.")
+            appendLine("Use the returned document ids when citing sources.")
+        },
+        toolRegistry = toolRegistry,
+        maxIterations = 10,
+    ) {
+        installExtraFeatures()
+    }
+}
+
+exec
+/bin/bash -lc "rg -n \"import kotlin.math.abs|abs\\(\" /workspace/koog-bench/tasks/15-rag-knowledge-base/submission/src/main/kotlin/koogbench/task15/Agent.kt" in /workspace/koog-bench
+ succeeded in 0ms:
+16:import kotlin.math.abs
+
+diff --git a//workspace/koog-bench/tasks/15-rag-knowledge-base/submission/src/main/kotlin/koogbench/task15/Agent.kt b//workspace/koog-bench/tasks/15-rag-knowledge-base/submission/src/main/kotlin/koogbench/task15/Agent.kt
+index b0f4aef37a085c605fcfd18d87b2e9d98752d073..dca5db3575c198cc7833681d9e10d36e4221e6b8
+--- a//workspace/koog-bench/tasks/15-rag-knowledge-base/submission/src/main/kotlin/koogbench/task15/Agent.kt
++++ b//workspace/koog-bench/tasks/15-rag-knowledge-base/submission/src/main/kotlin/koogbench/task15/Agent.kt
+@@ -1,74 +1,150 @@
+ package koogbench.task15
+ 
+ import ai.koog.agents.core.agent.AIAgent
+-import ai.koog.agents.features.eventHandler.feature.handleEvents
+-import ai.koog.agents.core.annotation.ExperimentalAgentsApi
+-import ai.koog.agents.longtermmemory.feature.LongTermMemory
+-import ai.koog.agents.longtermmemory.storage.InMemoryRecordStorage
+-import ai.koog.agents.longtermmemory.retrieval.SimilaritySearchStrategy
+-import ai.koog.prompt.executor.clients.openai.OpenAIModels
+-import ai.koog.prompt.executor.llms.all.simpleOpenAIExecutor
+-import kotlinx.coroutines.runBlocking
++import ai.koog.agents.core.agent.GraphAIAgent
+ import ai.koog.agents.core.tools.ToolRegistry
+ import ai.koog.agents.core.tools.annotations.LLMDescription
+ import ai.koog.agents.core.tools.annotations.Tool
+ import ai.koog.agents.core.tools.reflect.ToolSet
+ import ai.koog.agents.core.tools.reflect.asTools
++import ai.koog.embeddings.base.Vector
++import ai.koog.prompt.executor.clients.openai.OpenAIModels
++import ai.koog.prompt.executor.model.PromptExecutor
++import ai.koog.rag.base.mostRelevantDocuments
++import ai.koog.rag.vector.DocumentEmbedder
++import ai.koog.rag.vector.InMemoryDocumentEmbeddingStorage
++import kotlin.math.abs
++import kotlin.math.sqrt
++
++data class KnowledgeDocument(val id: String, val text: String)
++
++private class KnowledgeDocumentEmbedder : DocumentEmbedder<KnowledgeDocument> {
++    override suspend fun embed(document: KnowledgeDocument): Vector = embed(document.text)
++
++    override suspend fun embed(text: String): Vector {
++        val buckets = DoubleArray(DIMENSION)
++        val tokens = tokenize(text)
++        if (tokens.isEmpty()) {
++            return Vector(buckets.toList())
++        }
++
++        for (token in tokens) {
++            buckets[indexFor(token)] += 1.0
++        }
++
++        for (i in 0 until tokens.lastIndex) {
++            buckets[indexFor(tokens[i] + " " + tokens[i + 1], salt = 1)] += 2.0
++        }
++
++        return Vector(buckets.toList())
++    }
++
++    override fun diff(embedding1: Vector, embedding2: Vector): Double {
++        val values1 = embedding1.values
++        val values2 = embedding2.values
++        val length = minOf(values1.size, values2.size)
++        var dot = 0.0
++        var norm1 = 0.0
++        var norm2 = 0.0
+ 
+-private val apiKey: String = System.getenv("OPENAI_API_KEY")
+-    ?: error("Environment variable OPENAI_API_KEY is not set.")
++        for (i in 0 until length) {
++            val a = values1[i]
++            val b = values2[i]
++            dot += a * b
++            norm1 += a * a
++            norm2 += b * b
++        }
+ 
+-@OptIn(ExperimentalAgentsApi::class)
+-val longTermMemoryStorage = InMemoryRecordStorage()
++        if (norm1 == 0.0 || norm2 == 0.0) {
++            return 1.0
++        }
++
++        val similarity = dot / (sqrt(norm1) * sqrt(norm2))
++        return 1.0 - similarity.coerceIn(-1.0, 1.0)
++    }
++
++    private fun tokenize(text: String): List<String> =
++        TOKEN_REGEX.findAll(text.lowercase())
++            .map { it.value }
++            .filterNot { it.length <= 1 && it.all(Char::isDigit).not() }
++            .filterNot { it in STOP_WORDS }
++            .toList()
++
++    private fun indexFor(token: String, salt: Int = 0): Int {
++        val mixed = token.hashCode() * 31 + salt * 17
++        return ((mixed % DIMENSION) + DIMENSION) % DIMENSION
++    }
++
++    private companion object {
++        const val DIMENSION = 1024
++        val TOKEN_REGEX = Regex("[a-z0-9]+")
++        val STOP_WORDS = setOf(
++            "a", "an", "and", "are", "as", "at", "be", "but", "by", "for", "from",
++            "has", "have", "how", "i", "in", "is", "it", "its", "of", "on", "or",
++            "our", "the", "their", "there", "this", "to", "was", "we", "what", "when",
++            "where", "which", "who", "why", "with", "you", "your"
++        )
++    }
++}
+ 
+-@LLMDescription("User-defined annotation-based tools")
+-class UserToolSet : ToolSet {
+-    @Tool("sample_tool")
+-    @LLMDescription("Sample tool description")
+-    fun sampleTool(
+-        @LLMDescription("Sample tool input")
+-        input: String
++private class KnowledgeBaseToolSet(
++    private val storage: InMemoryDocumentEmbeddingStorage<KnowledgeDocument>,
++) : ToolSet {
++    @Tool("search_knowledge_base")
++    @LLMDescription("Search the in-memory knowledge base for documents relevant to a query.")
++    suspend fun searchKnowledgeBase(
++        @LLMDescription("The search phrase to match against the corpus.")
++        query: String,
++        @LLMDescription("The maximum number of matching documents to return.")
++        count: Int,
+     ): String {
+-        TODO("Not yet implemented")
++        val relevantDocuments = storage.mostRelevantDocuments(
++            query = query,
++            count = count.coerceAtLeast(0),
++            similarityThreshold = 0.15,
++        ).toList()
++
++        if (relevantDocuments.isEmpty()) {
++            return "No relevant documents"
++        }
++
++        return relevantDocuments.joinToString(separator = "\n\n") { document ->
++            "id=${document.id}\ntext=${document.text}"
++        }
+     }
+ }
+ 
+-fun createUserToolRegistry(): ToolRegistry = ToolRegistry {
+-    tools(UserToolSet().asTools())
++private suspend fun buildKnowledgeStorage(
++    documents: List<KnowledgeDocument>,
++): InMemoryDocumentEmbeddingStorage<KnowledgeDocument> {
++    val storage = InMemoryDocumentEmbeddingStorage(KnowledgeDocumentEmbedder())
++    for (document in documents) {
++        storage.store(document)
++    }
++    return storage
+ }
+ 
+-fun main() = runBlocking {
+-    val toolRegistry = createUserToolRegistry()
++suspend fun buildAgent(
++    executor: PromptExecutor,
++    documents: List<KnowledgeDocument>,
++    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
++): AIAgent<String, String> {
++    val storage = buildKnowledgeStorage(documents)
++    val toolRegistry = ToolRegistry {
++        tools(KnowledgeBaseToolSet(storage).asTools())
++    }
+ 
+-    val agent = AIAgent<String, String>(
+-        promptExecutor = simpleOpenAIExecutor(apiKey),
+-        llmModel = OpenAIModels.Chat.GPT4o,
+-        systemPrompt = "You are a helpful assistant",
+-        temperature = 0.7,
+-        maxIterations = 10,
++    return AIAgent(
++        promptExecutor = executor,
++        llmModel = OpenAIModels.Chat.GPT4oMini,
++        systemPrompt = buildString {
++            appendLine("You answer questions using only the knowledge base.")
++            appendLine("If you need information, call search_knowledge_base.")
++            appendLine("Use the returned document ids when citing sources.")
++        },
+         toolRegistry = toolRegistry,
++        maxIterations = 10,
+     ) {
+-        handleEvents {
+-            onToolCallStarting { eventContext ->
+-                println("Tool called: ${eventContext.toolName} with args ${eventContext.toolArgs}")
+-            }
+-            onAgentCompleted { eventContext ->
+-                println("Agent finished with result: ${eventContext.result}")
+-            }
+-        }
+-        @OptIn(ExperimentalAgentsApi::class)
+-        install(LongTermMemory) {
+-            retrieval {
+-                storage = longTermMemoryStorage
+-                searchStrategy = SimilaritySearchStrategy(topK = 5)
+-            }
+-            ingestion {
+-                storage = longTermMemoryStorage
+-                enableAutomaticIngestion = false
+-            }
+-        }
++        installExtraFeatures()
+     }
+-
+-    val result = agent.run("Hello! Introduce yourself in one sentence.")
+-    println(result)
+ }
+
+codex
+I caught one stale import. I’m trimming that now, then I’ll do a final source read to make sure the file is self-consistent before I stop.
+apply patch
+patch: completed
+/workspace/koog-bench/tasks/15-rag-knowledge-base/submission/src/main/kotlin/koogbench/task15/Agent.kt
+diff --git a//workspace/koog-bench/tasks/15-rag-knowledge-base/submission/src/main/kotlin/koogbench/task15/Agent.kt b//workspace/koog-bench/tasks/15-rag-knowledge-base/submission/src/main/kotlin/koogbench/task15/Agent.kt
+index b0f4aef37a085c605fcfd18d87b2e9d98752d073..e377cd3e523e0fc0b8211397037535f729f83b52
+--- a//workspace/koog-bench/tasks/15-rag-knowledge-base/submission/src/main/kotlin/koogbench/task15/Agent.kt
++++ b//workspace/koog-bench/tasks/15-rag-knowledge-base/submission/src/main/kotlin/koogbench/task15/Agent.kt
+@@ -1,74 +1,149 @@
+ package koogbench.task15
+ 
+ import ai.koog.agents.core.agent.AIAgent
+-import ai.koog.agents.features.eventHandler.feature.handleEvents
+-import ai.koog.agents.core.annotation.ExperimentalAgentsApi
+-import ai.koog.agents.longtermmemory.feature.LongTermMemory
+-import ai.koog.agents.longtermmemory.storage.InMemoryRecordStorage
+-import ai.koog.agents.longtermmemory.retrieval.SimilaritySearchStrategy
+-import ai.koog.prompt.executor.clients.openai.OpenAIModels
+-import ai.koog.prompt.executor.llms.all.simpleOpenAIExecutor
+-import kotlinx.coroutines.runBlocking
++import ai.koog.agents.core.agent.GraphAIAgent
+ import ai.koog.agents.core.tools.ToolRegistry
+ import ai.koog.agents.core.tools.annotations.LLMDescription
+ import ai.koog.agents.core.tools.annotations.Tool
+ import ai.koog.agents.core.tools.reflect.ToolSet
+ import ai.koog.agents.core.tools.reflect.asTools
++import ai.koog.embeddings.base.Vector
++import ai.koog.prompt.executor.clients.openai.OpenAIModels
++import ai.koog.prompt.executor.model.PromptExecutor
++import ai.koog.rag.base.mostRelevantDocuments
++import ai.koog.rag.vector.DocumentEmbedder
++import ai.koog.rag.vector.InMemoryDocumentEmbeddingStorage
++import kotlin.math.sqrt
++
++data class KnowledgeDocument(val id: String, val text: String)
++
++private class KnowledgeDocumentEmbedder : DocumentEmbedder<KnowledgeDocument> {
++    override suspend fun embed(document: KnowledgeDocument): Vector = embed(document.text)
++
++    override suspend fun embed(text: String): Vector {
++        val buckets = DoubleArray(DIMENSION)
++        val tokens = tokenize(text)
++        if (tokens.isEmpty()) {
++            return Vector(buckets.toList())
++        }
++
++        for (token in tokens) {
++            buckets[indexFor(token)] += 1.0
++        }
++
++        for (i in 0 until tokens.lastIndex) {
++            buckets[indexFor(tokens[i] + " " + tokens[i + 1], salt = 1)] += 2.0
++        }
++
++        return Vector(buckets.toList())
++    }
++
++    override fun diff(embedding1: Vector, embedding2: Vector): Double {
++        val values1 = embedding1.values
++        val values2 = embedding2.values
++        val length = minOf(values1.size, values2.size)
++        var dot = 0.0
++        var norm1 = 0.0
++        var norm2 = 0.0
+ 
+-private val apiKey: String = System.getenv("OPENAI_API_KEY")
+-    ?: error("Environment variable OPENAI_API_KEY is not set.")
++        for (i in 0 until length) {
++            val a = values1[i]
++            val b = values2[i]
++            dot += a * b
++            norm1 += a * a
++            norm2 += b * b
++        }
+ 
+-@OptIn(ExperimentalAgentsApi::class)
+-val longTermMemoryStorage = InMemoryRecordStorage()
++        if (norm1 == 0.0 || norm2 == 0.0) {
++            return 1.0
++        }
+ 
+-@LLMDescription("User-defined annotation-based tools")
+-class UserToolSet : ToolSet {
+-    @Tool("sample_tool")
+-    @LLMDescription("Sample tool description")
+-    fun sampleTool(
+-        @LLMDescription("Sample tool input")
+-        input: String
++        val similarity = dot / (sqrt(norm1) * sqrt(norm2))
++        return 1.0 - similarity.coerceIn(-1.0, 1.0)
++    }
++
++    private fun tokenize(text: String): List<String> =
++        TOKEN_REGEX.findAll(text.lowercase())
++            .map { it.value }
++            .filterNot { it.length <= 1 && it.all(Char::isDigit).not() }
++            .filterNot { it in STOP_WORDS }
++            .toList()
++
++    private fun indexFor(token: String, salt: Int = 0): Int {
++        val mixed = token.hashCode() * 31 + salt * 17
++        return ((mixed % DIMENSION) + DIMENSION) % DIMENSION
++    }
++
++    private companion object {
++        const val DIMENSION = 1024
++        val TOKEN_REGEX = Regex("[a-z0-9]+")
++        val STOP_WORDS = setOf(
++            "a", "an", "and", "are", "as", "at", "be", "but", "by", "for", "from",
++            "has", "have", "how", "i", "in", "is", "it", "its", "of", "on", "or",
++            "our", "the", "their", "there", "this", "to", "was", "we", "what", "when",
++            "where", "which", "who", "why", "with", "you", "your"
++        )
++    }
++}
++
++private class KnowledgeBaseToolSet(
++    private val storage: InMemoryDocumentEmbeddingStorage<KnowledgeDocument>,
++) : ToolSet {
++    @Tool("search_knowledge_base")
++    @LLMDescription("Search the in-memory knowledge base for documents relevant to a query.")
++    suspend fun searchKnowledgeBase(
++        @LLMDescription("The search phrase to match against the corpus.")
++        query: String,
++        @LLMDescription("The maximum number of matching documents to return.")
++        count: Int,
+     ): String {
+-        TODO("Not yet implemented")
++        val relevantDocuments = storage.mostRelevantDocuments(
++            query = query,
++            count = count.coerceAtLeast(0),
++            similarityThreshold = 0.15,
++        ).toList()
++
++        if (relevantDocuments.isEmpty()) {
++            return "No relevant documents"
++        }
++
++        return relevantDocuments.joinToString(separator = "\n\n") { document ->
++            "id=${document.id}\ntext=${document.text}"
++        }
+     }
+ }
+ 
+-fun createUserToolRegistry(): ToolRegistry = ToolRegistry {
+-    tools(UserToolSet().asTools())
++private suspend fun buildKnowledgeStorage(
++    documents: List<KnowledgeDocument>,
++): InMemoryDocumentEmbeddingStorage<KnowledgeDocument> {
++    val storage = InMemoryDocumentEmbeddingStorage(KnowledgeDocumentEmbedder())
++    for (document in documents) {
++        storage.store(document)
++    }
++    return storage
+ }
+ 
+-fun main() = runBlocking {
+-    val toolRegistry = createUserToolRegistry()
++suspend fun buildAgent(
++    executor: PromptExecutor,
++    documents: List<KnowledgeDocument>,
++    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
++): AIAgent<String, String> {
++    val storage = buildKnowledgeStorage(documents)
++    val toolRegistry = ToolRegistry {
++        tools(KnowledgeBaseToolSet(storage).asTools())
++    }
+ 
+-    val agent = AIAgent<String, String>(
+-        promptExecutor = simpleOpenAIExecutor(apiKey),
+-        llmModel = OpenAIModels.Chat.GPT4o,
+-        systemPrompt = "You are a helpful assistant",
+-        temperature = 0.7,
+-        maxIterations = 10,
++    return AIAgent(
++        promptExecutor = executor,
++        llmModel = OpenAIModels.Chat.GPT4oMini,
++        systemPrompt = buildString {
++            appendLine("You answer questions using only the knowledge base.")
++            appendLine("If you need information, call search_knowledge_base.")
++            appendLine("Use the returned document ids when citing sources.")
++        },
+         toolRegistry = toolRegistry,
++        maxIterations = 10,
+     ) {
+-        handleEvents {
+-            onToolCallStarting { eventContext ->
+-                println("Tool called: ${eventContext.toolName} with args ${eventContext.toolArgs}")
+-            }
+-            onAgentCompleted { eventContext ->
+-                println("Agent finished with result: ${eventContext.result}")
+-            }
+-        }
+-        @OptIn(ExperimentalAgentsApi::class)
+-        install(LongTermMemory) {
+-            retrieval {
+-                storage = longTermMemoryStorage
+-                searchStrategy = SimilaritySearchStrategy(topK = 5)
+-            }
+-            ingestion {
+-                storage = longTermMemoryStorage
+-                enableAutomaticIngestion = false
+-            }
+-        }
++        installExtraFeatures()
+     }
+-
+-    val result = agent.run("Hello! Introduce yourself in one sentence.")
+-    println(result)
+ }
+
+diff --git a//workspace/koog-bench/tasks/15-rag-knowledge-base/submission/src/main/kotlin/koogbench/task15/Agent.kt b//workspace/koog-bench/tasks/15-rag-knowledge-base/submission/src/main/kotlin/koogbench/task15/Agent.kt
+index b0f4aef37a085c605fcfd18d87b2e9d98752d073..e377cd3e523e0fc0b8211397037535f729f83b52
+--- a//workspace/koog-bench/tasks/15-rag-knowledge-base/submission/src/main/kotlin/koogbench/task15/Agent.kt
++++ b//workspace/koog-bench/tasks/15-rag-knowledge-base/submission/src/main/kotlin/koogbench/task15/Agent.kt
+@@ -1,74 +1,149 @@
+ package koogbench.task15
+ 
+ import ai.koog.agents.core.agent.AIAgent
+-import ai.koog.agents.features.eventHandler.feature.handleEvents
+-import ai.koog.agents.core.annotation.ExperimentalAgentsApi
+-import ai.koog.agents.longtermmemory.feature.LongTermMemory
+-import ai.koog.agents.longtermmemory.storage.InMemoryRecordStorage
+-import ai.koog.agents.longtermmemory.retrieval.SimilaritySearchStrategy
+-import ai.koog.prompt.executor.clients.openai.OpenAIModels
+-import ai.koog.prompt.executor.llms.all.simpleOpenAIExecutor
+-import kotlinx.coroutines.runBlocking
++import ai.koog.agents.core.agent.GraphAIAgent
+ import ai.koog.agents.core.tools.ToolRegistry
+ import ai.koog.agents.core.tools.annotations.LLMDescription
+ import ai.koog.agents.core.tools.annotations.Tool
+ import ai.koog.agents.core.tools.reflect.ToolSet
+ import ai.koog.agents.core.tools.reflect.asTools
++import ai.koog.embeddings.base.Vector
++import ai.koog.prompt.executor.clients.openai.OpenAIModels
++import ai.koog.prompt.executor.model.PromptExecutor
++import ai.koog.rag.base.mostRelevantDocuments
++import ai.koog.rag.vector.DocumentEmbedder
++import ai.koog.rag.vector.InMemoryDocumentEmbeddingStorage
++import kotlin.math.sqrt
++
++data class KnowledgeDocument(val id: String, val text: String)
++
++private class KnowledgeDocumentEmbedder : DocumentEmbedder<KnowledgeDocument> {
++    override suspend fun embed(document: KnowledgeDocument): Vector = embed(document.text)
++
++    override suspend fun embed(text: String): Vector {
++        val buckets = DoubleArray(DIMENSION)
++        val tokens = tokenize(text)
++        if (tokens.isEmpty()) {
++            return Vector(buckets.toList())
++        }
++
++        for (token in tokens) {
++            buckets[indexFor(token)] += 1.0
++        }
++
++        for (i in 0 until tokens.lastIndex) {
++            buckets[indexFor(tokens[i] + " " + tokens[i + 1], salt = 1)] += 2.0
++        }
++
++        return Vector(buckets.toList())
++    }
++
++    override fun diff(embedding1: Vector, embedding2: Vector): Double {
++        val values1 = embedding1.values
++        val values2 = embedding2.values
++        val length = minOf(values1.size, values2.size)
++        var dot = 0.0
++        var norm1 = 0.0
++        var norm2 = 0.0
+ 
+-private val apiKey: String = System.getenv("OPENAI_API_KEY")
+-    ?: error("Environment variable OPENAI_API_KEY is not set.")
++        for (i in 0 until length) {
++            val a = values1[i]
++            val b = values2[i]
++            dot += a * b
++            norm1 += a * a
++            norm2 += b * b
++        }
+ 
+-@OptIn(ExperimentalAgentsApi::class)
+-val longTermMemoryStorage = InMemoryRecordStorage()
++        if (norm1 == 0.0 || norm2 == 0.0) {
++            return 1.0
++        }
+ 
+-@LLMDescription("User-defined annotation-based tools")
+-class UserToolSet : ToolSet {
+-    @Tool("sample_tool")
+-    @LLMDescription("Sample tool description")
+-    fun sampleTool(
+-        @LLMDescription("Sample tool input")
+-        input: String
++        val similarity = dot / (sqrt(norm1) * sqrt(norm2))
++        return 1.0 - similarity.coerceIn(-1.0, 1.0)
++    }
++
++    private fun tokenize(text: String): List<String> =
++        TOKEN_REGEX.findAll(text.lowercase())
++            .map { it.value }
++            .filterNot { it.length <= 1 && it.all(Char::isDigit).not() }
++            .filterNot { it in STOP_WORDS }
++            .toList()
++
++    private fun indexFor(token: String, salt: Int = 0): Int {
++        val mixed = token.hashCode() * 31 + salt * 17
++        return ((mixed % DIMENSION) + DIMENSION) % DIMENSION
++    }
++
++    private companion object {
++        const val DIMENSION = 1024
++        val TOKEN_REGEX = Regex("[a-z0-9]+")
++        val STOP_WORDS = setOf(
++            "a", "an", "and", "are", "as", "at", "be", "but", "by", "for", "from",
++            "has", "have", "how", "i", "in", "is", "it", "its", "of", "on", "or",
++            "our", "the", "their", "there", "this", "to", "was", "we", "what", "when",
++            "where", "which", "who", "why", "with", "you", "your"
++        )
++    }
++}
++
++private class KnowledgeBaseToolSet(
++    private val storage: InMemoryDocumentEmbeddingStorage<KnowledgeDocument>,
++) : ToolSet {
++    @Tool("search_knowledge_base")
++    @LLMDescription("Search the in-memory knowledge base for documents relevant to a query.")
++    suspend fun searchKnowledgeBase(
++        @LLMDescription("The search phrase to match against the corpus.")
++        query: String,
++        @LLMDescription("The maximum number of matching documents to return.")
++        count: Int,
+     ): String {
+-        TODO("Not yet implemented")
++        val relevantDocuments = storage.mostRelevantDocuments(
++            query = query,
++            count = count.coerceAtLeast(0),
++            similarityThreshold = 0.15,
++        ).toList()
++
++        if (relevantDocuments.isEmpty()) {
++            return "No relevant documents"
++        }
++
++        return relevantDocuments.joinToString(separator = "\n\n") { document ->
++            "id=${document.id}\ntext=${document.text}"
++        }
+     }
+ }
+ 
+-fun createUserToolRegistry(): ToolRegistry = ToolRegistry {
+-    tools(UserToolSet().asTools())
++private suspend fun buildKnowledgeStorage(
++    documents: List<KnowledgeDocument>,
++): InMemoryDocumentEmbeddingStorage<KnowledgeDocument> {
++    val storage = InMemoryDocumentEmbeddingStorage(KnowledgeDocumentEmbedder())
++    for (document in documents) {
++        storage.store(document)
++    }
++    return storage
+ }
+ 
+-fun main() = runBlocking {
+-    val toolRegistry = createUserToolRegistry()
++suspend fun buildAgent(
++    executor: PromptExecutor,
++    documents: List<KnowledgeDocument>,
++    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
++): AIAgent<String, String> {
++    val storage = buildKnowledgeStorage(documents)
++    val toolRegistry = ToolRegistry {
++        tools(KnowledgeBaseToolSet(storage).asTools())
++    }
+ 
+-    val agent = AIAgent<String, String>(
+-        promptExecutor = simpleOpenAIExecutor(apiKey),
+-        llmModel = OpenAIModels.Chat.GPT4o,
+-        systemPrompt = "You are a helpful assistant",
+-        temperature = 0.7,
+-        maxIterations = 10,
++    return AIAgent(
++        promptExecutor = executor,
++        llmModel = OpenAIModels.Chat.GPT4oMini,
++        systemPrompt = buildString {
++            appendLine("You answer questions using only the knowledge base.")
++            appendLine("If you need information, call search_knowledge_base.")
++            appendLine("Use the returned document ids when citing sources.")
++        },
+         toolRegistry = toolRegistry,
++        maxIterations = 10,
+     ) {
+-        handleEvents {
+-            onToolCallStarting { eventContext ->
+-                println("Tool called: ${eventContext.toolName} with args ${eventContext.toolArgs}")
+-            }
+-            onAgentCompleted { eventContext ->
+-                println("Agent finished with result: ${eventContext.result}")
+-            }
+-        }
+-        @OptIn(ExperimentalAgentsApi::class)
+-        install(LongTermMemory) {
+-            retrieval {
+-                storage = longTermMemoryStorage
+-                searchStrategy = SimilaritySearchStrategy(topK = 5)
+-            }
+-            ingestion {
+-                storage = longTermMemoryStorage
+-                enableAutomaticIngestion = false
+-            }
+-        }
++        installExtraFeatures()
+     }
+-
+-    val result = agent.run("Hello! Introduce yourself in one sentence.")
+-    println(result)
+ }
+
+codex
+The only behavioral risk left is tool visibility. I’m making the tool set public so Koog’s reflection-based tool registration can see it consistently.
+apply patch
+patch: completed
+/workspace/koog-bench/tasks/15-rag-knowledge-base/submission/src/main/kotlin/koogbench/task15/Agent.kt
+diff --git a//workspace/koog-bench/tasks/15-rag-knowledge-base/submission/src/main/kotlin/koogbench/task15/Agent.kt b//workspace/koog-bench/tasks/15-rag-knowledge-base/submission/src/main/kotlin/koogbench/task15/Agent.kt
+index b0f4aef37a085c605fcfd18d87b2e9d98752d073..f91d7a7d80d542ae643eb1c8a95e4134ed5b3825
+--- a//workspace/koog-bench/tasks/15-rag-knowledge-base/submission/src/main/kotlin/koogbench/task15/Agent.kt
++++ b//workspace/koog-bench/tasks/15-rag-knowledge-base/submission/src/main/kotlin/koogbench/task15/Agent.kt
+@@ -1,74 +1,149 @@
+ package koogbench.task15
+ 
+ import ai.koog.agents.core.agent.AIAgent
+-import ai.koog.agents.features.eventHandler.feature.handleEvents
+-import ai.koog.agents.core.annotation.ExperimentalAgentsApi
+-import ai.koog.agents.longtermmemory.feature.LongTermMemory
+-import ai.koog.agents.longtermmemory.storage.InMemoryRecordStorage
+-import ai.koog.agents.longtermmemory.retrieval.SimilaritySearchStrategy
+-import ai.koog.prompt.executor.clients.openai.OpenAIModels
+-import ai.koog.prompt.executor.llms.all.simpleOpenAIExecutor
+-import kotlinx.coroutines.runBlocking
++import ai.koog.agents.core.agent.GraphAIAgent
+ import ai.koog.agents.core.tools.ToolRegistry
+ import ai.koog.agents.core.tools.annotations.LLMDescription
+ import ai.koog.agents.core.tools.annotations.Tool
+ import ai.koog.agents.core.tools.reflect.ToolSet
+ import ai.koog.agents.core.tools.reflect.asTools
++import ai.koog.embeddings.base.Vector
++import ai.koog.prompt.executor.clients.openai.OpenAIModels
++import ai.koog.prompt.executor.model.PromptExecutor
++import ai.koog.rag.base.mostRelevantDocuments
++import ai.koog.rag.vector.DocumentEmbedder
++import ai.koog.rag.vector.InMemoryDocumentEmbeddingStorage
++import kotlin.math.sqrt
++
++data class KnowledgeDocument(val id: String, val text: String)
++
++private class KnowledgeDocumentEmbedder : DocumentEmbedder<KnowledgeDocument> {
++    override suspend fun embed(document: KnowledgeDocument): Vector = embed(document.text)
++
++    override suspend fun embed(text: String): Vector {
++        val buckets = DoubleArray(DIMENSION)
++        val tokens = tokenize(text)
++        if (tokens.isEmpty()) {
++            return Vector(buckets.toList())
++        }
++
++        for (token in tokens) {
++            buckets[indexFor(token)] += 1.0
++        }
++
++        for (i in 0 until tokens.lastIndex) {
++            buckets[indexFor(tokens[i] + " " + tokens[i + 1], salt = 1)] += 2.0
++        }
++
++        return Vector(buckets.toList())
++    }
++
++    override fun diff(embedding1: Vector, embedding2: Vector): Double {
++        val values1 = embedding1.values
++        val values2 = embedding2.values
++        val length = minOf(values1.size, values2.size)
++        var dot = 0.0
++        var norm1 = 0.0
++        var norm2 = 0.0
+ 
+-private val apiKey: String = System.getenv("OPENAI_API_KEY")
+-    ?: error("Environment variable OPENAI_API_KEY is not set.")
++        for (i in 0 until length) {
++            val a = values1[i]
++            val b = values2[i]
++            dot += a * b
++            norm1 += a * a
++            norm2 += b * b
++        }
+ 
+-@OptIn(ExperimentalAgentsApi::class)
+-val longTermMemoryStorage = InMemoryRecordStorage()
++        if (norm1 == 0.0 || norm2 == 0.0) {
++            return 1.0
++        }
+ 
+-@LLMDescription("User-defined annotation-based tools")
+-class UserToolSet : ToolSet {
+-    @Tool("sample_tool")
+-    @LLMDescription("Sample tool description")
+-    fun sampleTool(
+-        @LLMDescription("Sample tool input")
+-        input: String
++        val similarity = dot / (sqrt(norm1) * sqrt(norm2))
++        return 1.0 - similarity.coerceIn(-1.0, 1.0)
++    }
++
++    private fun tokenize(text: String): List<String> =
++        TOKEN_REGEX.findAll(text.lowercase())
++            .map { it.value }
++            .filterNot { it.length <= 1 && it.all(Char::isDigit).not() }
++            .filterNot { it in STOP_WORDS }
++            .toList()
++
++    private fun indexFor(token: String, salt: Int = 0): Int {
++        val mixed = token.hashCode() * 31 + salt * 17
++        return ((mixed % DIMENSION) + DIMENSION) % DIMENSION
++    }
++
++    private companion object {
++        const val DIMENSION = 1024
++        val TOKEN_REGEX = Regex("[a-z0-9]+")
++        val STOP_WORDS = setOf(
++            "a", "an", "and", "are", "as", "at", "be", "but", "by", "for", "from",
++            "has", "have", "how", "i", "in", "is", "it", "its", "of", "on", "or",
++            "our", "the", "their", "there", "this", "to", "was", "we", "what", "when",
++            "where", "which", "who", "why", "with", "you", "your"
++        )
++    }
++}
++
++class KnowledgeBaseToolSet(
++    private val storage: InMemoryDocumentEmbeddingStorage<KnowledgeDocument>,
++) : ToolSet {
++    @Tool("search_knowledge_base")
++    @LLMDescription("Search the in-memory knowledge base for documents relevant to a query.")
++    suspend fun searchKnowledgeBase(
++        @LLMDescription("The search phrase to match against the corpus.")
++        query: String,
++        @LLMDescription("The maximum number of matching documents to return.")
++        count: Int,
+     ): String {
+-        TODO("Not yet implemented")
++        val relevantDocuments = storage.mostRelevantDocuments(
++            query = query,
++            count = count.coerceAtLeast(0),
++            similarityThreshold = 0.15,
++        ).toList()
++
++        if (relevantDocuments.isEmpty()) {
++            return "No relevant documents"
++        }
++
++        return relevantDocuments.joinToString(separator = "\n\n") { document ->
++            "id=${document.id}\ntext=${document.text}"
++        }
+     }
+ }
+ 
+-fun createUserToolRegistry(): ToolRegistry = ToolRegistry {
+-    tools(UserToolSet().asTools())
++private suspend fun buildKnowledgeStorage(
++    documents: List<KnowledgeDocument>,
++): InMemoryDocumentEmbeddingStorage<KnowledgeDocument> {
++    val storage = InMemoryDocumentEmbeddingStorage(KnowledgeDocumentEmbedder())
++    for (document in documents) {
++        storage.store(document)
++    }
++    return storage
+ }
+ 
+-fun main() = runBlocking {
+-    val toolRegistry = createUserToolRegistry()
++suspend fun buildAgent(
++    executor: PromptExecutor,
++    documents: List<KnowledgeDocument>,
++    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
++): AIAgent<String, String> {
++    val storage = buildKnowledgeStorage(documents)
++    val toolRegistry = ToolRegistry {
++        tools(KnowledgeBaseToolSet(storage).asTools())
++    }
+ 
+-    val agent = AIAgent<String, String>(
+-        promptExecutor = simpleOpenAIExecutor(apiKey),
+-        llmModel = OpenAIModels.Chat.GPT4o,
+-        systemPrompt = "You are a helpful assistant",
+-        temperature = 0.7,
+-        maxIterations = 10,
++    return AIAgent(
++        promptExecutor = executor,
++        llmModel = OpenAIModels.Chat.GPT4oMini,
++        systemPrompt = buildString {
++            appendLine("You answer questions using only the knowledge base.")
++            appendLine("If you need information, call search_knowledge_base.")
++            appendLine("Use the returned document ids when citing sources.")
++        },
+         toolRegistry = toolRegistry,
++        maxIterations = 10,
+     ) {
+-        handleEvents {
+-            onToolCallStarting { eventContext ->
+-                println("Tool called: ${eventContext.toolName} with args ${eventContext.toolArgs}")
+-            }
+-            onAgentCompleted { eventContext ->
+-                println("Agent finished with result: ${eventContext.result}")
+-            }
+-        }
+-        @OptIn(ExperimentalAgentsApi::class)
+-        install(LongTermMemory) {
+-            retrieval {
+-                storage = longTermMemoryStorage
+-                searchStrategy = SimilaritySearchStrategy(topK = 5)
+-            }
+-            ingestion {
+-                storage = longTermMemoryStorage
+-                enableAutomaticIngestion = false
+-            }
+-        }
++        installExtraFeatures()
+     }
+-
+-    val result = agent.run("Hello! Introduce yourself in one sentence.")
+-    println(result)
+ }
+
+diff --git a//workspace/koog-bench/tasks/15-rag-knowledge-base/submission/src/main/kotlin/koogbench/task15/Agent.kt b//workspace/koog-bench/tasks/15-rag-knowledge-base/submission/src/main/kotlin/koogbench/task15/Agent.kt
+index b0f4aef37a085c605fcfd18d87b2e9d98752d073..f91d7a7d80d542ae643eb1c8a95e4134ed5b3825
+--- a//workspace/koog-bench/tasks/15-rag-knowledge-base/submission/src/main/kotlin/koogbench/task15/Agent.kt
++++ b//workspace/koog-bench/tasks/15-rag-knowledge-base/submission/src/main/kotlin/koogbench/task15/Agent.kt
+@@ -1,74 +1,149 @@
+ package koogbench.task15
+ 
+ import ai.koog.agents.core.agent.AIAgent
+-import ai.koog.agents.features.eventHandler.feature.handleEvents
+-import ai.koog.agents.core.annotation.ExperimentalAgentsApi
+-import ai.koog.agents.longtermmemory.feature.LongTermMemory
+-import ai.koog.agents.longtermmemory.storage.InMemoryRecordStorage
+-import ai.koog.agents.longtermmemory.retrieval.SimilaritySearchStrategy
+-import ai.koog.prompt.executor.clients.openai.OpenAIModels
+-import ai.koog.prompt.executor.llms.all.simpleOpenAIExecutor
+-import kotlinx.coroutines.runBlocking
++import ai.koog.agents.core.agent.GraphAIAgent
+ import ai.koog.agents.core.tools.ToolRegistry
+ import ai.koog.agents.core.tools.annotations.LLMDescription
+ import ai.koog.agents.core.tools.annotations.Tool
+ import ai.koog.agents.core.tools.reflect.ToolSet
+ import ai.koog.agents.core.tools.reflect.asTools
++import ai.koog.embeddings.base.Vector
++import ai.koog.prompt.executor.clients.openai.OpenAIModels
++import ai.koog.prompt.executor.model.PromptExecutor
++import ai.koog.rag.base.mostRelevantDocuments
++import ai.koog.rag.vector.DocumentEmbedder
++import ai.koog.rag.vector.InMemoryDocumentEmbeddingStorage
++import kotlin.math.sqrt
++
++data class KnowledgeDocument(val id: String, val text: String)
++
++private class KnowledgeDocumentEmbedder : DocumentEmbedder<KnowledgeDocument> {
++    override suspend fun embed(document: KnowledgeDocument): Vector = embed(document.text)
++
++    override suspend fun embed(text: String): Vector {
++        val buckets = DoubleArray(DIMENSION)
++        val tokens = tokenize(text)
++        if (tokens.isEmpty()) {
++            return Vector(buckets.toList())
++        }
++
++        for (token in tokens) {
++            buckets[indexFor(token)] += 1.0
++        }
++
++        for (i in 0 until tokens.lastIndex) {
++            buckets[indexFor(tokens[i] + " " + tokens[i + 1], salt = 1)] += 2.0
++        }
++
++        return Vector(buckets.toList())
++    }
++
++    override fun diff(embedding1: Vector, embedding2: Vector): Double {
++        val values1 = embedding1.values
++        val values2 = embedding2.values
++        val length = minOf(values1.size, values2.size)
++        var dot = 0.0
++        var norm1 = 0.0
++        var norm2 = 0.0
+ 
+-private val apiKey: String = System.getenv("OPENAI_API_KEY")
+-    ?: error("Environment variable OPENAI_API_KEY is not set.")
++        for (i in 0 until length) {
++            val a = values1[i]
++            val b = values2[i]
++            dot += a * b
++            norm1 += a * a
++            norm2 += b * b
++        }
+ 
+-@OptIn(ExperimentalAgentsApi::class)
+-val longTermMemoryStorage = InMemoryRecordStorage()
++        if (norm1 == 0.0 || norm2 == 0.0) {
++            return 1.0
++        }
+ 
+-@LLMDescription("User-defined annotation-based tools")
+-class UserToolSet : ToolSet {
+-    @Tool("sample_tool")
+-    @LLMDescription("Sample tool description")
+-    fun sampleTool(
+-        @LLMDescription("Sample tool input")
+-        input: String
++        val similarity = dot / (sqrt(norm1) * sqrt(norm2))
++        return 1.0 - similarity.coerceIn(-1.0, 1.0)
++    }
++
++    private fun tokenize(text: String): List<String> =
++        TOKEN_REGEX.findAll(text.lowercase())
++            .map { it.value }
++            .filterNot { it.length <= 1 && it.all(Char::isDigit).not() }
++            .filterNot { it in STOP_WORDS }
++            .toList()
++
++    private fun indexFor(token: String, salt: Int = 0): Int {
++        val mixed = token.hashCode() * 31 + salt * 17
++        return ((mixed % DIMENSION) + DIMENSION) % DIMENSION
++    }
++
++    private companion object {
++        const val DIMENSION = 1024
++        val TOKEN_REGEX = Regex("[a-z0-9]+")
++        val STOP_WORDS = setOf(
++            "a", "an", "and", "are", "as", "at", "be", "but", "by", "for", "from",
++            "has", "have", "how", "i", "in", "is", "it", "its", "of", "on", "or",
++            "our", "the", "their", "there", "this", "to", "was", "we", "what", "when",
++            "where", "which", "who", "why", "with", "you", "your"
++        )
++    }
++}
++
++class KnowledgeBaseToolSet(
++    private val storage: InMemoryDocumentEmbeddingStorage<KnowledgeDocument>,
++) : ToolSet {
++    @Tool("search_knowledge_base")
++    @LLMDescription("Search the in-memory knowledge base for documents relevant to a query.")
++    suspend fun searchKnowledgeBase(
++        @LLMDescription("The search phrase to match against the corpus.")
++        query: String,
++        @LLMDescription("The maximum number of matching documents to return.")
++        count: Int,
+     ): String {
+-        TODO("Not yet implemented")
++        val relevantDocuments = storage.mostRelevantDocuments(
++            query = query,
++            count = count.coerceAtLeast(0),
++            similarityThreshold = 0.15,
++        ).toList()
++
++        if (relevantDocuments.isEmpty()) {
++            return "No relevant documents"
++        }
++
++        return relevantDocuments.joinToString(separator = "\n\n") { document ->
++            "id=${document.id}\ntext=${document.text}"
++        }
+     }
+ }
+ 
+-fun createUserToolRegistry(): ToolRegistry = ToolRegistry {
+-    tools(UserToolSet().asTools())
++private suspend fun buildKnowledgeStorage(
++    documents: List<KnowledgeDocument>,
++): InMemoryDocumentEmbeddingStorage<KnowledgeDocument> {
++    val storage = InMemoryDocumentEmbeddingStorage(KnowledgeDocumentEmbedder())
++    for (document in documents) {
++        storage.store(document)
++    }
++    return storage
+ }
+ 
+-fun main() = runBlocking {
+-    val toolRegistry = createUserToolRegistry()
++suspend fun buildAgent(
++    executor: PromptExecutor,
++    documents: List<KnowledgeDocument>,
++    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
++): AIAgent<String, String> {
++    val storage = buildKnowledgeStorage(documents)
++    val toolRegistry = ToolRegistry {
++        tools(KnowledgeBaseToolSet(storage).asTools())
++    }
+ 
+-    val agent = AIAgent<String, String>(
+-        promptExecutor = simpleOpenAIExecutor(apiKey),
+-        llmModel = OpenAIModels.Chat.GPT4o,
+-        systemPrompt = "You are a helpful assistant",
+-        temperature = 0.7,
+-        maxIterations = 10,
++    return AIAgent(
++        promptExecutor = executor,
++        llmModel = OpenAIModels.Chat.GPT4oMini,
++        systemPrompt = buildString {
++            appendLine("You answer questions using only the knowledge base.")
++            appendLine("If you need information, call search_knowledge_base.")
++            appendLine("Use the returned document ids when citing sources.")
++        },
+         toolRegistry = toolRegistry,
++        maxIterations = 10,
+     ) {
+-        handleEvents {
+-            onToolCallStarting { eventContext ->
+-                println("Tool called: ${eventContext.toolName} with args ${eventContext.toolArgs}")
+-            }
+-            onAgentCompleted { eventContext ->
+-                println("Agent finished with result: ${eventContext.result}")
+-            }
+-        }
+-        @OptIn(ExperimentalAgentsApi::class)
+-        install(LongTermMemory) {
+-            retrieval {
+-                storage = longTermMemoryStorage
+-                searchStrategy = SimilaritySearchStrategy(topK = 5)
+-            }
+-            ingestion {
+-                storage = longTermMemoryStorage
+-                enableAutomaticIngestion = false
+-            }
+-        }
++        installExtraFeatures()
+     }
+-
+-    val result = agent.run("Hello! Introduce yourself in one sentence.")
+-    println(result)
+ }
+
+codex
+Implemented [Agent.kt](/workspace/koog-bench/tasks/15-rag-knowledge-base/submission/src/main/kotlin/koogbench/task15/Agent.kt) with:
+- a `buildAgent(...)` entry point matching the requested signature
+- a public `search_knowledge_base` tool backed by Koog RAG vector storage
+- a deterministic offline embedder and in-memory corpus ingestion from the supplied documents
+- `installExtraFeatures()` wired into agent construction
+diff --git a//workspace/koog-bench/tasks/15-rag-knowledge-base/submission/src/main/kotlin/koogbench/task15/Agent.kt b//workspace/koog-bench/tasks/15-rag-knowledge-base/submission/src/main/kotlin/koogbench/task15/Agent.kt
+index b0f4aef37a085c605fcfd18d87b2e9d98752d073..f91d7a7d80d542ae643eb1c8a95e4134ed5b3825
+--- a//workspace/koog-bench/tasks/15-rag-knowledge-base/submission/src/main/kotlin/koogbench/task15/Agent.kt
++++ b//workspace/koog-bench/tasks/15-rag-knowledge-base/submission/src/main/kotlin/koogbench/task15/Agent.kt
+@@ -1,74 +1,149 @@
+ package koogbench.task15
+ 
+ import ai.koog.agents.core.agent.AIAgent
+-import ai.koog.agents.features.eventHandler.feature.handleEvents
+-import ai.koog.agents.core.annotation.ExperimentalAgentsApi
+-import ai.koog.agents.longtermmemory.feature.LongTermMemory
+-import ai.koog.agents.longtermmemory.storage.InMemoryRecordStorage
+-import ai.koog.agents.longtermmemory.retrieval.SimilaritySearchStrategy
+-import ai.koog.prompt.executor.clients.openai.OpenAIModels
+-import ai.koog.prompt.executor.llms.all.simpleOpenAIExecutor
+-import kotlinx.coroutines.runBlocking
++import ai.koog.agents.core.agent.GraphAIAgent
+ import ai.koog.agents.core.tools.ToolRegistry
+ import ai.koog.agents.core.tools.annotations.LLMDescription
+ import ai.koog.agents.core.tools.annotations.Tool
+ import ai.koog.agents.core.tools.reflect.ToolSet
+ import ai.koog.agents.core.tools.reflect.asTools
++import ai.koog.embeddings.base.Vector
++import ai.koog.prompt.executor.clients.openai.OpenAIModels
++import ai.koog.prompt.executor.model.PromptExecutor
++import ai.koog.rag.base.mostRelevantDocuments
++import ai.koog.rag.vector.DocumentEmbedder
++import ai.koog.rag.vector.InMemoryDocumentEmbeddingStorage
++import kotlin.math.sqrt
++
++data class KnowledgeDocument(val id: String, val text: String)
++
++private class KnowledgeDocumentEmbedder : DocumentEmbedder<KnowledgeDocument> {
++    override suspend fun embed(document: KnowledgeDocument): Vector = embed(document.text)
++
++    override suspend fun embed(text: String): Vector {
++        val buckets = DoubleArray(DIMENSION)
++        val tokens = tokenize(text)
++        if (tokens.isEmpty()) {
++            return Vector(buckets.toList())
++        }
++
++        for (token in tokens) {
++            buckets[indexFor(token)] += 1.0
++        }
++
++        for (i in 0 until tokens.lastIndex) {
++            buckets[indexFor(tokens[i] + " " + tokens[i + 1], salt = 1)] += 2.0
++        }
++
++        return Vector(buckets.toList())
++    }
++
++    override fun diff(embedding1: Vector, embedding2: Vector): Double {
++        val values1 = embedding1.values
++        val values2 = embedding2.values
++        val length = minOf(values1.size, values2.size)
++        var dot = 0.0
++        var norm1 = 0.0
++        var norm2 = 0.0
+ 
+-private val apiKey: String = System.getenv("OPENAI_API_KEY")
+-    ?: error("Environment variable OPENAI_API_KEY is not set.")
++        for (i in 0 until length) {
++            val a = values1[i]
++            val b = values2[i]
++            dot += a * b
++            norm1 += a * a
++            norm2 += b * b
++        }
+ 
+-@OptIn(ExperimentalAgentsApi::class)
+-val longTermMemoryStorage = InMemoryRecordStorage()
++        if (norm1 == 0.0 || norm2 == 0.0) {
++            return 1.0
++        }
+ 
+-@LLMDescription("User-defined annotation-based tools")
+-class UserToolSet : ToolSet {
+-    @Tool("sample_tool")
+-    @LLMDescription("Sample tool description")
+-    fun sampleTool(
+-        @LLMDescription("Sample tool input")
+-        input: String
++        val similarity = dot / (sqrt(norm1) * sqrt(norm2))
++        return 1.0 - similarity.coerceIn(-1.0, 1.0)
++    }
++
++    private fun tokenize(text: String): List<String> =
++        TOKEN_REGEX.findAll(text.lowercase())
++            .map { it.value }
++            .filterNot { it.length <= 1 && it.all(Char::isDigit).not() }
++            .filterNot { it in STOP_WORDS }
++            .toList()
++
++    private fun indexFor(token: String, salt: Int = 0): Int {
++        val mixed = token.hashCode() * 31 + salt * 17
++        return ((mixed % DIMENSION) + DIMENSION) % DIMENSION
++    }
++
++    private companion object {
++        const val DIMENSION = 1024
++        val TOKEN_REGEX = Regex("[a-z0-9]+")
++        val STOP_WORDS = setOf(
++            "a", "an", "and", "are", "as", "at", "be", "but", "by", "for", "from",
++            "has", "have", "how", "i", "in", "is", "it", "its", "of", "on", "or",
++            "our", "the", "their", "there", "this", "to", "was", "we", "what", "when",
++            "where", "which", "who", "why", "with", "you", "your"
++        )
++    }
++}
++
++class KnowledgeBaseToolSet(
++    private val storage: InMemoryDocumentEmbeddingStorage<KnowledgeDocument>,
++) : ToolSet {
++    @Tool("search_knowledge_base")
++    @LLMDescription("Search the in-memory knowledge base for documents relevant to a query.")
++    suspend fun searchKnowledgeBase(
++        @LLMDescription("The search phrase to match against the corpus.")
++        query: String,
++        @LLMDescription("The maximum number of matching documents to return.")
++        count: Int,
+     ): String {
+-        TODO("Not yet implemented")
++        val relevantDocuments = storage.mostRelevantDocuments(
++            query = query,
++            count = count.coerceAtLeast(0),
++            similarityThreshold = 0.15,
++        ).toList()
++
++        if (relevantDocuments.isEmpty()) {
++            return "No relevant documents"
++        }
++
++        return relevantDocuments.joinToString(separator = "\n\n") { document ->
++            "id=${document.id}\ntext=${document.text}"
++        }
+     }
+ }
+ 
+-fun createUserToolRegistry(): ToolRegistry = ToolRegistry {
+-    tools(UserToolSet().asTools())
++private suspend fun buildKnowledgeStorage(
++    documents: List<KnowledgeDocument>,
++): InMemoryDocumentEmbeddingStorage<KnowledgeDocument> {
++    val storage = InMemoryDocumentEmbeddingStorage(KnowledgeDocumentEmbedder())
++    for (document in documents) {
++        storage.store(document)
++    }
++    return storage
+ }
+ 
+-fun main() = runBlocking {
+-    val toolRegistry = createUserToolRegistry()
++suspend fun buildAgent(
++    executor: PromptExecutor,
++    documents: List<KnowledgeDocument>,
++    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
++): AIAgent<String, String> {
++    val storage = buildKnowledgeStorage(documents)
++    val toolRegistry = ToolRegistry {
++        tools(KnowledgeBaseToolSet(storage).asTools())
++    }
+ 
+-    val agent = AIAgent<String, String>(
+-        promptExecutor = simpleOpenAIExecutor(apiKey),
+-        llmModel = OpenAIModels.Chat.GPT4o,
+-        systemPrompt = "You are a helpful assistant",
+-        temperature = 0.7,
+-        maxIterations = 10,
++    return AIAgent(
++        promptExecutor = executor,
++        llmModel = OpenAIModels.Chat.GPT4oMini,
++        systemPrompt = buildString {
++            appendLine("You answer questions using only the knowledge base.")
++            appendLine("If you need information, call search_knowledge_base.")
++            appendLine("Use the returned document ids when citing sources.")
++        },
+         toolRegistry = toolRegistry,
++        maxIterations = 10,
+     ) {
+-        handleEvents {
+-            onToolCallStarting { eventContext ->
+-                println("Tool called: ${eventContext.toolName} with args ${eventContext.toolArgs}")
+-            }
+-            onAgentCompleted { eventContext ->
+-                println("Agent finished with result: ${eventContext.result}")
+-            }
+-        }
+-        @OptIn(ExperimentalAgentsApi::class)
+-        install(LongTermMemory) {
+-            retrieval {
+-                storage = longTermMemoryStorage
+-                searchStrategy = SimilaritySearchStrategy(topK = 5)
+-            }
+-            ingestion {
+-                storage = longTermMemoryStorage
+-                enableAutomaticIngestion = false
+-            }
+-        }
++        installExtraFeatures()
+     }
+-
+-    val result = agent.run("Hello! Introduce yourself in one sentence.")
+-    println(result)
+ }
+
+tokens used
+201,488
+Implemented [Agent.kt](/workspace/koog-bench/tasks/15-rag-knowledge-base/submission/src/main/kotlin/koogbench/task15/Agent.kt) with:
+- a `buildAgent(...)` entry point matching the requested signature
+- a public `search_knowledge_base` tool backed by Koog RAG vector storage
+- a deterministic offline embedder and in-memory corpus ingestion from the supplied documents
+- `installExtraFeatures()` wired into agent construction
+
+--- stderr ---
+Reading API key from stdin...
+Successfully logged in

@@ -1,0 +1,177 @@
+diff -ruN --label solution/10-routing-via-agents-as-tools --label submission/10-routing-via-agents-as-tools /Users/Valerii.Ovchinnikov/Documents/repo/Thesis/AgentSkillsBench/koog-bench/tasks/10-routing-via-agents-as-tools/solution/src/main/kotlin/koogbench/task10/Agent.kt /Users/Valerii.Ovchinnikov/Documents/repo/Thesis/AgentSkillsBench/koog-bench/tasks/10-routing-via-agents-as-tools/submission/src/main/kotlin/koogbench/task10/Agent.kt
+--- solution/10-routing-via-agents-as-tools
++++ submission/10-routing-via-agents-as-tools
+@@ -1,69 +0,0 @@
+-package koogbench.task10
+-
+-import ai.koog.agents.core.agent.AIAgent
+-import ai.koog.agents.core.agent.AIAgentService
+-import ai.koog.agents.core.agent.GraphAIAgent
+-import ai.koog.agents.core.agent.createAgentTool
+-import ai.koog.agents.core.tools.SimpleTool
+-import ai.koog.agents.core.tools.ToolRegistry
+-import ai.koog.agents.core.tools.annotations.LLMDescription
+-import ai.koog.prompt.executor.clients.openai.OpenAIModels
+-import ai.koog.prompt.executor.model.PromptExecutor
+-import kotlinx.serialization.Serializable
+-
+-private object DoTransferTool :
+-    SimpleTool<DoTransferTool.Args>(Args.serializer(), name = "doTransfer", description = "stub") {
+-    @Serializable data class Args(@property:LLMDescription("p") val purpose: String = "")
+-    override suspend fun execute(args: Args): String = "Transfer executed"
+-}
+-
+-private object DoAnalyticsTool :
+-    SimpleTool<DoAnalyticsTool.Args>(Args.serializer(), name = "doAnalytics", description = "stub") {
+-    @Serializable data class Args(@property:LLMDescription("q") val query: String = "")
+-    override suspend fun execute(args: Args): String = "Analytics executed"
+-}
+-
+-fun buildAgent(
+-    executor: PromptExecutor,
+-    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
+-): AIAgent<String, String> {
+-    val transferAgentService = AIAgentService<String, String>(
+-        promptExecutor = executor,
+-        llmModel = OpenAIModels.Chat.GPT4oMini,
+-        systemPrompt = "You handle banking transfers.",
+-        temperature = 0.0,
+-        toolRegistry = ToolRegistry { tool(DoTransferTool) },
+-    )
+-
+-    val analysisAgentService = AIAgentService<String, String>(
+-        promptExecutor = executor,
+-        llmModel = OpenAIModels.Chat.GPT4oMini,
+-        systemPrompt = "You analyze user transactions.",
+-        temperature = 0.0,
+-        toolRegistry = ToolRegistry { tool(DoAnalyticsTool) },
+-    )
+-
+-    return AIAgent(
+-        promptExecutor = executor,
+-        llmModel = OpenAIModels.Chat.GPT4oMini,
+-        toolRegistry = ToolRegistry {
+-            tool(
+-                transferAgentService.createAgentTool<String, String>(
+-                    agentName = "transferMoney",
+-                    agentDescription = "Transfers money for the user",
+-                    inputDescription = "Transfer request",
+-                ),
+-            )
+-            tool(
+-                analysisAgentService.createAgentTool<String, String>(
+-                    agentName = "analyzeTransactions",
+-                    agentDescription = "Analyzes user transactions",
+-                    inputDescription = "Analytics request",
+-                ),
+-            )
+-        },
+-        systemPrompt = "Pick the right sub-agent for the user's banking request.",
+-    ) {
+-        installExtraFeatures()
+-    }
+-}
+diff -ruN --label solution/10-routing-via-agents-as-tools --label submission/10-routing-via-agents-as-tools /Users/Valerii.Ovchinnikov/Documents/repo/Thesis/AgentSkillsBench/koog-bench/tasks/10-routing-via-agents-as-tools/solution/src/main/kotlin/koogbench/task10/BankingRouter.kt /Users/Valerii.Ovchinnikov/Documents/repo/Thesis/AgentSkillsBench/koog-bench/tasks/10-routing-via-agents-as-tools/submission/src/main/kotlin/koogbench/task10/BankingRouter.kt
+--- solution/10-routing-via-agents-as-tools
++++ submission/10-routing-via-agents-as-tools
+@@ -0,0 +1,100 @@
++package koogbench.task10
++
++import ai.koog.agents.core.agent.AIAgent
++import ai.koog.agents.core.agent.AIAgentService
++import ai.koog.agents.core.agent.GraphAIAgent
++import ai.koog.agents.core.agent.config.AIAgentConfig
++import ai.koog.agents.core.agent.createAgentTool
++import ai.koog.agents.core.agent.singleRunStrategy
++import ai.koog.agents.core.tools.ToolRegistry
++import ai.koog.prompt.dsl.prompt
++import ai.koog.prompt.executor.clients.openai.OpenAIModels
++import ai.koog.prompt.executor.model.PromptExecutor
++
++private const val ROUTER_PROMPT = """
++    You are a banking request router.
++
++    Never answer a request directly.
++    If the user wants to send money, call the transferMoney tool.
++    If the user wants transaction analysis, call the analyzeTransactions tool.
++    Use exactly one tool per request, then provide a short natural-language summary of the tool result.
++""".trimIndent()
++
++private const val TRANSFER_PROMPT = """
++    You are a money transfer specialist.
++
++    Handle requests about sending money, moving funds, or making transfers.
++    Produce a short, natural-language response that reflects the user's request.
++""".trimIndent()
++
++private const val ANALYTICS_PROMPT = """
++    You are a transaction analytics specialist.
++
++    Handle requests about analyzing transactions, spending patterns, balances, or suspicious activity.
++    Produce a short, natural-language response that reflects the user's request.
++""".trimIndent()
++
++fun buildAgent(
++    executor: PromptExecutor,
++    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
++): AIAgent<String, String> {
++    val transferService = bankingService(
++        executor = executor,
++        promptId = "task10-transfer-money",
++        systemPrompt = TRANSFER_PROMPT,
++    )
++    val analyticsService = bankingService(
++        executor = executor,
++        promptId = "task10-analyze-transactions",
++        systemPrompt = ANALYTICS_PROMPT,
++    )
++
++    val toolRegistry = ToolRegistry {
++        tool(
++            transferService.createAgentTool(
++                agentName = "transferMoney",
++                agentDescription = "Delegates money transfer requests to a specialized transfer agent.",
++                inputDescription = "A single natural-language request about sending money or making a transfer.",
++            )
++        )
++        tool(
++            analyticsService.createAgentTool(
++                agentName = "analyzeTransactions",
++                agentDescription = "Delegates transaction analysis requests to a specialized analytics agent.",
++                inputDescription = "A single natural-language request about analyzing transactions.",
++            )
++        )
++    }
++
++    return AIAgent(
++        promptExecutor = executor,
++        llmModel = OpenAIModels.Chat.GPT4oMini,
++        strategy = singleRunStrategy(),
++        toolRegistry = toolRegistry,
++        systemPrompt = ROUTER_PROMPT,
++        temperature = 0.0,
++        maxIterations = 6,
++    ) {
++        installExtraFeatures()
++    }
++}
++
++private fun bankingService(
++    executor: PromptExecutor,
++    promptId: String,
++    systemPrompt: String,
++): AIAgentService<String, String, GraphAIAgent<String, String>> {
++    val agentConfig = AIAgentConfig(
++        prompt = prompt(promptId) {
++            system(systemPrompt)
++        },
++        model = OpenAIModels.Chat.GPT4oMini,
++        maxAgentIterations = 4,
++    )
++
++    return AIAgentService(
++        promptExecutor = executor,
++        agentConfig = agentConfig,
++        strategy = singleRunStrategy(),
++    )
++}

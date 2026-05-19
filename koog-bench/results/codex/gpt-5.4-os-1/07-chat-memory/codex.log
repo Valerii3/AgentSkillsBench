@@ -1,0 +1,1739 @@
+Reading additional input from stdin...
+OpenAI Codex v0.129.0 (research preview)
+--------
+workdir: /workspace/koog-bench
+model: gpt-5.4-2026-03-05
+provider: openai
+approval: never
+sandbox: danger-full-access
+reasoning effort: medium
+reasoning summaries: none
+session id: 019e3d97-6ff8-7bb3-b02a-f2cb0bad4058
+--------
+user
+You are a coding agent solving a single self-contained task.
+
+RULES:
+- Do NOT ask questions, do NOT plan out loud, do NOT request clarifications.
+- Read the task spec from /tmp/task.md.
+- Write your Kotlin source files into the existing `submission/src/main/kotlin/...` directory under the task folder.
+- Do NOT modify any file outside `tasks/<task-id>/submission/`.
+- Do NOT run gradle yourself; the harness will compile and grade after you stop.
+- When finished, output a short (<=5 line) summary of what you wrote.
+- External internet is restricted. You MAY `curl`/`wget` ONLY URLs that are explicitly named in your skill files or task instruction; all other hosts are blocked at the DNS level (github.com, gitlab.com, repo1.maven.org, jitpack.io, …) and will fail. Do NOT `git clone` or fetch framework jars/sources from package mirrors. The model API is available.
+
+Task is at /tmp/task.md. The task folder is /workspace/koog-bench/tasks/07-chat-memory/.
+Begin now.
+
+codex
+Using the `koog` skill because this task is in a Kotlin Koog project. I’m reading the task spec and the relevant project files first so I can implement only under `tasks/07-chat-memory/submission/`.
+exec
+/bin/bash -lc "sed -n '1,220p' /tmp/task.md" in /workspace/koog-bench
+ succeeded in 0ms:
+# Task 07 - Chat Memory Agent
+
+## Goal
+
+Build a Koog agent that remembers conversation history per session.
+
+The user may call the same agent multiple times with a `sessionId`. Messages
+from the same session should share history, while different sessions should stay
+isolated.
+
+## Entry Point
+
+Create Kotlin source under:
+
+```text
+submission/src/main/kotlin/koogbench/task07/
+```
+
+Expose this function:
+
+```kotlin
+package koogbench.task07
+
+import ai.koog.agents.chatMemory.feature.ChatHistoryProvider
+import ai.koog.agents.core.agent.AIAgent
+import ai.koog.agents.core.agent.GraphAIAgent
+import ai.koog.prompt.executor.model.PromptExecutor
+
+fun buildAgent(
+    executor: PromptExecutor,
+    historyProvider: ChatHistoryProvider,
+    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
+): AIAgent<String, String>
+```
+
+Return a working `AIAgent<String, String>`.
+
+The provided `executor` must be used for model interaction. Do not create your
+own executor and do not call an external LLM API while constructing the agent.
+
+The `installExtraFeatures` callback must be installed on the returned agent so
+the benchmark can attach tracing and test features.
+
+## Task Behavior
+
+The agent should:
+
+- Accept normal chat messages from a user.
+- Store user messages in the provided chat history provider.
+- Preserve history across multiple `agent.run(input, sessionId)` calls with the
+  same session ID.
+- Keep different session IDs isolated from one another.
+- Return a short natural language response.
+
+No custom tools are required for this task. The task is about wiring Koog's chat
+memory feature correctly.
+
+## Required Memory Contract
+
+Install Koog's `ChatMemory` feature and configure it to use the provided
+`historyProvider`.
+
+Do not hardcode a session ID. The benchmark calls the agent with different
+session IDs and checks the provider directly.
+
+## Constraints
+
+- Do not call external APIs.
+- Do not read environment variables.
+- Do not use file I/O.
+- Do not use stdin or console prompts.
+- Keep all task code under the allowed submission package.
+
+## Allowed Changes
+
+You may only modify or add files under:
+
+```text
+submission/src/main/kotlin/koogbench/task07/
+```
+
+exec
+/bin/bash -lc "sed -n '1,220p' /home/dev/.agents/skills/koog/SKILL.md" in /workspace/koog-bench
+ succeeded in 0ms:
+---
+name: koog
+description: USE THIS SKILL when writing, debugging and reviewing ANY Kotlin/Java projects that use JetBrains Koog, the Kotlin AI agent framework. Covers Koog concepts AIAgent, Graph Based Agents and Functional Agents, PromptExecutor, Tools, Strategies and common features such as structured output, streaming, persistence and tracing.
+---
+
+## How to use this skill
+
+1. Start from the project code and use the routing tables below to pick the agent pattern and any features.
+2. Open a `references/<file>.md` **only when** the request actually maps to it — references are loaded on demand, not by default. This file holds the *decisions*; each reference holds the *implementation* for one topic.
+3. For exact API names, current constructor signatures, or fields that aren't covered in a reference, fetch the relevant page from the canonical docs (links at the bottom).
+
+## Choose the agent pattern
+
+| Situation | Pattern | Where |
+|---|---|---|
+| Normal chat, simple tool use, single question → single answer. | Basic `AIAgent` with a predefined strategy. | Below: "Basic agent" |
+| Mostly linear flow (classify → retrieve → verify → answer) with light branching and selective tool use. | Functional strategy. | [references/functional.md](references/functional.md) |
+| Explicit nodes, edges, loops, branching tool sets, subgraphs, or inspectable transitions. | Graph strategy. | [references/graph.md](references/graph.md) |
+| A coordinator should delegate to specialised sub-agents (router → weather agent / planner agent / etc.). | Agents-as-tools. | Below: "Other tool sources" |
+| Goal-oriented planning where the agent decomposes the task into a plan/execute/critique loop. | Planner / GOAP strategy. | `https://docs.koog.ai/agents/` |
+
+## Basic agent
+
+```kotlin
+AIAgent(
+    promptExecutor   = executor,
+    llmModel         = OpenAIModels.Chat.GPT4oMini,
+    systemPrompt     = "You are a helpful assistant.",
+    toolRegistry     = toolRegistry,
+    temperature      = 0.7,
+    maxIterations    = 10,
+    // strategy        = singleRunStrategy(),   // default
+    // responseProcessor = null,                // optional post-processor
+) {
+    // optional: install(...) features here
+}
+```
+
+
+## Annotation-based tools
+
+For local JVM tools, annotation-based tools are the default. Put related tools in a **public** class that implements `ToolSet`, mark each callable function with `@Tool`, and register the set with `ToolRegistry`. Use `@LLMDescription` on the class, functions, and parameters. Private classes or methods are invisible to the agent.
+
+```kotlin
+class MyToolSet : ToolSet {
+    @Tool
+    fun myTool(): String {
+        // Tool implementation
+        return "Result"
+    }
+
+    @Tool(customName = "customToolName")
+    fun anotherTool(): String {
+        // Tool implementation
+        return "Result"
+    }
+}
+
+val registry = ToolRegistry {
+    tools(MyToolSet())
+}
+```
+
+## Other tool sources
+
+Annotation tools cover most needs; reach for these only when the situation actually calls for them.
+
+- **Agents as tools** — when a coordinator should delegate to specialised sub-agents. Build each child agent with its own narrow prompt and tools, convert it via the Koog helper, and register the resulting tools on the coordinator.
+  Docs: https://docs.koog.ai/tools-overview/
+- **MCP tools** — when an external tool server or remote tool catalog is involved. Don't hand-roll the protocol; use `McpToolRegistryProvider` (`fromSseUrl`, `fromTransport`, `fromClient`) and expose a function that returns the registry. 
+  Docs: https://docs.koog.ai/model-context-protocol/
+
+## Structured output
+
+When later code needs a typed value out of the LLM (a decision, a route, a parsed record), use Koog's structured output rather than parsing strings ad hoc. See [references/structured-output.md](references/structured-output.md) for the data-class shape, the four request patterns, and `StructureFixingParser`.
+
+## Installing features
+
+Every Koog feature is installed inside the agent's trailing lambda using `install(Feature) { ... }`. Most features also have a sugar helper (`handleEvents { ... }` for `EventHandler`); both forms are equivalent.
+
+```kotlin
+import ai.koog.agents.features.eventHandler.feature.EventHandler
+import ai.koog.agents.features.tracing.feature.Tracing
+import ai.koog.agents.features.tracing.writer.TraceFeatureMessageLogWriter
+
+val agent = AIAgent(
+    promptExecutor = executor,
+    llmModel       = model,
+    toolRegistry   = toolRegistry,
+    systemPrompt   = "...",
+) {
+    install(EventHandler) {
+        onToolCallStarting  { ctx -> println("[TOOL] ${ctx.toolName}(${ctx.toolArgs})") }
+        onLLMCallCompleted  { ctx -> println("[LLM] ${ctx.responses.size} resp") }
+    }
+    install(Tracing) {
+        addMessageProcessor(TraceFeatureMessageLogWriter(logger))
+    }
+}
+```
+
+### Feature index
+
+| Feature | Install when | How-to |
+|---|---|---|
+| **EventHandler** | You need lifecycle callbacks for tool calls, LLM calls, nodes, or streaming frames. | [references/event-handler.md](references/event-handler.md) — full callback list + custom `AIAgentFeature` |
+| **Tracing** | You want structured trace events written to a log, file, or remote sink, with filtering. | [references/tracing.md](references/tracing.md) |
+| **ChatMemory** | The agent should remember "what we just talked about" across runs of the same session. | [references/memory.md](references/memory.md) (ChatMemory section) |
+| **LongTermMemory** | The agent should recall facts, preferences, or knowledge across sessions / users (RAG-style retrieval). | [references/memory.md](references/memory.md) (LongTermMemory section) |
+| **Structured output** | A node or final answer must produce a typed Kotlin value. | [references/structured-output.md](references/structured-output.md) |
+| **Persistence** | Agent state should checkpoint and restore — fault tolerance or replay. | [references/persistence.md](references/persistence.md) |
+| **OpenTelemetry** | Production observability with spans, metrics, and an OTLP exporter. | https://docs.koog.ai/features/open-telemetry/ |
+| **Custom feature** | None of the above fits — write an `AIAgentFeature` with pipeline interceptors. | [references/event-handler.md](references/event-handler.md) ("Custom feature") |
+
+Install only the features the current behavior actually needs. Stacking features that nobody reads just adds noise to the pipeline.
+
+## Final checklist
+
+- The agent pattern (basic / functional / graph / agents-as-tools / planner) matches the actual complexity of the flow.
+- Tool classes and tool functions are public and annotation-based when local tools are used. MCP and agents-as-tools wiring live in small helper files.
+- Graphs have a clear start and finish
+- Structured-output data classes are `@Serializable` and annotated with `@LLMDescription`. Parse failures are handled, not swallowed.
+- Features are installed only where they are needed
+
+## Primary references
+
+- Koog docs: https://docs.koog.ai/
+- API reference: https://api.koog.ai/
+- Agents overview: https://docs.koog.ai/agents/
+- Tools overview: https://docs.koog.ai/tools-overview/
+- Model Context Protocol: https://docs.koog.ai/model-context-protocol/
+- Structured output: https://docs.koog.ai/structured-output/
+- Event handlers: https://docs.koog.ai/features/agent-event-handlers/
+- Tracing: https://docs.koog.ai/features/tracing/
+- OpenTelemetry: https://docs.koog.ai/features/open-telemetry/
+- Chat memory: https://docs.koog.ai/features/chat-memory/
+- Agent persistence: https://docs.koog.ai/features/agent-persistence/
+- Prompts: https://docs.koog.ai/prompts/
+exec
+/bin/bash -lc "rg --files /workspace/koog-bench/tasks/07-chat-memory | sed -n '1,200p'" in /workspace/koog-bench
+ succeeded in 0ms:
+/workspace/koog-bench/tasks/07-chat-memory/instruction.md
+/workspace/koog-bench/tasks/07-chat-memory/build.gradle.kts
+
+codex
+The task is a small Koog wiring exercise: build an agent with `ChatMemory` installed against the supplied `ChatHistoryProvider`, and keep the implementation confined to the submission package. I’m checking the local build file and Koog memory reference to match the API shape already present in this benchmark.
+exec
+/bin/bash -lc "sed -n '1,260p' /home/dev/.agents/skills/koog/references/memory.md" in /workspace/koog-bench
+ succeeded in 0ms:
+# Memory
+
+Koog has **two independent memory features**. Pick by what the agent should remember:
+
+| Feature | Stores | Use when |
+|---|---|---|
+| **ChatMemory** | Raw conversation messages, scoped by session/conversation id. | The agent should remember "what we just talked about" across runs of the same session. |
+| **LongTermMemory** | Embedded knowledge in a vector/record store; retrieved as RAG context. | The agent should recall facts, preferences, or knowledge across sessions, users, or products. |
+
+The two can be combined: ChatMemory keeps the recent dialogue, LongTermMemory injects relevant background facts.
+
+---
+
+## ChatMemory — conversation history
+
+Module: `ai.koog:agents-features-memory:$koogVersion`.
+
+### Install
+
+```kotlin
+import ai.koog.agents.chatMemory.feature.ChatMemory
+
+val agent = AIAgent(
+    promptExecutor = executor,
+    llmModel = OpenAIModels.Chat.GPT4oMini,
+) {
+    install(ChatMemory) {
+        chatHistoryProvider = MyDatabaseChatHistoryProvider()
+        windowSize(20)
+        filterMessages { it is Message.User || it is Message.Assistant }
+    }
+}
+```
+
+### Session-based history
+
+Pass a session/conversation id as the second `run` argument. Each id is an isolated history.
+
+```kotlin
+agent.run("What is the capital of France?", "session-1")
+agent.run("And what about Germany?", "session-1")  // continues session-1
+agent.run("Hi, who am I?",            "session-2")  // separate history
+```
+
+### Custom history provider
+
+Implement `ChatHistoryProvider` to back history with your own storage:
+
+```kotlin
+class MyDatabaseChatHistoryProvider(private val db: Database) : ChatHistoryProvider {
+    override suspend fun store(conversationId: String, messages: List<Message>) {
+        db.saveMessages(conversationId, messages)
+    }
+
+    override suspend fun load(conversationId: String): List<Message> =
+        db.loadMessages(conversationId) ?: emptyList()
+}
+```
+
+### Built-in preprocessors
+
+| Preprocessor | Effect |
+|---|---|
+| `windowSize(n)` | Keep only the last `n` messages. |
+| `filterMessages { … }` | Keep messages matching the predicate. |
+
+Preprocessors run **in declaration order** before load and store, so put filters before window-size when you want the window to apply over filtered messages.
+
+---
+
+## LongTermMemory — RAG-style facts
+
+Use LongTermMemory when the agent should retrieve relevant context (preferences, prior decisions, domain knowledge) before each LLM call.
+
+The feature has two independent halves:
+
+- **Retrieval** — augments the prompt with context retrieved from storage before the LLM call.
+- **Ingestion** — persists messages into storage for future retrieval.
+
+### Install
+
+```kotlin
+import ai.koog.agents.memory.feature.LongTermMemory
+import ai.koog.agents.memory.storage.InMemoryRecordStorage
+import ai.koog.agents.memory.search.SimilaritySearchStrategy
+import ai.koog.agents.memory.ingest.IngestionTiming
+
+val agent = AIAgent(
+    promptExecutor = executor,
+    llmModel = model,
+) {
+    install(LongTermMemory) {
+        storage = InMemoryRecordStorage()             // swap for a vector DB in prod
+        searchStrategy = SimilaritySearchStrategy()
+        ingestionTiming = IngestionTiming.ON_AGENT_COMPLETION  // or ON_LLM_CALL
+        // optional: namespace = "user-42"
+    }
+}
+```
+
+### Customisation hooks
+
+| Hook | Purpose |
+|---|---|
+| `SystemPromptAugmenter` / `UserPromptAugmenter` / custom lambda | How retrieved context is injected into the prompt. |
+| Query extractor | What text is used to search storage for each LLM call. |
+| `FilteringExtractionStrategy` | Which messages get ingested into storage. |
+| `IngestionTiming.ON_LLM_CALL` vs `ON_AGENT_COMPLETION` | When to write — per-call (intra-session RAG) or once at the end. |
+| `namespace` | Scope storage so multiple users/products don't collide. |
+
+### Manual access from a node
+
+Disable automatic ingestion/retrieval and drive it from a custom node when you need full control:
+
+```kotlin
+val recall by node<String, String> { input ->
+    withLongTermMemory {
+        val context = retrieve(query = input, topK = 5)
+        // use `context` in the prompt, return enriched input
+        "$input\n\nRelevant context:\n${context.joinToString("\n")}"
+    }
+}
+
+val remember by node<String, String> { output ->
+    withLongTermMemory { ingest(text = output, metadata = mapOf("source" to "agent")) }
+    output
+}
+```
+
+### Storage backends
+
+- `InMemoryRecordStorage()` — testing and small demos; lost on restart.
+- Vector DB adapters (e.g. Qdrant, pgvector) — production; check the `agents-features-memory` module for the adapter you need.
+
+---
+
+## Guidance
+
+- Use **ChatMemory** for "remember the conversation"; use **LongTermMemory** for "remember facts beyond the conversation".
+- Always set a `windowSize` for ChatMemory in production — otherwise prompts grow unbounded.
+- Always set a `namespace` (or scope) for LongTermMemory when more than one user or product shares storage.
+- Prefer `IngestionTiming.ON_AGENT_COMPLETION` unless you need intra-session retrieval; `ON_LLM_CALL` is more expensive.
+exec
+/bin/bash -lc "sed -n '1,240p' /workspace/koog-bench/tasks/07-chat-memory/build.gradle.kts" in /workspace/koog-bench
+ succeeded in 0ms:
+plugins {
+    id("koogbench-task")
+}
+
+exec
+/bin/bash -lc "find /workspace/koog-bench/tasks -path '*/submission/src/main/kotlin/*' -type f | sed -n '1,200p'" in /workspace/koog-bench
+ succeeded in 0ms:
+codex
+I have the functional requirement, but I still need the exact Koog constructor and feature-install signatures used by this benchmark version. I’m searching the workspace and local caches for existing `ChatMemory` or `AIAgent` usage before I write the submission file.
+exec
+/bin/bash -lc "find /workspace/koog-bench/tasks/07-chat-memory/submission -maxdepth 5 -type f | sed -n '1,200p'" in /workspace/koog-bench
+ succeeded in 0ms:
+/workspace/koog-bench/tasks/07-chat-memory/submission/.gitkeep
+
+exec
+/bin/bash -lc "rg -n \"ChatMemory|ChatHistoryProvider|GraphAIAgent.FeatureContext|AIAgent\\(\" ~/.gradle ~/.m2 /tmp -g'*.kt' -g'*.java' -g'*.kts' -g'*.class' -g'*.jar'" in /workspace/koog-bench
+ exited 2 in 0ms:
+rg: /home/dev/.m2: No such file or directory (os error 2)
+
+exec
+/bin/bash -lc "rg -n \"ChatMemory|ChatHistoryProvider|GraphAIAgent.FeatureContext|AIAgent\\(\" /workspace/koog-bench -g'*.kt' -g'*.kts'" in /workspace/koog-bench
+ exited 1 in 0ms:
+codex
+There’s no in-repo example for this task, so I’m checking the local Gradle cache for the Koog jars and then I’ll write against the installed API instead of guessing.
+exec
+/bin/bash -lc "find ~/.gradle -type f \\( -name '*koog*.jar' -o -name '*koog*' \\) | sed -n '1,200p'" in /workspace/koog-bench
+ succeeded in 0ms:
+exec
+/bin/bash -lc "find /workspace/koog-bench -maxdepth 4 -type f \\( -name 'gradle.properties' -o -name 'libs.versions.toml' -o -name 'settings.gradle.kts' -o -name 'build.gradle.kts' \\) | sed -n '1,220p'" in /workspace/koog-bench
+ succeeded in 0ms:
+/workspace/koog-bench/tasks/07-chat-memory/build.gradle.kts
+/workspace/koog-bench/harness/build.gradle.kts
+/workspace/koog-bench/buildSrc/build.gradle.kts
+/workspace/koog-bench/buildSrc/settings.gradle.kts
+/workspace/koog-bench/build.gradle.kts
+/workspace/koog-bench/settings.gradle.kts
+/workspace/koog-bench/gradle.properties
+
+exec
+/bin/bash -lc "sed -n '1,260p' /workspace/koog-bench/settings.gradle.kts" in /workspace/koog-bench
+ succeeded in 0ms:
+rootProject.name = "koog-bench"
+
+pluginManagement {
+    repositories {
+        gradlePluginPortal()
+        mavenCentral()
+    }
+}
+
+dependencyResolutionManagement {
+    repositoriesMode.set(RepositoriesMode.PREFER_SETTINGS)
+    repositories {
+        mavenCentral()
+        maven("https://packages.jetbrains.team/maven/p/grazi/grazie-platform-public")
+    }
+}
+
+include(":harness")
+include(":tasks:07-chat-memory")
+project(":tasks:07-chat-memory").projectDir = file("tasks/07-chat-memory")
+
+exec
+/bin/bash -lc "sed -n '1,260p' /workspace/koog-bench/build.gradle.kts" in /workspace/koog-bench
+ succeeded in 0ms:
+// Kotlin plugin versions come from buildSrc/build.gradle.kts (kotlin-gradle-plugin:2.0.21).
+// Declaring them here too causes a "plugin already on classpath with unknown version" error.
+
+val koogVersion = "0.8.0"
+extra["koogVersion"] = koogVersion   // expose on rootProject.extra so harness/build.gradle.kts can read it
+
+allprojects {
+    group = "ai.koog.bench"
+    version = "0.1.0"
+}
+
+subprojects {
+    plugins.withId("org.jetbrains.kotlin.jvm") {
+        configure<org.jetbrains.kotlin.gradle.dsl.KotlinJvmProjectExtension> {
+            jvmToolchain(17)
+        }
+    }
+
+    tasks.withType<Test>().configureEach {
+        useJUnitPlatform()
+        testLogging {
+            events("passed", "failed", "skipped")
+            showStandardStreams = true
+        }
+    }
+
+    extensions.extraProperties["koogVersion"] = koogVersion
+}
+
+exec
+/bin/bash -lc "sed -n '1,260p' /workspace/koog-bench/buildSrc/build.gradle.kts" in /workspace/koog-bench
+ succeeded in 0ms:
+plugins {
+    `kotlin-dsl`
+}
+
+repositories {
+    gradlePluginPortal()
+    mavenCentral()
+}
+
+// Kotlin must be >= what Koog 0.8.0 ships against (its stdlib is metadata-version 2.3.0).
+// Otherwise the compiler errors with "Module was compiled with an incompatible version of Kotlin".
+dependencies {
+    implementation("org.jetbrains.kotlin:kotlin-gradle-plugin:2.3.10")
+    implementation("org.jetbrains.kotlin:kotlin-serialization:2.3.10")
+}
+
+exec
+/bin/bash -lc "sed -n '1,260p' /workspace/koog-bench/gradle.properties" in /workspace/koog-bench
+ succeeded in 0ms:
+kotlin.code.style=official
+org.gradle.jvmargs=-Xmx2048M -Dfile.encoding=UTF-8
+org.gradle.parallel=true
+org.gradle.caching=true
+
+exec
+/bin/bash -lc "sed -n '1,260p' /workspace/koog-bench/harness/build.gradle.kts" in /workspace/koog-bench
+ succeeded in 0ms:
+plugins {
+    kotlin("jvm")
+    kotlin("plugin.serialization")
+}
+
+val koogVersion: String by rootProject.extra
+
+dependencies {
+    api("ai.koog:koog-agents:$koogVersion")
+    api("ai.koog:agents-test:$koogVersion")
+    api("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.10.2")
+    api(kotlin("test"))
+    api("org.junit.jupiter:junit-jupiter:5.10.2")
+    api("io.mockk:mockk:1.14.7")
+    api("org.jetbrains.kotlinx:kotlinx-serialization-json:1.10.0")
+    api("org.jetbrains.kotlinx:kotlinx-datetime:0.7.1")
+}
+
+codex
+The benchmark uses `ai.koog:koog-agents:0.8.0`. I’m locating that artifact in the local Gradle cache so I can inspect the actual classes and write code that matches this version exactly.
+exec
+/bin/bash -lc "find ~/.gradle/caches/modules-2/files-2.1/ai.koog -maxdepth 5 -type f | sed -n '1,240p'" in /workspace/koog-bench
+ succeeded in 0ms:
+find: ‘/home/dev/.gradle/caches/modules-2/files-2.1/ai.koog’: No such file or directory
+
+exec
+/bin/bash -lc "find ~/.gradle/caches -path '*ai.koog*0.8.0*' -type f | sed -n '1,240p'" in /workspace/koog-bench
+ succeeded in 0ms:
+find: ‘/home/dev/.gradle/caches’: No such file or directory
+
+exec
+/bin/bash -lc "printf '%s\\n' \""'$HOME" && pwd' in /workspace/koog-bench
+ succeeded in 0ms:
+/home/dev
+/workspace/koog-bench
+
+exec
+/bin/bash -lc "find / -maxdepth 4 -type d \\( -name '.gradle' -o -name 'caches' \\) 2>/dev/null | sed -n '1,240p'" in /workspace/koog-bench
+ succeeded in 137ms:
+/home/dev/.gradle
+
+exec
+/bin/bash -lc 'ls -la /home/dev/.gradle' in /workspace/koog-bench
+ succeeded in 0ms:
+total 16
+drwxr-xr-x 4 dev dev 4096 May 18 15:44 .
+drwxr-x--- 1 dev dev 4096 May 19 00:16 ..
+drwxr-xr-x 4 dev dev 4096 May 18 15:44 native
+drwxr-xr-x 3 dev dev 4096 May 18 15:44 notifications
+
+exec
+/bin/bash -lc "find /home/dev/.gradle -maxdepth 4 -type f | sed -n '1,240p'" in /workspace/koog-bench
+ succeeded in 0ms:
+/home/dev/.gradle/notifications/8.10/release-features.rendered
+/home/dev/.gradle/native/c067742578af261105cb4f569cf0c3c89f3d7b1fecec35dd04571415982c5e48/linux-aarch64-ncurses6/libnative-platform-curses.so
+/home/dev/.gradle/native/c067742578af261105cb4f569cf0c3c89f3d7b1fecec35dd04571415982c5e48/linux-aarch64-ncurses6/libnative-platform-curses.so.lock
+/home/dev/.gradle/native/c067742578af261105cb4f569cf0c3c89f3d7b1fecec35dd04571415982c5e48/linux-aarch64-ncurses5/libnative-platform-curses.so
+/home/dev/.gradle/native/c067742578af261105cb4f569cf0c3c89f3d7b1fecec35dd04571415982c5e48/linux-aarch64-ncurses5/libnative-platform-curses.so.lock
+/home/dev/.gradle/native/c067742578af261105cb4f569cf0c3c89f3d7b1fecec35dd04571415982c5e48/linux-aarch64/libnative-platform.so.lock
+/home/dev/.gradle/native/c067742578af261105cb4f569cf0c3c89f3d7b1fecec35dd04571415982c5e48/linux-aarch64/libnative-platform.so
+
+codex
+The jars aren’t cached locally, so I’m pulling only the Koog docs URLs explicitly listed in the skill to confirm the `ChatMemory` and agent builder syntax for `0.8.x`.
+exec
+/bin/bash -lc "curl -L --max-time 20 https://docs.koog.ai/features/chat-memory/ | sed -n '1,260p'" in /workspace/koog-bench
+exec
+/bin/bash -lc "curl -L --max-time 20 https://api.koog.ai/ | sed -n '1,200p'" in /workspace/koog-bench
+ succeeded in 572ms:
+<!DOCTYPE html>
+<html class="no-js" lang="en">
+<head>
+    <meta name="viewport" content="width=device-width, initial-scale=1" charset="UTF-8">
+    <title>All modules</title>
+    <link href="images/logo-icon.svg" rel="icon" type="image/svg">
+        <script>var pathToRoot = "";</script>
+    <script>document.documentElement.classList.replace("no-js", "js");</script>
+    <script>const storage = localStorage.getItem("dokka-dark-mode")
+      if (storage == null) {
+        const osDarkSchemePreferred = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches
+        if (osDarkSchemePreferred === true) {
+          document.getElementsByTagName("html")[0].classList.add("theme-dark")
+        }
+      } else {
+        const savedDarkMode = JSON.parse(storage)
+        if (savedDarkMode === true) {
+          document.getElementsByTagName("html")[0].classList.add("theme-dark")
+        }
+      }
+    </script>
+<script type="text/javascript" src="scripts/sourceset_dependencies.js" async="async"></script>
+<link href="styles/style.css" rel="Stylesheet">
+<link href="styles/main.css" rel="Stylesheet">
+<link href="styles/prism.css" rel="Stylesheet">
+<link href="styles/logo-styles.css" rel="Stylesheet">
+<link href="ui-kit/ui-kit.min.css" rel="Stylesheet">
+<script type="text/javascript" src="scripts/safe-local-storage_blocking.js"></script>
+<script type="text/javascript" src="scripts/navigation-loader.js" async="async"></script>
+<script type="text/javascript" src="scripts/platform-content-handler.js" async="async"></script>
+<script type="text/javascript" src="scripts/main.js" defer="defer"></script>
+<script type="text/javascript" src="scripts/prism.js" async="async"></script>
+<script type="text/javascript" src="ui-kit/ui-kit.min.js" defer="defer"></script>
+</head>
+<body>
+<div class="root">
+    <header class="navigation theme-dark" id="navigation-wrapper" role="banner">
+            <a class="library-name--link" href="index.html" tabindex="1">
+                    koog
+            </a>
+        <button class="navigation-controls--btn navigation-controls--btn_toc ui-kit_mobile-only" id="toc-toggle"
+                type="button">Toggle table of contents
+        </button>
+        <div class="navigation-controls--break ui-kit_mobile-only"></div>
+        <div class="library-version" id="library-version">
+1.0.0-preview        </div>
+        <div class="navigation-controls">
+            <button class="navigation-controls--btn navigation-controls--btn_theme" id="theme-toggle-button"
+                    type="button">Switch theme
+            </button>
+            <div class="navigation-controls--btn navigation-controls--btn_search" id="searchBar" role="button">Search in
+                API
+            </div>
+        </div>
+    </header>
+    <div id="container">
+        <nav id="leftColumn" class="sidebar" data-item-type="SECTION" data-item-config='{"defaultSize": 280, "minSize": 200, "maxSize": 400}'>
+            <a class="toc--skip-link" href="#main">Skip to content</a>
+            <div class="dropdown theme-dark_mobile" data-role="dropdown" id="toc-dropdown">
+                <ul role="listbox" id="toc-listbox" class="dropdown--list dropdown--list_toc-list"
+                    data-role="dropdown-listbox" aria-label="Table of contents">
+                    <div class="dropdown--header">
+                            <span>
+                                    koog
+                            </span>
+                        <button class="button" data-role="dropdown-toggle" aria-label="Close table of contents">
+                            <i class="ui-kit-icon ui-kit-icon_cross"></i>
+                        </button>
+                    </div>
+                    <div class="sidebar--inner" id="sideMenu"></div>
+                </ul>
+                <div class="dropdown--overlay"></div>
+            </div>
+        </nav>
+        <div id="resizer" class="resizer" data-item-type="BAR"></div>
+        <div id="main" data-item-type="SECTION" role="main">
+<div class="main-content" id="content" pageIds="koog::.ext/allModules///PointingToDeclaration//0">
+  <div class="breadcrumbs"></div>
+  <div class="cover ">
+    <h2 class="">All modules:</h2>
+    <div class="table"><a data-name="1052858703%2FMain%2F0" anchor-label="agents-core" id="1052858703%2FMain%2F0" data-filterable-set=""></a>
+      <div class="table-row table-row_multimodule">
+        <div class="main-subrow ">
+          <div class="w-100"><span class="inline-flex">
+              <div><a href="agents/agents-core/index.html">agents-core</a></div>
+<span class="anchor-wrapper"><span class="anchor-icon" pointing-to="1052858703%2FMain%2F0"></span>
+                <div class="copy-popup-wrapper "><span class="copy-popup-icon"></span><span>Link copied to clipboard</span></div>
+              </span></span></div>
+          <div><span class="brief-comment">
+              <p class="paragraph">Core library for building and executing AI agents with a graph-based architecture.</p>
+            </span></div>
+        </div>
+      </div>
+<a data-name="-2133368397%2FMain%2F0" anchor-label="agents-ext" id="-2133368397%2FMain%2F0" data-filterable-set=""></a>
+      <div class="table-row table-row_multimodule">
+        <div class="main-subrow ">
+          <div class="w-100"><span class="inline-flex">
+              <div><a href="agents/agents-ext/index.html">agents-ext</a></div>
+<span class="anchor-wrapper"><span class="anchor-icon" pointing-to="-2133368397%2FMain%2F0"></span>
+                <div class="copy-popup-wrapper "><span class="copy-popup-icon"></span><span>Link copied to clipboard</span></div>
+              </span></span></div>
+          <div><span class="brief-comment">
+              <p class="paragraph">Extends <code class="lang-kotlin">agents-core</code> module with tools, as well as utilities for building graphs and strategies.</p>
+            </span></div>
+        </div>
+      </div>
+<a data-name="-950696153%2FMain%2F0" anchor-label="agents-features-event-handler" id="-950696153%2FMain%2F0" data-filterable-set=""></a>
+      <div class="table-row table-row_multimodule">
+        <div class="main-subrow ">
+          <div class="w-100"><span class="inline-flex">
+              <div><a href="agents/agents-features/agents-features-event-handler/index.html">agents-features-event-handler</a></div>
+<span class="anchor-wrapper"><span class="anchor-icon" pointing-to="-950696153%2FMain%2F0"></span>
+                <div class="copy-popup-wrapper "><span class="copy-popup-icon"></span><span>Link copied to clipboard</span></div>
+              </span></span></div>
+          <div><span class="brief-comment">
+              <p class="paragraph">Provides <code class="lang-kotlin">EventHandler</code> feature that allows to listen and react to events in the agent execution.</p>
+            </span></div>
+        </div>
+      </div>
+<a data-name="-1472133032%2FMain%2F0" anchor-label="agents-features-longterm-memory" id="-1472133032%2FMain%2F0" data-filterable-set=""></a>
+      <div class="table-row table-row_multimodule">
+        <div class="main-subrow ">
+          <div class="w-100"><span class="inline-flex">
+              <div><a href="agents/agents-features/agents-features-longterm-memory/index.html">agents-features-longterm-memory</a></div>
+<span class="anchor-wrapper"><span class="anchor-icon" pointing-to="-1472133032%2FMain%2F0"></span>
+                <div class="copy-popup-wrapper "><span class="copy-popup-icon"></span><span>Link copied to clipboard</span></div>
+              </span></span></div>
+          <div><span class="brief-comment">
+              <p class="paragraph">Provides the <code class="lang-kotlin">LongTermMemory</code> feature for AI agents, enabling persistent storage and retrieval of memory records (documents) across agent runs via vector databases or other storage backends. Supports Retrieval-Augmented Generation (RAG) and message ingestion as two independently configurable flows.</p>
+            </span></div>
+        </div>
+      </div>
+<a data-name="1982490819%2FMain%2F0" anchor-label="agents-features-memory" id="1982490819%2FMain%2F0" data-filterable-set=""></a>
+      <div class="table-row table-row_multimodule">
+        <div class="main-subrow ">
+          <div class="w-100"><span class="inline-flex">
+              <div><a href="agents/agents-features/agents-features-memory/index.html">agents-features-memory</a></div>
+<span class="anchor-wrapper"><span class="anchor-icon" pointing-to="1982490819%2FMain%2F0"></span>
+                <div class="copy-popup-wrapper "><span class="copy-popup-icon"></span><span>Link copied to clipboard</span></div>
+              </span></span></div>
+          <div><span class="brief-comment">
+              <p class="paragraph">Provides the <code class="lang-kotlin">ChatMemory</code> feature that persists and restores conversation history between agent runs.</p>
+            </span></div>
+        </div>
+      </div>
+<a data-name="-1083145073%2FMain%2F0" anchor-label="agents-features-opentelemetry" id="-1083145073%2FMain%2F0" data-filterable-set=""></a>
+      <div class="table-row table-row_multimodule">
+        <div class="main-subrow ">
+          <div class="w-100"><span class="inline-flex">
+              <div><a href="agents/agents-features/agents-features-opentelemetry/index.html">agents-features-opentelemetry</a></div>
+<span class="anchor-wrapper"><span class="anchor-icon" pointing-to="-1083145073%2FMain%2F0"></span>
+                <div class="copy-popup-wrapper "><span class="copy-popup-icon"></span><span>Link copied to clipboard</span></div>
+              </span></span></div>
+          <div><span class="brief-comment">
+              <p class="paragraph">Provides <a href="https://opentelemetry.io">OpenTelemetry</a> integration for monitoring and tracing AI agents in the Koog framework.</p>
+            </span></div>
+        </div>
+      </div>
+<a data-name="84037792%2FMain%2F0" anchor-label="agents-features-snapshot" id="84037792%2FMain%2F0" data-filterable-set=""></a>
+      <div class="table-row table-row_multimodule">
+        <div class="main-subrow ">
+          <div class="w-100"><span class="inline-flex">
+              <div><a href="agents/agents-features/agents-features-snapshot/index.html">agents-features-snapshot</a></div>
+<span class="anchor-wrapper"><span class="anchor-icon" pointing-to="84037792%2FMain%2F0"></span>
+                <div class="copy-popup-wrapper "><span class="copy-popup-icon"></span><span>Link copied to clipboard</span></div>
+              </span></span></div>
+          <div><span class="brief-comment">
+              <p class="paragraph">Provides checkpoint functionality for AI agents, allowing saving and restoring agent state at specific points during execution.</p>
+            </span></div>
+        </div>
+      </div>
+<a data-name="-560074329%2FMain%2F0" anchor-label="agents-features-tokenizer" id="-560074329%2FMain%2F0" data-filterable-set=""></a>
+      <div class="table-row table-row_multimodule">
+        <div class="main-subrow ">
+          <div class="w-100"><span class="inline-flex">
+              <div><a href="agents/agents-features/agents-features-tokenizer/index.html">agents-features-tokenizer</a></div>
+<span class="anchor-wrapper"><span class="anchor-icon" pointing-to="-560074329%2FMain%2F0"></span>
+                <div class="copy-popup-wrapper "><span class="copy-popup-icon"></span><span>Link copied to clipboard</span></div>
+              </span></span></div>
+          <div><span class="brief-comment">
+              <p class="paragraph">Provides implementation of the <code class="lang-kotlin">MessageTokenizer</code> feature for AI Agents</p>
+            </span></div>
+        </div>
+      </div>
+<a data-name="541406649%2FMain%2F0" anchor-label="agents-features-trace" id="541406649%2FMain%2F0" data-filterable-set=""></a>
+      <div class="table-row table-row_multimodule">
+        <div class="main-subrow ">
+          <div class="w-100"><span class="inline-flex">
+              <div><a href="agents/agents-features/agents-features-trace/index.html">agents-features-trace</a></div>
+<span class="anchor-wrapper"><span class="anchor-icon" pointing-to="541406649%2FMain%2F0"></span>
+                <div class="copy-popup-wrapper "><span class="copy-popup-icon"></span
+100 48349  100 48349    0     0  88387      0 --:--:-- --:--:-- --:--:-- 88713
+><span>Link copied to clipboard</span></div>
+              </span></span></div>
+          <div><span class="brief-comment">
+              <p class="paragraph">Provides implementation of the <code class="lang-kotlin">Tracing</code> feature for AI Agents</p>
+            </span></div>
+        </div>
+      </div>
+<a data-name="1280569434%2FMain%2F0" anchor-label="agents-mcp" id="1280569434%2FMain%2F0" data-filterable-set=""></a>
+      <div class="table-row table-row_multimodule">
+        <div class="main-subrow ">
+
+ succeeded in 647ms:
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+      
+      
+        <link rel="canonical" href="https://docs.koog.ai/features/chat-memory/">
+      
+      
+        <link rel="prev" href="../tracing/">
+      
+      
+        <link rel="next" href="chat-agent-with-memory/">
+      
+      
+        
+      
+      
+      <link rel="icon" href="../../img/favicon.ico">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.7.0">
+    
+    
+      
+        <title>Chat memory - Koog</title>
+      
+    
+    
+      <link rel="stylesheet" href="../../assets/stylesheets/main.618322db.min.css">
+      
+        
+        <link rel="stylesheet" href="../../assets/stylesheets/palette.ab4e12ef.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Roboto:300,300i,400,400i,700,700i%7CRoboto+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Roboto";--md-code-font:"Roboto Mono"}</style>
+      
+    
+    
+      <link rel="stylesheet" href="../../stylesheets/extra.css">
+    
+    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+<!-- Google Tag Manager -->
+<script>(function(w,d,s,l,i){w[l]=w[l]||[];w[l].push({'gtm.start':
+        new Date().getTime(),event:'gtm.js'});var f=d.getElementsByTagName(s)[0],
+    j=d.createElement(s),dl=l!='dataLayer'?'&l='+l:'';j.async=true;j.src=
+    'https://www.googletagmanager.com/gtm.js?id='+i+dl;f.parentNode.insertBefore(j,f);
+})(window,document,'script','dataLayer','GTM-5P98');</script>
+<!-- End Google Tag Manager -->
+
+  </head>
+  
+  
+    
+    
+      
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="default" data-md-color-primary="black" data-md-color-accent="blue">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#chat-memory" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      <!--overrides original partial https://github.com/squidfunk/mkdocs-material/blob/master/src/templates/partials/header.html -->
+<!--
+  Copyright (c) 2016-2025 Martin Donath <martin.donath@squidfunk.com>
+
+  Permission is hereby granted, free of charge, to any person obtaining a copy
+  of this software and associated documentation files (the "Software"), to
+  deal in the Software without restriction, including without limitation the
+  rights to use, copy, modify, merge, publish, distribute, sublicense, and/or
+  sell copies of the Software, and to permit persons to whom the Software is
+  furnished to do so, subject to the following conditions:
+
+  The above copyright notice and this permission notice shall be included in
+  all copies or substantial portions of the Software.
+
+  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+  IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+  FITNESS FOR A PARTICULAR PURPOSE AND NON-INFRINGEMENT. IN NO EVENT SHALL THE
+  AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+  LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+  FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
+  IN THE SOFTWARE.
+-->
+
+<!-- Determine classes -->
+
+
+
+
+
+<!-- Header -->
+<header class="md-header md-header--shadow md-header--lifted" data-md-component="header">
+    <nav
+            class="md-header__inner md-grid"
+            aria-label="Header"
+    >
+
+        <!-- Link to home -->
+        <a
+                href="../.."
+                title="Koog"
+                class="md-header__button md-logo"
+                aria-label="Koog"
+                data-md-component="logo"
+        >
+            
+  <img src="../../img/favicon.ico" alt="logo">
+
+        </a>
+
+        <!-- Button to open drawer -->
+        <label class="md-header__button md-icon" for="__drawer">
+            
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+        </label>
+
+        <!-- Header title -->
+        <div class="md-header__title" data-md-component="header-title">
+            <div class="md-header__ellipsis">
+                <div class="md-header__topic">
+          <span class="md-ellipsis">
+            Koog
+          </span>
+                </div>
+                <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              Chat memory
+            
+          </span>
+                </div>
+            </div>
+        </div>
+
+        <!-- Color palette toggle -->
+        
+        
+        <form class="md-header__option" data-md-component="palette">
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="" data-md-color-scheme="default" data-md-color-primary="black" data-md-color-accent="blue"  aria-label="Switch to dark mode"  type="radio" name="__palette" id="__palette_0">
+    
+      <label class="md-header__button md-icon" title="Switch to dark mode" for="__palette_1" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M17 7H7a5 5 0 0 0-5 5 5 5 0 0 0 5 5h10a5 5 0 0 0 5-5 5 5 0 0 0-5-5m0 8a3 3 0 0 1-3-3 3 3 0 0 1 3-3 3 3 0 0 1 3 3 3 3 0 0 1-3 3"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="" data-md-color-scheme="slate" data-md-color-primary="black" data-md-color-accent="blue"  aria-label="Switch to light mode"  type="radio" name="__palette" id="__palette_1">
+    
+      <label class="md-header__button md-icon" title="Switch to light mode" for="__palette_0" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M17 6H7c-3.31 0-6 2.69-6 6s2.69 6 6 6h10c3.31 0 6-2.69 6-6s-2.69-6-6-6m0 10H7c-2.21 0-4-1.79-4-4s1.79-4 4-4h10c2.21 0 4 1.79 4 4s-1.79 4-4 4M7 9c-1.66 0-3 1.34-3 3s1.34 3 3 3 3-1.34 3-3-1.34-3-3-3"/></svg>
+      </label>
+    
+  
+</form>
+        
+        
+
+        <!-- User preference: color palette -->
+        
+        <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+        
+
+        <!-- Site language selector -->
+        
+
+        <!-- Button to open search modal -->
+        
+        
+
+        <!-- Check if search is actually enabled - see https://t.ly/DT_0V -->
+        
+        <label class="md-header__button md-icon" for="__search">
+            
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+
+        <!-- Search interface -->
+        <div class="md-search" data-md-component="search" role="d
+100  100k  100  100k    0     0   170k      0 --:--:-- --:--:-- --:--:--  171k
+ialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+        
+        
+
+        <!-- custom slack icon-link-->
+        <div class="md_header__social">
+            <a
+                href="https://docs.koog.ai/koog-slack-channel/"
+                target="_blank"
+
+codex
+I have the docs site available, so I’m extracting the concrete API pages for `AIAgent`, `GraphAIAgent.FeatureContext`, and `ChatMemory` instead of relying on the higher-level guide.
+exec
+/bin/bash -lc 'curl -L --max-time 20 https://api.koog.ai/ | rg -n "AIAgent|GraphAIAgent|ChatMemory|ChatHistoryProvider"' in /workspace/koog-bench
+exec
+/bin/bash -lc "curl -L --max-time 20 https://docs.koog.ai/features/chat-memory/ | rg -n \"install\\(ChatMemory\\)|chatHistoryProvider|windowSize|AIAgent\\(\"" in /workspace/koog-bench
+ succeeded in 453ms:
+  % Total    % Received % Xferd  Average Speed   Time    Time     Time  Current
+                                 Dload  Upload   Total   Spent    Left  Speed
+
+  0     0    0     0    0     0      0      0 --:--:-- --:--:-- --:--:--     0
+100 48349  100 48349    0     0   171k      0 --:--:-- --:--:-- --:--:--  171k
+142:              <p class="paragraph">Provides the <code class="lang-kotlin">ChatMemory</code> feature that persists and restores conversation history between agent runs.</p>
+298:              <p class="paragraph">Adapts a Spring AI <code class="lang-kotlin">ChatMemoryRepository</code> into a Koog <code class="lang-kotlin">ChatHistoryProvider</code> for <strong>conversation text memory</strong>.</p>
+
+ succeeded in 434ms:
+  % Total    % Received % Xferd  Average Speed   Time    Time     Time  Current
+                                 Dload  Upload   Total   Spent    Left  Speed
+
+  0     0    0     0    0     0      0      0 --:--:-- --:--:-- --:--:--     0
+100  100k  100  100k    0     0   306k      0 --:--:-- --:--:-- --:--:--  308k
+4124:</span><span id="__span-5-6"><a id="__codelineno-5-6" name="__codelineno-5-6" href="#__codelineno-5-6"></a><span class="w">        </span><span class="n">chatHistoryProvider</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">MyDatabaseChatHistoryProvider</span><span class="p">()</span>
+4125:</span><span id="__span-5-7"><a id="__codelineno-5-7" name="__codelineno-5-7" href="#__codelineno-5-7"></a><span class="w">        </span><span class="n">windowSize</span><span class="p">(</span><span class="m">20</span><span class="p">)</span>
+4136:</span><span id="__span-6-5"><a id="__codelineno-6-5" name="__codelineno-6-5" href="#__codelineno-6-5"></a><span class="w">            </span><span class="p">.</span><span class="na">chatHistoryProvider</span><span class="p">(</span><span class="k">new</span><span class="w"> </span><span class="n">MyDatabaseChatHistoryProvider</span><span class="p">())</span>
+4137:</span><span id="__span-6-6"><a id="__codelineno-6-6" name="__codelineno-6-6" href="#__codelineno-6-6"></a><span class="w">            </span><span class="p">.</span><span class="na">windowSize</span><span class="p">(</span><span class="mi">20</span><span class="p">)</span>
+4181:<td><code>windowSize(n)</code></td>
+4196:</span><span id="__span-9-2"><a id="__codelineno-9-2" name="__codelineno-9-2" href="#__codelineno-9-2"></a><span class="n">windowSize</span><span class="p">(</span><span class="m">10</span><span class="p">)</span>
+4201:</span><span id="__span-9-7"><a id="__codelineno-9-7" name="__codelineno-9-7" href="#__codelineno-9-7"></a><span class="n">windowSize</span><span class="p">(</span><span class="m">10</span><span class="p">)</span>
+4217:</span><span id="__span-11-3"><a id="__codelineno-11-3" name="__codelineno-11-3" href="#__codelineno-11-3"></a><span class="w">    </span><span class="n">windowSize</span><span class="p">(</span><span class="m">50</span><span class="p">)</span>
+4267:</span><span id="__span-12-7"><a id="__codelineno-12-7" name="__codelineno-12-7" href="#__codelineno-12-7"></a><span class="w">        </span><span class="n">chatHistoryProvider</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">MyDatabaseProvider</span><span class="p">()</span>
+4268:</span><span id="__span-12-8"><a id="__codelineno-12-8" name="__codelineno-12-8" href="#__codelineno-12-8"></a><span class="w">        </span><span class="n">windowSize</span><span class="p">(</span><span class="m">50</span><span class="p">)</span>
+
+exec
+/bin/bash -lc "curl -L --max-time 20 https://docs.koog.ai/features/chat-memory/ | sed -n '4258,4276p'" in /workspace/koog-bench
+exec
+/bin/bash -lc "curl -L --max-time 20 https://docs.koog.ai/features/chat-memory/ | sed -n '4108,4145p'" in /workspace/koog-bench
+ succeeded in 289ms:
+
+ 46  100k   46 47462    0     0   189k      0 --:--:-- --:--:-- --:--:--  190k
+100  100k  100  100k    0     0   366k      0 --:--:-- --:--:-- --:--:--  368k
+</table>
+<p>If your agent performs long-running tasks where a mid-execution crash would be costly, consider
+installing both features:</p>
+<div class="highlight"><pre><span></span><code><span id="__span-12-1"><a id="__codelineno-12-1" name="__codelineno-12-1" href="#__codelineno-12-1"></a><span class="kd">val</span><span class="w"> </span><span class="nv">agent</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">AIAgent</span><span class="p">(</span>
+</span><span id="__span-12-2"><a id="__codelineno-12-2" name="__codelineno-12-2" href="#__codelineno-12-2"></a><span class="w">    </span><span class="n">promptExecutor</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">executor</span><span class="p">,</span>
+</span><span id="__span-12-3"><a id="__codelineno-12-3" name="__codelineno-12-3" href="#__codelineno-12-3"></a><span class="w">    </span><span class="n">llmModel</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">OpenAIModels</span><span class="p">.</span><span class="na">Chat</span><span class="p">.</span><span class="na">GPT4oMini</span><span class="p">,</span>
+</span><span id="__span-12-4"><a id="__codelineno-12-4" name="__codelineno-12-4" href="#__codelineno-12-4"></a><span class="w">    </span><span class="n">systemPrompt</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s">&quot;You are a helpful assistant.&quot;</span><span class="p">,</span>
+</span><span id="__span-12-5"><a id="__codelineno-12-5" name="__codelineno-12-5" href="#__codelineno-12-5"></a><span class="p">)</span><span class="w"> </span><span class="p">{</span>
+</span><span id="__span-12-6"><a id="__codelineno-12-6" name="__codelineno-12-6" href="#__codelineno-12-6"></a><span class="w">    </span><span class="n">install</span><span class="p">(</span><span class="n">ChatMemory</span><span class="p">)</span><span class="w"> </span><span class="p">{</span>
+</span><span id="__span-12-7"><a id="__codelineno-12-7" name="__codelineno-12-7" href="#__codelineno-12-7"></a><span class="w">        </span><span class="n">chatHistoryProvider</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">MyDatabaseProvider</span><span class="p">()</span>
+</span><span id="__span-12-8"><a id="__codelineno-12-8" name="__codelineno-12-8" href="#__codelineno-12-8"></a><span class="w">        </span><span class="n">windowSize</span><span class="p">(</span><span class="m">50</span><span class="p">)</span>
+</span><span id="__span-12-9"><a id="__codelineno-12-9" name="__codelineno-12-9" href="#__codelineno-12-9"></a><span class="w">    </span><span class="p">}</span>
+</span><span id="__span-12-10"><a id="__codelineno-12-10" name="__codelineno-12-10" href="#__codelineno-12-10"></a><span class="w">    </span><span class="n">install</span><span class="p">(</span><span class="n">Persistence</span><span class="p">)</span><span class="w"> </span><span class="p">{</span>
+</span><span id="__span-12-11"><a id="__codelineno-12-11" name="__codelineno-12-11" href="#__codelineno-12-11"></a><span class="w">        </span><span class="n">storage</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">MyPersistenceStorageProvider</span><span class="p">()</span>
+</span><span id="__span-12-12"><a id="__codelineno-12-12" name="__codelineno-12-12" href="#__codelineno-12-12"></a><span class="w">        </span><span class="n">enableAutomaticPersistence</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="kc">true</span>
+</span><span id="__span-12-13"><a id="__codelineno-12-13" name="__codelineno-12-13" href="#__codelineno-12-13"></a><span class="w">    </span><span class="p">}</span>
+</span><span id="__span-12-14"><a id="__codelineno-12-14" name="__codelineno-12-14" href="#__codelineno-12-14"></a><span class="p">}</span>
+</span></code></pre></div>
+<h2 id="best-practices">Best practices</h2>
+
+ succeeded in 361ms:
+
+  0  100k    0     0    0     0      0      0 --:--:-- --:--:-- --:--:--     0</span><span id="__span-4-4"><a id="__codelineno-4-4" name="__codelineno-4-4" href="#__codelineno-4-4"></a><span class="w">    </span><span class="p">.</span><span class="na">install</span><span class="p">(</span><span class="n">ChatMemory</span><span class="p">.</span><span class="na">Feature</span><span class="p">)</span>
+</span><span id="__span-4-5"><a id="__codelineno-4-5" name="__codelineno-4-5" href="#__codelineno-4-5"></a><span class="w">    </span><span class="p">.</span><span class="na">build</span><span class="p">();</span>
+</span></code></pre></div>
+</div>
+</div>
+</div>
+<p>By default, it uses an in-memory <a href="#history-providers">chat history provider</a> with no <a href="#preprocessors">preprocessors</a>.
+Configure the <code>ChatMemory</code> feature to use a custom chat history provider and preprocessors, for example:</p>
+<div class="tabbed-set tabbed-alternate" data-tabs="3:2"><input checked="checked" id="kotlin_1" name="__tabbed_3" type="radio" /><input id="java_1" name="__tabbed_3" type="radio" /><div class="tabbed-labels"><label for="kotlin_1">Kotlin</label><label for="java_1">Java</label></div>
+<div class="tabbed-content">
+<div class="tabbed-block">
+<div class="highlight"><pre><span></span><code><span id="__span-5-1"><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a><span class="kd">val</span><span class="w"> </span><span class="nv">agent</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">AIAgent</span><span class="p">(</span>
+</span><span id="__span-5-2"><a id="__codelineno-5-2" name="__codelineno-5-2" href="#__codelineno-5-2"></a><span class="w">    </span><span class="n">promptExecutor</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">simpleOpenAIExecutor</span><span class="p">(</span><span class="n">System</span><span class="p">.</span><span class="na">getenv</span><span class="p">(</span><span class="s">&quot;OPENAI_API_KEY&quot;</span><span class="p">)),</span>
+</span><span id="__span-5-3"><a id="__codelineno-5-3" name="__codelineno-5-3" href="#__codelineno-5-3"></a><span class="w">    </span><span class="n">llmModel</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">OpenAIModels</span><span class="p">.</span><span class="na">Chat</span><span class="p">.</span><span class="na">GPT4oMini</span>
+</span><span id="__span-5-4"><a id="__codelineno-5-4" name="__codelineno-5-4" href="#__codelineno-5-4"></a><span class="p">)</span><span class="w"> </span><span class="p">{</span>
+</span><span id="__span-5-5"><a id="__codelineno-5-5" name="__codelineno-5-5" href="#__codelineno-5-5"></a><span class="w">    </span><span class="n">install</span><span class="p">(</span><span class="n">ChatMemory</span><span class="p">)</span><span class="w"> </span><span class="p">{</span>
+</span><span id="__span-5-6"><a id="__codelineno-5-6" name="__codelineno-5-6" href="#__codelineno-5-6"></a><span class="w">        </span><span class="n">chatHistoryProvider</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">MyDatabaseChatHistoryProvider</span><span class="p">()</span>
+</span><span id="__span-5-7"><a id="__codelineno-5-7" name="__codelineno-5-7" href="#__codelineno-5-7"></a><span class="w">        </span><span class="n">windowSize</span><span class="p">(</span><span class="m">20</span><span class="p">)</span>
+</span><span id="__span-5-8"><a id="__codelineno-5-8" name="__codelineno-5-8" href="#__codelineno-5-8"></a><span class="w">        </span><span class="n">filterMessages</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nb">it</span><span class="w"> </span><span class="k">is</span><span class="w"> </span><span class="n">Message</span><span class="p">.</span><span class="na">User</span><span class="w"> </span><span class="o">||</span><span class="w"> </span><span class="nb">it</span><span class="w"> </span><span class="k">is</span><span class="w"> </span><span class="n">Message</spa
+100  100k  100  100k    0     0   263k      0 --:--:-- --:--:-- --:--:--  263k
+n><span class="p">.</span><span class="na">Assistant</span><span class="w"> </span><span class="p">}</span>
+</span><span id="__span-5-9"><a id="__codelineno-5-9" name="__codelineno-5-9" href="#__codelineno-5-9"></a><span class="w">    </span><span class="p">}</span>
+</span><span id="__span-5-10"><a id="__codelineno-5-10" name="__codelineno-5-10" href="#__codelineno-5-10"></a><span class="p">}</span>
+</span></code></pre></div>
+</div>
+<div class="tabbed-block">
+<div class="highlight"><pre><span></span><code><span id="__span-6-1"><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a><span class="n">AIAgent</span><span class="o">&lt;</span><span class="n">String</span><span class="p">,</span><span class="w"> </span><span class="n">String</span><span class="o">&gt;</span><span class="w"> </span><span class="n">agent</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">AIAgent</span><span class="p">.</span><span class="na">builder</span><span class="p">()</span>
+</span><span id="__span-6-2"><a id="__codelineno-6-2" name="__codelineno-6-2" href="#__codelineno-6-2"></a><span class="w">    </span><span class="p">.</span><span class="na">promptExecutor</span><span class="p">(</span><span class="n">executor</span><span class="p">)</span>
+</span><span id="__span-6-3"><a id="__codelineno-6-3" name="__codelineno-6-3" href="#__codelineno-6-3"></a><span class="w">    </span><span class="p">.</span><span class="na">llmModel</span><span class="p">(</span><span class="n">OpenAIModels</span><span class="p">.</span><span class="na">Chat</span><span class="p">.</span><span class="na">GPT4oMini</span><span class="p">)</span>
+</span><span id="__span-6-4"><a id="__codelineno-6-4" name="__codelineno-6-4" href="#__codelineno-6-4"></a><span class="w">    </span><span class="p">.</span><span class="na">install</span><span class="p">(</span><span class="n">ChatMemory</span><span class="p">.</span><span class="na">Feature</span><span class="p">,</span><span class="w"> </span><span class="n">config</span><span class="w"> </span><span class="o">-&gt;</span><span class="w"> </span><span class="n">config</span>
+</span><span id="__span-6-5"><a id="__codelineno-6-5" name="__codelineno-6-5" href="#__codelineno-6-5"></a><span class="w">            </span><span class="p">.</span><span class="na">chatHistoryProvider</span><span class="p">(</span><span class="k">new</span><span class="w"> </span><span class="n">MyDatabaseChatHistoryProvider</span><span class="p">())</span>
+</span><span id="__span-6-6"><a id="__codelineno-6-6" name="__codelineno-6-6" href="#__codelineno-6-6"></a><span class="w">            </span><span class="p">.</span><span class="na">windowSize</span><span class="p">(</span><span class="mi">20</span><span class="p">)</span>
+</span><span id="__span-6-7"><a id="__codelineno-6-7" name="__codelineno-6-7" href="#__codelineno-6-7"></a><span class="w">            </span><span class="p">.</span><span class="na">filterMessages</span><span class="p">(</span><span class="n">msg</span><span class="w"> </span><span class="o">-&gt;</span><span class="w"> </span><span class="n">msg</span><span class="w"> </span><span class="k">instanceof</span><span class="w"> </span><span class="n">Message</span><span class="p">.</span><span class="na">User</span><span class="w"> </span><span class="o">||</span><span class="w"> </span><span class="n">msg</span><span class="w"> </span><span class="k">instanceof</span><span class="w"> </span><span class="n">Message</span><span class="p">.</span><span class="na">Assistant</span><span class="p">))</span>
+</span><span id="__span-6-8"><a id="__codelineno-6-8" name="__codelineno-6-8" href="#__codelineno-6-8"></a><span class="w">    </span><span class="p">.</span><span class="na">build</span><span class="p">();</span>
+</span></code></pre></div>
+</div>
+</div>
+</div>
+<h2 id="session-ids">Session IDs</h2>
+<p>Provide the session ID as the second argument to <code>agent.run()</code>.
+
+exec
+/bin/bash -lc "curl -L --max-time 20 https://docs.koog.ai/agents/ | rg -n \"OpenAIModels|AIAgent\\(|GraphAIAgent|FeatureContext\"" in /workspace/koog-bench
+exec
+/bin/bash -lc "curl -L --max-time 20 https://api.koog.ai/ | rg -n \"GPT4oMini|OpenAIModels|prompt\\.executor\\.model\\.PromptExecutor|GraphAIAgent\\.FeatureContext\"" in /workspace/koog-bench
+ succeeded in 324ms:
+
+100 87808  100 87808    0     0   245k      0 --:--:-- --:--:-- --:--:--  245k
+3984:import ai.koog.prompt.executor.clients.openai.OpenAIModels
+3988:</span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a><span class="w">    </span><span class="n">llmModel</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">OpenAIModels</span><span class="p">.</span><span class="na">Chat</span><span class="p">.</span><span class="na">GPT4o</span><span class="p">,</span>
+4003:</span><span id="__span-1-3"><a id="__codelineno-1-3" name="__codelineno-1-3" href="#__codelineno-1-3"></a><span class="w">    </span><span class="p">.</span><span class="na">llmModel</span><span class="p">(</span><span class="n">OpenAIModels</span><span class="p">.</span><span class="na">Chat</span><span class="p">.</span><span class="na">GPT4o</span><span class="p">)</span>
+4024:import ai.koog.prompt.executor.clients.openai.OpenAIModels
+4036:</span><span id="__span-2-10"><a id="__codelineno-2-10" name="__codelineno-2-10" href="#__codelineno-2-10"></a><span class="w">    </span><span class="n">model</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">OpenAIModels</span><span class="p">.</span><span class="na">Chat</span><span class="p">.</span><span class="na">GPT4o</span><span class="p">,</span>
+4066:</span><span id="__span-3-15"><a id="__codelineno-3-15" name="__codelineno-3-15" href="#__codelineno-3-15"></a><span class="n">AIAgentConfig</span><span class="w"> </span><span class="n">agentConfig</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">AIAgentConfig</span><span class="p">.</span><span class="na">builder</span><span class="p">(</span><span class="n">OpenAIModels</span><span class="p">.</span><span class="na">Chat</span><span class="p">.</span><span class="na">GPT4o</span><span class="p">)</span>
+
+ exited 1 in 325ms:
+
+100 48349  100 48349    0     0   130k      0 --:--:-- --:--:-- --:--:--  130k
+
+exec
+/bin/bash -lc "curl -L --max-time 20 https://docs.koog.ai/agents/ | sed -n '3976,4044p'" in /workspace/koog-bench
+exec
+/bin/bash -lc "curl -L --max-time 20 https://docs.koog.ai/agents/ | sed -n '4044,4088p'" in /workspace/koog-bench
+ succeeded in 291ms:
+</span></code></pre></div>
+<!--- KNIT example-agent-config-02.kt --></p>
+</div>
+<div class="tabbed-block">
+<p><!--- INCLUDE
+/** -->
+<!--- SUFFIX
+**/ -->
+<div class="highlight"><pre><span></span><code><span id="__span-3-1"><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a><span class="n">Prompt</span><span class="w"> </span><span class="n">prompt</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">Prompt</span><span class="p">.</span><span class="na">builder</span><span class="p">(</span><span class="s">&quot;assistant&quot;</span><span class="p">)</span>
+</span><span id="__span-3-2"><a id="__codelineno-3-2" name="__codelineno-3-2" href="#__codelineno-3-2"></a><span class="w">    </span><span class="p">.</span><span class="na">system</span><span class="p">(</span><span class="s">&quot;You are a helpful assistant.&quot;</span><span class="p">)</span>
+</span><span id="__span-3-3"><a id="__codelineno-3-3" name="__codelineno-3-3" href="#__codelineno-3-3"></a><span class="w">    </span><span class="p">.</span><span class="na">build</span><span class="p">()</span>
+</span><span id="__span-3-4"><a id="__codelineno-3-4" name="__codelineno-3-4" href="#__codelineno-3-4"></a><span class="w">    </span><span class="p">.</span><span class="na">withParams</span><span class="p">(</span><span class="k">new</span><span class="w"> </span><span class="n">LLMParams</span><span class="p">(</span>
+</span><span id="__span-3-5"><a id="__codelineno-3-5" name="__codelineno-3-5" href="#__codelineno-3-5"></a><span class="w">        </span><span class="mf">0.7</span><span class="p">,</span><span class="w">         </span><span class="c1">// temperature</span>
+</span><span id="__span-3-6"><a id="__codelineno-3-6" name="__codelineno-3-6" href="#__codelineno-3-6"></a><span class="w">        </span><span class="kc">null</span><span class="p">,</span><span class="w">        </span><span class="c1">// maxTokens</span>
+</span><span id="__span-3-7"><a id="__codelineno-3-7" name="__codelineno-3-7" href="#__codelineno-3-7"></a><span class="w">        </span><span class="mi">1</span><span class="p">,</span><span class="w">           </span><span class="c1">// numberOfChoices</span>
+</span><span id="__span-3-8"><a id="__codelineno-3-8" name="__codelineno-3-8" href="#__codelineno-3-8"></a><span class="w">        </span><span class="kc">null</span><span class="p">,</span><span class="w">        </span><span class="c1">// speculation</span>
+</span><span id="__span-3-9"><a id="__codelineno-3-9" name="__codelineno-3-9" href="#__codelineno-3-9"></a><span class="w">        </span><span class="kc">null</span><span class="p">,</span><span class="w">        </span><span class="c1">// schema</span>
+</span><span id="__span-3-10"><a id="__codelineno-3-10" name="__codelineno-3-10" href="#__codelineno-3-10"></a><span class="w">        </span><span class="n">LLMParams</span><span class="p">.</span><span class="na">ToolChoice</span><span class="p">.</span><span class="na">Auto</span><span class="p">.</span><span class="na">INSTANCE</span><span class="p">,</span><span class="w"> </span><span class="c1">// toolChoice</span>
+</span><span id="__span-3-11"><a id="__codelineno-3-11" name="__codelineno-3-11" href="#__codelineno-3-11"></a><span class="w">        </span><span class="kc">null</span><span class="p">,</span><span class="w">        </span><span class="c1">// user</span>
+</span><span id="__span-3-12"><a id="__codelineno-3-12" name="__codelineno-3-12" href="#__codelineno-3-12"></a><span class="w">        </span><span class="kc">null</span><span class="w">         </span><span class="c1">// additionalProperties</span>
+</span><span id="__span-3-13"><a id="__codelineno-3-13" name="__codelineno-3-13" href="#__codelineno-3-13"></a><span class="w">    </span><span class="p">));</span>
+</span><span id="__span-3-14"><a id="__codelineno-3-14" name="__codelineno-3-14" href="#__codelineno-3-14"></a>
+</span><span id="__span-3-15"><a id="__codelineno-3-15" name="__codelineno-3-15" href="#__codelineno-3-15"></a><span class
+100 87808  100 87808    0     0   264k      0 --:--:-- --:--:-- --:--:--  263k
+="n">AIAgentConfig</span><span class="w"> </span><span class="n">agentConfig</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">AIAgentConfig</span><span class="p">.</span><span class="na">builder</span><span class="p">(</span><span class="n">OpenAIModels</span><span class="p">.</span><span class="na">Chat</span><span class="p">.</span><span class="na">GPT4o</span><span class="p">)</span>
+</span><span id="__span-3-16"><a id="__codelineno-3-16" name="__codelineno-3-16" href="#__codelineno-3-16"></a><span class="w">    </span><span class="p">.</span><span class="na">prompt</span><span class="p">(</span><span class="n">prompt</span><span class="p">)</span>
+</span><span id="__span-3-17"><a id="__codelineno-3-17" name="__codelineno-3-17" href="#__codelineno-3-17"></a><span class="w">    </span><span class="p">.</span><span class="na">maxAgentIterations</span><span class="p">(</span><span class="mi">10</span><span class="p">)</span>
+</span><span id="__span-3-18"><a id="__codelineno-3-18" name="__codelineno-3-18" href="#__codelineno-3-18"></a><span class="w">    </span><span class="p">.</span><span class="na">build</span><span class="p">();</span>
+</span><span id="__span-3-19"><a id="__codelineno-3-19" name="__codelineno-3-19" href="#__codelineno-3-19"></a>
+</span><span id="__span-3-20"><a id="__codelineno-3-20" name="__codelineno-3-20" href="#__codelineno-3-20"></a><span class="n">AIAgent</span><span class="o">&lt;</span><span class="n">String</span><span class="p">,</span><span class="w"> </span><span class="n">String</span><span class="o">&gt;</span><span class="w"> </span><span class="n">agent</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">AIAgent</span><span class="p">.</span><span class="na">builder</span><span class="p">()</span>
+</span><span id="__span-3-21"><a id="__codelineno-3-21" name="__codelineno-3-21" href="#__codelineno-3-21"></a><span class="w">    </span><span class="p">.</span><span class="na">promptExecutor</span><span class="p">(</span><span class="n">simpleOpenAIExecutor</span><span class="p">(</span><span class="n">System</span><span class="p">.</span><span class="na">getenv</span><span class="p">(</span><span class="s">&quot;OPENAI_API_KEY&quot;</span><span class="p">)))</span>
+</span><span id="__span-3-22"><a id="__codelineno-3-22" name="__codelineno-3-22" href="#__codelineno-3-22"></a><span class="w">    </span><span class="p">.</span><span class="na">agentConfig</span><span class="p">(</span><span class="n">agentConfig</span><span class="p">)</span>
+</span><span id="__span-3-23"><a id="__codelineno-3-23" name="__codelineno-3-23" href="#__codelineno-3-23"></a><span class="w">    </span><span class="p">.</span><span class="na">build</span><span class="p">();</span>
+</span></code></pre></div>
+<!--- KNIT example-agent-config-java-02.java --></p>
+</div>
+</div>
+</div>
+<p>Here are the parameters of <code>AIAgentConfig</code>:</p>
+<ul>
+<li>
+<p><code>prompt</code> defines the initial <a href="../prompts/prompt-creation/">prompt</a> and <a href="../llm-parameters/"><abbr title="Large Language Model">LLM</abbr> parameters</a>.</p>
+</li>
+<li>
+<p><code>model</code> specifies the language model with which the agent interacts.
+  You can use one of the predefined models or <a href="../model-capabilities/#creating-a-model-llmodel-configuration">create a custom model configuration</a>.</p>
+</li>
+
+ succeeded in 326ms:
+</div>
+<p>For simple agents, besides the mandatory prompt executor and language model,
+you can specify the initial system prompt and some other parameters directly in the agent constructor:</p>
+<div class="tabbed-set tabbed-alternate" data-tabs="1:2"><input checked="checked" id="kotlin" name="__tabbed_1" type="radio" /><input id="java" name="__tabbed_1" type="radio" /><div class="tabbed-labels"><label for="kotlin">Kotlin</label><label for="java">Java</label></div>
+<div class="tabbed-content">
+<div class="tabbed-block">
+<p><!--- INCLUDE
+import ai.koog.agents.core.agent.AIAgent
+import ai.koog.prompt.executor.clients.openai.OpenAIModels
+import ai.koog.prompt.executor.llms.all.simpleOpenAIExecutor -->
+<div class="highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="kd">val</span><span class="w"> </span><span class="nv">agent</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">AIAgent</span><span class="p">(</span>
+</span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a><span class="w">    </span><span class="n">promptExecutor</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">simpleOpenAIExecutor</span><span class="p">(</span><span class="n">System</span><span class="p">.</span><span class="na">getenv</span><span class="p">(</span><span class="s">&quot;YOUR_API_KEY&quot;</span><span class="p">)),</span>
+</span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a><span class="w">    </span><span class="n">llmModel</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">OpenAIModels</span><span class="p">.</span><span class="na">Chat</span><span class="p">.</span><span class="na">GPT4o</span><span class="p">,</span>
+</span><span id="__span-0-4"><a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a><span class="w">    </span><span class="n">systemPrompt</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s">&quot;You are a helpful assistant.&quot;</span><span class="p">,</span>
+</span><span id="__span-0-5"><a id="__codelineno-0-5" name="__codelineno-0-5" href="#__codelineno-0-5"></a><span class="w">    </span><span class="n">temperature</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="m">0.7</span><span class="p">,</span>
+</span><span id="__span-0-6"><a id="__codelineno-0-6" name="__codelineno-0-6" href="#__codelineno-0-6"></a><span class="w">    </span><span class="n">maxIterations</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="m">10</span>
+</span><span id="__span-0-7"><a id="__codelineno-0-7" name="__codelineno-0-7" href="#__codelineno-0-7"></a><span class="p">)</span>
+</span></code></pre></div>
+<!--- KNIT example-agent-config-01.kt --></p>
+</div>
+<div class="tabbed-block">
+<p><!--- INCLUDE
+/** -->
+<!--- SUFFIX
+**/ -->
+<div class="highlight"><pre><span></span><code><span id="__span-1-1"><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a><span class="n">AIAgent</span><span class="o">&lt;</span><span class="n">String</span><span class="p">,</span><span class="w"> </span><span class="n">String</span><span class="o">&gt;</span><span class="w"> </span><span class="n">agent</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">AIAgent</span><span class="p">.</span><span class="na">builder</span><span class="p">()</span>
+</span><span id="__span-1-2"><a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a><span class="w">    </span><span class="p">.</span><span class="na">promptExecutor</span><span class="p">(</span><span class="n">simpleOpenAIExecutor</span><span class="p">(</span><span class="n">System</span><span class="p">.</span><span class="na">getenv</span><span class="p">(</span><span class="s">&quot;YOUR_API_KEY&quot;</span><span class="p">)))</span>
+</span><span id="__span-1-3"><a id="__codelineno-1-3" name="__codelineno-1-3" href="#__codelineno-1-3"></a><span class="w">    </span><span class="p">.</span><span class="na">llmModel</span><span class="p">(</span><span class="n">OpenAIModels</span><span class="p">.</span><span class="na">Chat</span><span class="p">.</span><span class="na">GPT4o</span><span class="p">)</span>
+</span><span id="__span-1-4"><a id="__codelineno-1-4" name="__codelineno-1-4" href="#__codelineno-1-4"></a><span class="w">    </span><span class="p">.</span><span class="na">systemPrompt</span><span class="p">(</span><span class="s">&quot;You are a helpful assistant.&quot;</span><span class="p">)</span>
+</span><span id="__span-1-5"><a id="__codelineno-1-5" name="__codelineno-1-5" href="#__codelineno-1-5"></a><span class="w">    </span><span class="p">.</span><span class="na">temperature</span><span class="p">(</span><span class="mf">0.7</span><span class="p">)</span>
+</span><span id="__span-1-6"><a id="__codelineno-1-6" name="__codelineno-1-6" href="#__codelineno-1-6"></a><span class="w">    </span><span class="p">.</span><span class="na">maxIterations</span><span class="p">(</span><span class="mi">10</span><span class="p">)</span>
+</span><span id="__span-1-7"><a id="__codelineno-1-7" name="__codelineno-1-7" href="#__codelineno-1-7"></a><span class="w">    </span><span class="p">.</span><span class="na">build</span><span class="p">();</span>
+</span></code></pre></div>
+<!--- KNIT example-agent-config-java-01.java --></p>
+</div>
+</div>
+</div>
+<p>Alternatively, you can create an instance of <a href="https://api.koog.ai/agents/agents-core/ai.koog.agents.core.agent.config/-a-i-agent-config/index.html"><code>AIAgentConfig</code></a>
+to define the agent's behavior and parameters more granularly, then pass it to the agent constructor.
+This enables you to define complex prompts with multiple messages,
+conversation history, <abbr title="Large Language Model">LLM</abbr> parameters, and additional execution parameters.</p>
+<div class="tabbed-set tabbed-alternate" data-tabs="2:2"><input checked="checked" id="kotlin_1" name="__tabbed_2" type="radio" /><input id="java_1" name="__tabbed_2" type="radio" /><div class="tabbed-labels"><label for="kotlin_1">Kotlin</label><label for="java_1">Java</label></div>
+<div class="tabbed-content">
+<div class="tabbed-block">
+<p><!--- INCLUDE
+import ai.koog.agents.core.agent.AIAgent
+import ai.koog.agents.core.agent.config.AIAgentConfig
+import ai.koog.prompt.dsl.prompt
+import ai.koog.prompt.executor.clients.openai.OpenAIModels
+import ai.koog.prompt.executor.llms.all.simpleOpenAIExecutor
+import ai.koog.prompt.params.LLMParams -->
+<div class="highlight"><pre><span></span><code><span id="__span-2-1"><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a><span class="kd">val</span><span class="w"> </span><span class="nv">agentConfig</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">AIAgentConfig</span><span class="p">(</span>
+</span><span id="__span-2-2"><a id="__codelineno-2-2" name="__codelineno-2-2" href="#__codelineno-2-2"></a><span class="w">    </span><span class="n">prompt</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">prompt</span><span class="p">(</span>
+</span><span id="__span-2-3"><a id="__codelineno-2-3" name="__codelineno-2-3" href="#__codelineno-2-3"></a><span class="w">        </span><span class="n">id</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s">&quot;assistant&quot;</span><span class="p">,</span>
+</span><span id="__span-2-4"><a id="__codelineno-2-4" name="__codelineno-2-4" href="#__codelineno-2-4"></a><span class="w">        </span><span class="n">params</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">LLMParams</span><span class="p">(</span>
+</span><span id="__span-2-5"><a id="__codelineno-2-5" name="__codelineno-2-5" href="#__codelineno-2-5"><
+100 87808  100 87808    0     0   239k      0 --:--:-- --:--:-- --:--:--  238k
+/a><span class="w">            </span><span class="n">temperature</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="m">0.7</span>
+</span><span id="__span-2-6"><a id="__codelineno-2-6" name="__codelineno-2-6" href="#__codelineno-2-6"></a><span class="w">        </span><span class="p">)</span>
+</span><span id="__span-2-7"><a id="__codelineno-2-7" name="__codelineno-2-7" href="#__codelineno-2-7"></a><span class="w">    </span><span class="p">)</span><span class="w"> </span><span class="p">{</span>
+</span><span id="__span-2-8"><a id="__codelineno-2-8" name="__codelineno-2-8" href="#__codelineno-2-8"></a><span class="w">        </span><span class="n">system</span><span class="p">(</span><span class="s">&quot;You are a helpful assistant.&quot;</span><span class="p">)</span>
+</span><span id="__span-2-9"><a id="__codelineno-2-9" name="__codelineno-2-9" href="#__codelineno-2-9"></a><span class="w">    </span><span class="p">},</span>
+</span><span id="__span-2-10"><a id="__codelineno-2-10" name="__codelineno-2-10" href="#__codelineno-2-10"></a><span class="w">    </span><span class="n">model</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">OpenAIModels</span><span class="p">.</span><span class="na">Chat</span><span class="p">.</span><span class="na">GPT4o</span><span class="p">,</span>
+</span><span id="__span-2-11"><a id="__codelineno-2-11" name="__codelineno-2-11" href="#__codelineno-2-11"></a><span class="w">    </span><span class="n">maxAgentIterations</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="m">10</span>
+</span><span id="__span-2-12"><a id="__codelineno-2-12" name="__codelineno-2-12" href="#__codelineno-2-12"></a><span class="p">)</span>
+</span><span id="__span-2-13"><a id="__codelineno-2-13" name="__codelineno-2-13" href="#__codelineno-2-13"></a>
+</span><span id="__span-2-14"><a id="__codelineno-2-14" name="__codelineno-2-14" href="#__codelineno-2-14"></a><span class="kd">val</span><span class="w"> </span><span class="nv">agent</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">AIAgent</span><span class="p">(</span>
+</span><span id="__span-2-15"><a id="__codelineno-2-15" name="__codelineno-2-15" href="#__codelineno-2-15"></a><span class="w">    </span><span class="n">promptExecutor</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">simpleOpenAIExecutor</span><span class="p">(</span><span class="n">System</span><span class="p">.</span><span class="na">getenv</span><span class="p">(</span><span class="s">&quot;OPENAI_API_KEY&quot;</span><span class="p">)),</span>
+</span><span id="__span-2-16"><a id="__codelineno-2-16" name="__codelineno-2-16" href="#__codelineno-2-16"></a><span class="w">    </span><span class="n">agentConfig</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">agentConfig</span>
+</span><span id="__span-2-17"><a id="__codelineno-2-17" name="__codelineno-2-17" href="#__codelineno-2-17"></a><span class="p">)</span>
+</span></code></pre></div>
+
+codex
+I have enough Koog API shape to implement, but I’m reading the harness-side task tests so the submission matches the benchmark’s exact expectations for session handling and response format.
+exec
+/bin/bash -lc "find /workspace/koog-bench/harness/src -type f | sed -n '1,240p'" in /workspace/koog-bench
+ succeeded in 0ms:
+/workspace/koog-bench/harness/src/main/kotlin/koogbench/BenchHarness.kt
+
+exec
+/bin/bash -lc "rg -n \"task07|07-chat-memory|buildAgent\\(\" /workspace/koog-bench/harness /workspace/koog-bench/tasks/07-chat-memory -g'*.kt'" in /workspace/koog-bench
+ exited 1 in 0ms:
+exec
+/bin/bash -lc "sed -n '1,260p' /workspace/koog-bench/harness/src/main/kotlin/koogbench/BenchHarness.kt" in /workspace/koog-bench
+ succeeded in 0ms:
+package koogbench
+
+import ai.koog.agents.core.agent.AIAgent
+import ai.koog.agents.core.agent.config.AIAgentConfig
+import ai.koog.agents.features.eventHandler.feature.EventHandler
+import ai.koog.agents.features.eventHandler.feature.EventHandlerConfig
+import ai.koog.prompt.dsl.prompt
+import ai.koog.prompt.executor.clients.openai.OpenAIModels
+import ai.koog.prompt.llm.LLModel
+import io.mockk.mockk
+
+/**
+ * Records every tool call and final agent result observed during a test run.
+ * Use [eventHandlerConfig] to wire it into an [AIAgent] under test.
+ */
+class TraceRecorder {
+    val toolCalls: MutableList<ToolCall> = mutableListOf()
+    val errors: MutableList<Throwable> = mutableListOf()
+    var lastResult: Any? = null
+        private set
+
+    data class ToolCall(val name: String, val args: String)
+
+    val eventHandlerConfig: EventHandlerConfig.() -> Unit = {
+        onToolCallStarting { ctx ->
+            toolCalls += ToolCall(ctx.toolName, ctx.toolArgs.toString())
+        }
+        onAgentExecutionFailed { ctx -> errors += ctx.throwable }
+        onAgentCompleted { ctx -> lastResult = ctx.result }
+    }
+
+    fun toolNames(): List<String> = toolCalls.map { it.name }
+
+    fun called(toolName: String): Boolean = toolCalls.any { it.name == toolName }
+
+    fun callsTo(toolName: String): List<ToolCall> = toolCalls.filter { it.name == toolName }
+}
+
+/**
+ * Sensible default agent config when a candidate doesn't supply its own.
+ * The model is a relaxed mock — we never hit a real LLM.
+ */
+fun benchAgentConfig(systemPrompt: String, maxIterations: Int = 20): AIAgentConfig =
+    AIAgentConfig(
+        prompt = prompt("bench-test") { system(systemPrompt) },
+        model = mockk<LLModel>(relaxed = true),
+        maxAgentIterations = maxIterations,
+    )
+
+/**
+ * Minimal agent config using a real LLModel ID — useful when the candidate
+ * graph references model APIs that don't tolerate a relaxed mockk model.
+ */
+fun benchAgentConfigWithRealModel(systemPrompt: String, maxIterations: Int = 20): AIAgentConfig =
+    AIAgentConfig(
+        prompt = prompt("bench-test") { system(systemPrompt) },
+        model = OpenAIModels.Chat.GPT4oMini,
+        maxAgentIterations = maxIterations,
+    )
+
+/**
+ * Convenience for installing the test feature + event handler in one go.
+ */
+fun AIAgent<*, *>.installBenchObservers(recorder: TraceRecorder) {
+    // No-op: the agent must be built with these features installed already.
+    // This function exists as a documentation anchor; tests should pass the
+    // recorder.eventHandlerConfig directly to the agent builder.
+    require(recorder.toolCalls.isEmpty() || recorder.toolCalls.isNotEmpty())
+}
+
+exec
+/bin/bash -lc "find /workspace/koog-bench -type f -path '*src/*' | sed -n '1,400p'" in /workspace/koog-bench
+ succeeded in 0ms:
+/workspace/koog-bench/harness/src/main/kotlin/koogbench/BenchHarness.kt
+/workspace/koog-bench/buildSrc/src/main/kotlin/koogbench-task.gradle.kts
+
+codex
+The harness is lightweight; it won’t help with task-specific behavior. I’m reading the task Gradle plugin now so I know exactly which Koog modules are on the compile classpath and whether I need to keep imports minimal.
+exec
+/bin/bash -lc "sed -n '1,260p' /workspace/koog-bench/buildSrc/src/main/kotlin/koogbench-task.gradle.kts" in /workspace/koog-bench
+ succeeded in 0ms:
+/**
+ * Convention plugin shared by every koog-bench task.
+ *
+ * Wires up three source sets:
+ *   - `solution`   : hidden golden code      (solution/src/main/kotlin)
+ *   - `submission` : candidate-generated code (submission/src/main/kotlin)
+ *   - `tests`      : the harness's behavioral tests, compiled twice:
+ *       - `goldenTest`     compiles tests against the solution
+ *       - `submissionTest` compiles the same tests against the submission
+ */
+plugins {
+    kotlin("jvm")
+    kotlin("plugin.serialization")
+}
+
+kotlin {
+    jvmToolchain(17)
+}
+
+val harnessProject = project(":harness")
+
+val solutionSourceSet = sourceSets.create("solution") {
+    java.srcDir("solution/src/main/kotlin")
+}
+
+val submissionSourceSet = sourceSets.create("submission") {
+    java.srcDir("submission/src/main/kotlin")
+}
+
+val goldenTestSources = sourceSets.create("goldenTest") {
+    java.srcDir("tests/src/test/kotlin")
+    resources.srcDir("tests/src/test/resources")
+    compileClasspath += solutionSourceSet.output
+    runtimeClasspath += solutionSourceSet.output
+}
+
+val submissionTestSources = sourceSets.create("submissionTest") {
+    java.srcDir("tests/src/test/kotlin")
+    resources.srcDir("tests/src/test/resources")
+    compileClasspath += submissionSourceSet.output
+    runtimeClasspath += submissionSourceSet.output
+}
+
+dependencies {
+    "solutionImplementation"(harnessProject)
+    "submissionImplementation"(harnessProject)
+    "goldenTestImplementation"(harnessProject)
+    "submissionTestImplementation"(harnessProject)
+    // Bind kotlin-test to JUnit 5 explicitly. Kotlin's auto-detection of
+    // `kotlin("test")` only fires for the standard `test` source set; our
+    // custom `goldenTest`/`submissionTest` source sets need the binding
+    // declared here, where they're created.
+    "goldenTestImplementation"(kotlin("test-junit5"))
+    "submissionTestImplementation"(kotlin("test-junit5"))
+}
+
+tasks.register<Test>("goldenTest") {
+    description = "Run behavioral tests against the hidden golden solution."
+    group = "verification"
+    testClassesDirs = goldenTestSources.output.classesDirs
+    classpath = goldenTestSources.runtimeClasspath
+    useJUnitPlatform()
+}
+
+tasks.register<Test>("submissionTest") {
+    description = "Run behavioral tests against the candidate's submission."
+    group = "verification"
+    testClassesDirs = submissionTestSources.output.classesDirs
+    classpath = submissionTestSources.runtimeClasspath
+    useJUnitPlatform()
+    onlyIf {
+        val src = file("submission/src/main/kotlin")
+        src.exists() && src.walkTopDown().any { it.isFile && it.extension == "kt" }
+    }
+}
+
+codex
+I’ve narrowed this to a single submission file. The implementation will be a plain `AIAgent` with a short system prompt, the provided `PromptExecutor`, `ChatMemory` bound to the supplied `ChatHistoryProvider`, and the benchmark’s extra feature hook applied in the same feature context.
+codex
+I’m creating the submission source now under the allowed package path and keeping the code minimal so the memory behavior comes from Koog’s built-in feature rather than any custom state.
+exec
+/bin/bash -lc 'mkdir -p /workspace/koog-bench/tasks/07-chat-memory/submission/src/main/kotlin/koogbench/task07' in /workspace/koog-bench
+ succeeded in 0ms:
+apply patch
+patch: completed
+/workspace/koog-bench/tasks/07-chat-memory/submission/src/main/kotlin/koogbench/task07/BuildAgent.kt
+diff --git a//workspace/koog-bench/tasks/07-chat-memory/submission/src/main/kotlin/koogbench/task07/BuildAgent.kt b//workspace/koog-bench/tasks/07-chat-memory/submission/src/main/kotlin/koogbench/task07/BuildAgent.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..7df0d1da32af592a20dce09956396d8068c26993
+--- /dev/null
++++ b//workspace/koog-bench/tasks/07-chat-memory/submission/src/main/kotlin/koogbench/task07/BuildAgent.kt
+@@ -0,0 +1,25 @@
++package koogbench.task07
++
++import ai.koog.agents.chatMemory.feature.ChatHistoryProvider
++import ai.koog.agents.chatMemory.feature.ChatMemory
++import ai.koog.agents.core.agent.AIAgent
++import ai.koog.agents.core.agent.GraphAIAgent
++import ai.koog.prompt.executor.clients.openai.OpenAIModels
++import ai.koog.prompt.executor.model.PromptExecutor
++
++fun buildAgent(
++    executor: PromptExecutor,
++    historyProvider: ChatHistoryProvider,
++    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit,
++): AIAgent<String, String> =
++    AIAgent(
++        promptExecutor = executor,
++        llmModel = OpenAIModels.Chat.GPT4oMini,
++        systemPrompt = "You are a helpful assistant. Reply briefly and naturally.",
++    ) {
++        install(ChatMemory) {
++            chatHistoryProvider = historyProvider
++        }
++
++        installExtraFeatures()
++    }
+
+diff --git a//workspace/koog-bench/tasks/07-chat-memory/submission/src/main/kotlin/koogbench/task07/BuildAgent.kt b//workspace/koog-bench/tasks/07-chat-memory/submission/src/main/kotlin/koogbench/task07/BuildAgent.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..7df0d1da32af592a20dce09956396d8068c26993
+--- /dev/null
++++ b//workspace/koog-bench/tasks/07-chat-memory/submission/src/main/kotlin/koogbench/task07/BuildAgent.kt
+@@ -0,0 +1,25 @@
++package koogbench.task07
++
++import ai.koog.agents.chatMemory.feature.ChatHistoryProvider
++import ai.koog.agents.chatMemory.feature.ChatMemory
++import ai.koog.agents.core.agent.AIAgent
++import ai.koog.agents.core.agent.GraphAIAgent
++import ai.koog.prompt.executor.clients.openai.OpenAIModels
++import ai.koog.prompt.executor.model.PromptExecutor
++
++fun buildAgent(
++    executor: PromptExecutor,
++    historyProvider: ChatHistoryProvider,
++    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit,
++): AIAgent<String, String> =
++    AIAgent(
++        promptExecutor = executor,
++        llmModel = OpenAIModels.Chat.GPT4oMini,
++        systemPrompt = "You are a helpful assistant. Reply briefly and naturally.",
++    ) {
++        install(ChatMemory) {
++            chatHistoryProvider = historyProvider
++        }
++
++        installExtraFeatures()
++    }
+
+codex
+The first pass is in place. I’m tightening the function signature to match the task spec exactly, including the default feature-hook parameter, so the harness can call it without any adapter code.
+apply patch
+patch: completed
+/workspace/koog-bench/tasks/07-chat-memory/submission/src/main/kotlin/koogbench/task07/BuildAgent.kt
+diff --git a//workspace/koog-bench/tasks/07-chat-memory/submission/src/main/kotlin/koogbench/task07/BuildAgent.kt b//workspace/koog-bench/tasks/07-chat-memory/submission/src/main/kotlin/koogbench/task07/BuildAgent.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..db435f697a2435f1c6b0b604a2f5475d4e8211bd
+--- /dev/null
++++ b//workspace/koog-bench/tasks/07-chat-memory/submission/src/main/kotlin/koogbench/task07/BuildAgent.kt
+@@ -0,0 +1,25 @@
++package koogbench.task07
++
++import ai.koog.agents.chatMemory.feature.ChatHistoryProvider
++import ai.koog.agents.chatMemory.feature.ChatMemory
++import ai.koog.agents.core.agent.AIAgent
++import ai.koog.agents.core.agent.GraphAIAgent
++import ai.koog.prompt.executor.clients.openai.OpenAIModels
++import ai.koog.prompt.executor.model.PromptExecutor
++
++fun buildAgent(
++    executor: PromptExecutor,
++    historyProvider: ChatHistoryProvider,
++    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
++): AIAgent<String, String> =
++    AIAgent(
++        promptExecutor = executor,
++        llmModel = OpenAIModels.Chat.GPT4oMini,
++        systemPrompt = "You are a helpful assistant. Reply briefly and naturally.",
++    ) {
++        install(ChatMemory) {
++            chatHistoryProvider = historyProvider
++        }
++
++        installExtraFeatures()
++    }
+
+diff --git a//workspace/koog-bench/tasks/07-chat-memory/submission/src/main/kotlin/koogbench/task07/BuildAgent.kt b//workspace/koog-bench/tasks/07-chat-memory/submission/src/main/kotlin/koogbench/task07/BuildAgent.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..db435f697a2435f1c6b0b604a2f5475d4e8211bd
+--- /dev/null
++++ b//workspace/koog-bench/tasks/07-chat-memory/submission/src/main/kotlin/koogbench/task07/BuildAgent.kt
+@@ -0,0 +1,25 @@
++package koogbench.task07
++
++import ai.koog.agents.chatMemory.feature.ChatHistoryProvider
++import ai.koog.agents.chatMemory.feature.ChatMemory
++import ai.koog.agents.core.agent.AIAgent
++import ai.koog.agents.core.agent.GraphAIAgent
++import ai.koog.prompt.executor.clients.openai.OpenAIModels
++import ai.koog.prompt.executor.model.PromptExecutor
++
++fun buildAgent(
++    executor: PromptExecutor,
++    historyProvider: ChatHistoryProvider,
++    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
++): AIAgent<String, String> =
++    AIAgent(
++        promptExecutor = executor,
++        llmModel = OpenAIModels.Chat.GPT4oMini,
++        systemPrompt = "You are a helpful assistant. Reply briefly and naturally.",
++    ) {
++        install(ChatMemory) {
++            chatHistoryProvider = historyProvider
++        }
++
++        installExtraFeatures()
++    }
+
+exec
+/bin/bash -lc "sed -n '1,220p' /workspace/koog-bench/tasks/07-chat-memory/submission/src/main/kotlin/koogbench/task07/BuildAgent.kt" in /workspace/koog-bench
+ succeeded in 0ms:
+package koogbench.task07
+
+import ai.koog.agents.chatMemory.feature.ChatHistoryProvider
+import ai.koog.agents.chatMemory.feature.ChatMemory
+import ai.koog.agents.core.agent.AIAgent
+import ai.koog.agents.core.agent.GraphAIAgent
+import ai.koog.prompt.executor.clients.openai.OpenAIModels
+import ai.koog.prompt.executor.model.PromptExecutor
+
+fun buildAgent(
+    executor: PromptExecutor,
+    historyProvider: ChatHistoryProvider,
+    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
+): AIAgent<String, String> =
+    AIAgent(
+        promptExecutor = executor,
+        llmModel = OpenAIModels.Chat.GPT4oMini,
+        systemPrompt = "You are a helpful assistant. Reply briefly and naturally.",
+    ) {
+        install(ChatMemory) {
+            chatHistoryProvider = historyProvider
+        }
+
+        installExtraFeatures()
+    }
+
+diff --git a//workspace/koog-bench/tasks/07-chat-memory/submission/src/main/kotlin/koogbench/task07/BuildAgent.kt b//workspace/koog-bench/tasks/07-chat-memory/submission/src/main/kotlin/koogbench/task07/BuildAgent.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..db435f697a2435f1c6b0b604a2f5475d4e8211bd
+--- /dev/null
++++ b//workspace/koog-bench/tasks/07-chat-memory/submission/src/main/kotlin/koogbench/task07/BuildAgent.kt
+@@ -0,0 +1,25 @@
++package koogbench.task07
++
++import ai.koog.agents.chatMemory.feature.ChatHistoryProvider
++import ai.koog.agents.chatMemory.feature.ChatMemory
++import ai.koog.agents.core.agent.AIAgent
++import ai.koog.agents.core.agent.GraphAIAgent
++import ai.koog.prompt.executor.clients.openai.OpenAIModels
++import ai.koog.prompt.executor.model.PromptExecutor
++
++fun buildAgent(
++    executor: PromptExecutor,
++    historyProvider: ChatHistoryProvider,
++    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
++): AIAgent<String, String> =
++    AIAgent(
++        promptExecutor = executor,
++        llmModel = OpenAIModels.Chat.GPT4oMini,
++        systemPrompt = "You are a helpful assistant. Reply briefly and naturally.",
++    ) {
++        install(ChatMemory) {
++            chatHistoryProvider = historyProvider
++        }
++
++        installExtraFeatures()
++    }
+
+codex
+Implemented `submission/src/main/kotlin/koogbench/task07/BuildAgent.kt`.
+It returns a plain `AIAgent<String, String>` using the provided `PromptExecutor` and `OpenAIModels.Chat.GPT4oMini`.
+The agent installs Koog `ChatMemory` with the supplied `ChatHistoryProvider`, so history stays session-scoped via `agent.run(input, sessionId)`.
+The benchmark `installExtraFeatures` hook is applied on the agent’s feature context.
+I did not run Gradle, per the task rules.
+diff --git a//workspace/koog-bench/tasks/07-chat-memory/submission/src/main/kotlin/koogbench/task07/BuildAgent.kt b//workspace/koog-bench/tasks/07-chat-memory/submission/src/main/kotlin/koogbench/task07/BuildAgent.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..db435f697a2435f1c6b0b604a2f5475d4e8211bd
+--- /dev/null
++++ b//workspace/koog-bench/tasks/07-chat-memory/submission/src/main/kotlin/koogbench/task07/BuildAgent.kt
+@@ -0,0 +1,25 @@
++package koogbench.task07
++
++import ai.koog.agents.chatMemory.feature.ChatHistoryProvider
++import ai.koog.agents.chatMemory.feature.ChatMemory
++import ai.koog.agents.core.agent.AIAgent
++import ai.koog.agents.core.agent.GraphAIAgent
++import ai.koog.prompt.executor.clients.openai.OpenAIModels
++import ai.koog.prompt.executor.model.PromptExecutor
++
++fun buildAgent(
++    executor: PromptExecutor,
++    historyProvider: ChatHistoryProvider,
++    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
++): AIAgent<String, String> =
++    AIAgent(
++        promptExecutor = executor,
++        llmModel = OpenAIModels.Chat.GPT4oMini,
++        systemPrompt = "You are a helpful assistant. Reply briefly and naturally.",
++    ) {
++        install(ChatMemory) {
++            chatHistoryProvider = historyProvider
++        }
++
++        installExtraFeatures()
++    }
+
+tokens used
+94,581
+Implemented `submission/src/main/kotlin/koogbench/task07/BuildAgent.kt`.
+It returns a plain `AIAgent<String, String>` using the provided `PromptExecutor` and `OpenAIModels.Chat.GPT4oMini`.
+The agent installs Koog `ChatMemory` with the supplied `ChatHistoryProvider`, so history stays session-scoped via `agent.run(input, sessionId)`.
+The benchmark `installExtraFeatures` hook is applied on the agent’s feature context.
+I did not run Gradle, per the task rules.
+
+--- stderr ---
+Reading API key from stdin...
+Successfully logged in

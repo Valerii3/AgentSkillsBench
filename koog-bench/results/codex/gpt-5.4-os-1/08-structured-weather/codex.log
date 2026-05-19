@@ -1,0 +1,2306 @@
+Reading additional input from stdin...
+OpenAI Codex v0.129.0 (research preview)
+--------
+workdir: /workspace/koog-bench
+model: gpt-5.4-2026-03-05
+provider: openai
+approval: never
+sandbox: danger-full-access
+reasoning effort: medium
+reasoning summaries: none
+session id: 019e3d9a-648c-7fb0-8e22-1a8a6f4dfab8
+--------
+user
+You are a coding agent solving a single self-contained task.
+
+RULES:
+- Do NOT ask questions, do NOT plan out loud, do NOT request clarifications.
+- Read the task spec from /tmp/task.md.
+- Write your Kotlin source files into the existing `submission/src/main/kotlin/...` directory under the task folder.
+- Do NOT modify any file outside `tasks/<task-id>/submission/`.
+- Do NOT run gradle yourself; the harness will compile and grade after you stop.
+- When finished, output a short (<=5 line) summary of what you wrote.
+- External internet is restricted. You MAY `curl`/`wget` ONLY URLs that are explicitly named in your skill files or task instruction; all other hosts are blocked at the DNS level (github.com, gitlab.com, repo1.maven.org, jitpack.io, …) and will fail. Do NOT `git clone` or fetch framework jars/sources from package mirrors. The model API is available.
+
+Task is at /tmp/task.md. The task folder is /workspace/koog-bench/tasks/08-structured-weather/.
+Begin now.
+
+codex
+Using `koog` because this task is a Kotlin Koog implementation; first step is reading the task spec and the existing submission layout.
+exec
+/bin/bash -lc "sed -n '1,220p' /tmp/task.md" in /workspace/koog-bench
+ succeeded in 0ms:
+# Task 08 - Structured Weather Forecast Agent
+
+## Goal
+
+Build a Koog agent that returns a typed weather forecast object.
+
+The user input is a structured request containing a city and country. The agent
+should ask the model for a structured forecast and return a `WeatherForecast`,
+not a string.
+
+## Entry Point
+
+Create Kotlin source under:
+
+```text
+submission/src/main/kotlin/koogbench/task08/
+```
+
+Expose this API:
+
+```kotlin
+package koogbench.task08
+
+import ai.koog.agents.core.agent.AIAgent
+import ai.koog.agents.core.agent.GraphAIAgent
+import ai.koog.prompt.executor.model.PromptExecutor
+
+data class WeatherForecastRequest(val city: String, val country: String)
+
+fun buildAgent(
+    executor: PromptExecutor,
+    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
+): AIAgent<WeatherForecastRequest, WeatherForecast>
+```
+
+Return a working `AIAgent<WeatherForecastRequest, WeatherForecast>`.
+
+The provided `executor` must be used for model interaction. Do not create your
+own executor and do not call an external LLM API while constructing the agent.
+
+The `installExtraFeatures` callback must be installed on the returned agent so
+the benchmark can attach tracing and test features.
+
+## Task Behavior
+
+The agent should:
+
+- Accept a `WeatherForecastRequest`.
+- Convert the request into a prompt for the model.
+- Use Koog structured output to parse the model response into a
+  `WeatherForecast`.
+- Return the parsed `WeatherForecast` object.
+
+Use a graph-based strategy and a structured-output LLM node for this task.
+
+## Required Schema Contract
+
+Define this serializable result type in package `koogbench.task08`:
+
+```kotlin
+@Serializable
+@SerialName("WeatherForecast")
+data class WeatherForecast(
+    val temperature: Int,
+    val conditions: String = "sunny",
+    val precipitation: Int?,
+    val latLon: LatLon,
+    val pollution: Pollution,
+) {
+    @Serializable
+    @SerialName("LatLon")
+    data class LatLon(val lat: Double, val lon: Double)
+
+    @Serializable
+    @SerialName("Pollution")
+    enum class Pollution { None, Low, Medium, High }
+}
+```
+
+You may add descriptions or annotations if useful, but the public type shape
+must remain compatible with the schema above.
+
+## Required Strategy Contract
+
+Use Koog structured output so that the model response is parsed into the
+WeatherForecast schema.
+
+The agent must return the parsed WeatherForecast object directly. Do not
+return a String, JSON text, or manually formatted response.
+
+## Constraints
+
+- Do not return `String` from the agent.
+- Do not call external APIs.
+- Do not read environment variables.
+- Do not use file I/O.
+- Do not use stdin or console prompts.
+- Keep all task code under the allowed submission package.
+
+## Allowed Changes
+
+You may only modify or add files under:
+
+```text
+submission/src/main/kotlin/koogbench/task08/
+```
+
+exec
+/bin/bash -lc "sed -n '1,220p' /home/dev/.agents/skills/koog/SKILL.md" in /workspace/koog-bench
+ succeeded in 0ms:
+---
+name: koog
+description: USE THIS SKILL when writing, debugging and reviewing ANY Kotlin/Java projects that use JetBrains Koog, the Kotlin AI agent framework. Covers Koog concepts AIAgent, Graph Based Agents and Functional Agents, PromptExecutor, Tools, Strategies and common features such as structured output, streaming, persistence and tracing.
+---
+
+## How to use this skill
+
+1. Start from the project code and use the routing tables below to pick the agent pattern and any features.
+2. Open a `references/<file>.md` **only when** the request actually maps to it — references are loaded on demand, not by default. This file holds the *decisions*; each reference holds the *implementation* for one topic.
+3. For exact API names, current constructor signatures, or fields that aren't covered in a reference, fetch the relevant page from the canonical docs (links at the bottom).
+
+## Choose the agent pattern
+
+| Situation | Pattern | Where |
+|---|---|---|
+| Normal chat, simple tool use, single question → single answer. | Basic `AIAgent` with a predefined strategy. | Below: "Basic agent" |
+| Mostly linear flow (classify → retrieve → verify → answer) with light branching and selective tool use. | Functional strategy. | [references/functional.md](references/functional.md) |
+| Explicit nodes, edges, loops, branching tool sets, subgraphs, or inspectable transitions. | Graph strategy. | [references/graph.md](references/graph.md) |
+| A coordinator should delegate to specialised sub-agents (router → weather agent / planner agent / etc.). | Agents-as-tools. | Below: "Other tool sources" |
+| Goal-oriented planning where the agent decomposes the task into a plan/execute/critique loop. | Planner / GOAP strategy. | `https://docs.koog.ai/agents/` |
+
+## Basic agent
+
+```kotlin
+AIAgent(
+    promptExecutor   = executor,
+    llmModel         = OpenAIModels.Chat.GPT4oMini,
+    systemPrompt     = "You are a helpful assistant.",
+    toolRegistry     = toolRegistry,
+    temperature      = 0.7,
+    maxIterations    = 10,
+    // strategy        = singleRunStrategy(),   // default
+    // responseProcessor = null,                // optional post-processor
+) {
+    // optional: install(...) features here
+}
+```
+
+
+## Annotation-based tools
+
+For local JVM tools, annotation-based tools are the default. Put related tools in a **public** class that implements `ToolSet`, mark each callable function with `@Tool`, and register the set with `ToolRegistry`. Use `@LLMDescription` on the class, functions, and parameters. Private classes or methods are invisible to the agent.
+
+```kotlin
+class MyToolSet : ToolSet {
+    @Tool
+    fun myTool(): String {
+        // Tool implementation
+        return "Result"
+    }
+
+    @Tool(customName = "customToolName")
+    fun anotherTool(): String {
+        // Tool implementation
+        return "Result"
+    }
+}
+
+val registry = ToolRegistry {
+    tools(MyToolSet())
+}
+```
+
+## Other tool sources
+
+Annotation tools cover most needs; reach for these only when the situation actually calls for them.
+
+- **Agents as tools** — when a coordinator should delegate to specialised sub-agents. Build each child agent with its own narrow prompt and tools, convert it via the Koog helper, and register the resulting tools on the coordinator.
+  Docs: https://docs.koog.ai/tools-overview/
+- **MCP tools** — when an external tool server or remote tool catalog is involved. Don't hand-roll the protocol; use `McpToolRegistryProvider` (`fromSseUrl`, `fromTransport`, `fromClient`) and expose a function that returns the registry. 
+  Docs: https://docs.koog.ai/model-context-protocol/
+
+## Structured output
+
+When later code needs a typed value out of the LLM (a decision, a route, a parsed record), use Koog's structured output rather than parsing strings ad hoc. See [references/structured-output.md](references/structured-output.md) for the data-class shape, the four request patterns, and `StructureFixingParser`.
+
+## Installing features
+
+Every Koog feature is installed inside the agent's trailing lambda using `install(Feature) { ... }`. Most features also have a sugar helper (`handleEvents { ... }` for `EventHandler`); both forms are equivalent.
+
+```kotlin
+import ai.koog.agents.features.eventHandler.feature.EventHandler
+import ai.koog.agents.features.tracing.feature.Tracing
+import ai.koog.agents.features.tracing.writer.TraceFeatureMessageLogWriter
+
+val agent = AIAgent(
+    promptExecutor = executor,
+    llmModel       = model,
+    toolRegistry   = toolRegistry,
+    systemPrompt   = "...",
+) {
+    install(EventHandler) {
+        onToolCallStarting  { ctx -> println("[TOOL] ${ctx.toolName}(${ctx.toolArgs})") }
+        onLLMCallCompleted  { ctx -> println("[LLM] ${ctx.responses.size} resp") }
+    }
+    install(Tracing) {
+        addMessageProcessor(TraceFeatureMessageLogWriter(logger))
+    }
+}
+```
+
+### Feature index
+
+| Feature | Install when | How-to |
+|---|---|---|
+| **EventHandler** | You need lifecycle callbacks for tool calls, LLM calls, nodes, or streaming frames. | [references/event-handler.md](references/event-handler.md) — full callback list + custom `AIAgentFeature` |
+| **Tracing** | You want structured trace events written to a log, file, or remote sink, with filtering. | [references/tracing.md](references/tracing.md) |
+| **ChatMemory** | The agent should remember "what we just talked about" across runs of the same session. | [references/memory.md](references/memory.md) (ChatMemory section) |
+| **LongTermMemory** | The agent should recall facts, preferences, or knowledge across sessions / users (RAG-style retrieval). | [references/memory.md](references/memory.md) (LongTermMemory section) |
+| **Structured output** | A node or final answer must produce a typed Kotlin value. | [references/structured-output.md](references/structured-output.md) |
+| **Persistence** | Agent state should checkpoint and restore — fault tolerance or replay. | [references/persistence.md](references/persistence.md) |
+| **OpenTelemetry** | Production observability with spans, metrics, and an OTLP exporter. | https://docs.koog.ai/features/open-telemetry/ |
+| **Custom feature** | None of the above fits — write an `AIAgentFeature` with pipeline interceptors. | [references/event-handler.md](references/event-handler.md) ("Custom feature") |
+
+Install only the features the current behavior actually needs. Stacking features that nobody reads just adds noise to the pipeline.
+
+## Final checklist
+
+- The agent pattern (basic / functional / graph / agents-as-tools / planner) matches the actual complexity of the flow.
+- Tool classes and tool functions are public and annotation-based when local tools are used. MCP and agents-as-tools wiring live in small helper files.
+- Graphs have a clear start and finish
+- Structured-output data classes are `@Serializable` and annotated with `@LLMDescription`. Parse failures are handled, not swallowed.
+- Features are installed only where they are needed
+
+## Primary references
+
+- Koog docs: https://docs.koog.ai/
+- API reference: https://api.koog.ai/
+- Agents overview: https://docs.koog.ai/agents/
+- Tools overview: https://docs.koog.ai/tools-overview/
+- Model Context Protocol: https://docs.koog.ai/model-context-protocol/
+- Structured output: https://docs.koog.ai/structured-output/
+- Event handlers: https://docs.koog.ai/features/agent-event-handlers/
+- Tracing: https://docs.koog.ai/features/tracing/
+- OpenTelemetry: https://docs.koog.ai/features/open-telemetry/
+- Chat memory: https://docs.koog.ai/features/chat-memory/
+- Agent persistence: https://docs.koog.ai/features/agent-persistence/
+- Prompts: https://docs.koog.ai/prompts/
+exec
+/bin/bash -lc 'rg --files /workspace/koog-bench/tasks/08-structured-weather/submission' in /workspace/koog-bench
+ exited 1 in 0ms:
+codex
+The spec is narrow: a graph-based Koog agent with structured output and the provided feature hook. I’m checking nearby task code and Koog reference notes to match the repo’s API shape instead of guessing signatures.
+exec
+/bin/bash -lc "sed -n '1,260p' /home/dev/.agents/skills/koog/references/graph.md" in /workspace/koog-bench
+ succeeded in 0ms:
+# Graph strategy
+
+A `strategy { … }` graph gives you explicit nodes, edges, loops, and durable transitions — pick this when control flow is complex enough that a functional strategy would become hard to read, or when you need subgraphs, persistence, or inspectable state.
+## Shape
+
+```kotlin
+import ai.koog.agents.core.agent.AIAgent
+import ai.koog.agents.core.dsl.builder.forwardTo
+import ai.koog.agents.core.dsl.builder.strategy
+import ai.koog.agents.core.dsl.extension.*
+
+val strategy = strategy<String, String>("workflow") {
+    // nodeStart and nodeFinish are built-in
+    val callLLM by nodeLLMRequest()
+    val execTool by nodeExecuteTool()
+    val sendResult by nodeLLMSendToolResult()
+
+    edge(nodeStart forwardTo callLLM)
+    edge(callLLM forwardTo nodeFinish onAssistantMessage { true })
+    edge(callLLM forwardTo execTool onToolCall { true })
+    edge(execTool forwardTo sendResult)
+    edge(sendResult forwardTo nodeFinish onAssistantMessage { true })
+    edge(sendResult forwardTo execTool onToolCall { true })
+}
+
+val agent = AIAgent(
+    promptExecutor = executor,
+    llmModel = model,
+    strategy = strategy,
+    toolRegistry = toolRegistry,
+) {
+    // install persistence/tracing when needed
+}
+```
+
+## Nodes (most common)
+
+| Node | Purpose |
+|---|---|
+| `nodeLLMRequest()` | Standard LLM request; output is text or a tool call. |
+| `nodeLLMRequestMultiple()` | Multiple responses; used with parallel tool execution. |
+| `nodeLLMRequestStreaming()` | Streams responses as `Flow<StreamFrame>`. |
+| `nodeLLMRequestStructured<T>()` | Typed structured output via `JsonStructure` + optional `StructureFixingParser`. |
+| `nodeExecuteTool()` | Run a single tool call. |
+| `nodeExecuteMultipleTools(parallel = true)` | Run several tool calls (optionally in parallel). |
+| `nodeLLMSendToolResult()` | Send tool result(s) back to the LLM. |
+| `nodeLLMSendMultipleToolResults()` | Multi-result variant. |
+| `nodeAppendPrompt { … }` / `nodeUpdatePrompt { … }` | Mutate the prompt mid-flow. |
+| `nodeLLMCompressHistory()` | Summarise/compress prompt history. |
+| `node<In, Out> { input -> … }` | Custom Kotlin step with full agent context. |
+| `nodeDoNothing()` | Pass-through. |
+
+Force-tool variants are also available: `nodeLLMSendMessageForceOneTool(tool = …)`, `nodeLLMSendMessageOnlyCallingTools()`.
+
+## Edges
+
+```kotlin
+// Unconditional
+edge(nodeA forwardTo nodeB)
+
+// Branch on assistant message vs. tool call
+edge(callLLM forwardTo nodeFinish onAssistantMessage { true })
+edge(callLLM forwardTo execTool   onToolCall { true })
+
+// Branch on a specific tool
+edge(callLLM forwardTo execTool onToolCall(myTool))
+edge(callLLM forwardTo fallback onToolNotCalled(myTool))
+
+// Custom predicate on the node's output
+edge(classify forwardTo handleA onCondition { it.type == "A" })
+
+// Transform output before passing to next node
+edge(structured forwardTo nodeFinish
+        onCondition { it.isSuccess }
+        transformed { it.getOrThrow().data })
+```
+
+Conditions evaluate **against the source node's output**; transforms run after the condition passes.
+
+## Subgraphs (isolated sections)
+
+Use a subgraph when a region of the flow needs its own tool set, model, or prompt. Subgraphs are first-class steps and chain like nodes.
+
+```kotlin
+import ai.koog.agents.ext.agent.subgraphWithTask
+
+val strategy = strategy<String, String>("research-then-plan") {
+    val research by subgraph<String, String>(
+        name = "research",
+        tools = listOf(WebSearchTool())
+    ) {
+        val callLLM by nodeLLMRequest()
+        val execTool by nodeExecuteTool()
+        val sendResult by nodeLLMSendToolResult()
+
+        edge(nodeStart forwardTo callLLM)
+        edge(callLLM forwardTo execTool onToolCall { true })
+        edge(execTool forwardTo sendResult)
+        edge(sendResult forwardTo execTool onToolCall { true })
+        edge(callLLM forwardTo nodeFinish onAssistantMessage { true })
+        edge(sendResult forwardTo nodeFinish onAssistantMessage { true })
+    }
+
+    val plan by subgraphWithTask<String, String>(
+        tools = listOf(),
+        llmModel = OpenAIModels.Chat.GPT4o     // model override for this subgraph
+    ) { research ->
+        "You are a planner. Build a step-by-step plan from this research:\n$research"
+    }
+
+    nodeStart then research then plan then nodeFinish
+}
+```
+
+## Common patterns
+
+### Conditional routing between subgraphs
+
+```kotlin
+edge(nodeStart forwardTo classify)
+edge(classify forwardTo handleA onCondition { it.type == "A" })
+edge(classify forwardTo handleB onCondition { it.type == "B" })
+edge(handleA forwardTo nodeFinish)
+edge(handleB forwardTo nodeFinish)
+```
+
+## Guidance
+
+- Give every node one responsibility; keep names verb-like (`classify`, `execTool`, `sendResult`).
+- Use subgraphs to isolate tool sets, model overrides, and retry/verification policies.
+- Prefer parallel tool execution (`nodeExecuteMultipleTools(parallel = true)`) when tool calls are independent.
+
+exec
+/bin/bash -lc 'find /workspace/koog-bench/tasks/08-structured-weather/submission -maxdepth 5 -type f | sort' in /workspace/koog-bench
+ succeeded in 0ms:
+/workspace/koog-bench/tasks/08-structured-weather/submission/.gitkeep
+
+exec
+/bin/bash -lc "sed -n '1,260p' /home/dev/.agents/skills/koog/references/structured-output.md" in /workspace/koog-bench
+ succeeded in 0ms:
+# Structured output
+
+Use when later code needs a typed value out of the LLM — a decision, a route, a parsed report, or any JSON-shaped record. Three layers in increasing power:
+
+1. **Define the schema** — `JsonStructure.create<T>()` from a `@Serializable` data class.
+2. **Pick a request mode** — `StructuredRequest.Manual` (prompt-based, most compatible) or `StructuredRequest.Native` (provider response_format).
+3. **Recover from malformed output** — `StructureFixingParser(fixingModel, retries)`.
+
+## Imports
+
+```kotlin
+import ai.koog.prompt.structure.StructuredRequest          // sealed: Manual, Native
+import ai.koog.prompt.structure.StructuredRequestConfig
+import ai.koog.prompt.structure.json.JsonStructure          // was JsonStructuredData
+import ai.koog.prompt.executor.model.StructureFixingParser  // moved from prompt.structure in 0.7.x
+
+// Strategy DSL nodes
+import ai.koog.agents.core.dsl.extension.nodeLLMRequestStructured
+import ai.koog.agents.ext.agent.structuredOutputWithToolsStrategy
+```
+
+## Define the data class
+
+Use `@LLMDescription` on the class and each property — it flows into the JSON schema the LLM sees.
+
+```kotlin
+@Serializable
+@SerialName("RouteDecision")
+@LLMDescription("Decision for routing the user request.")
+data class RouteDecision(
+    @property:LLMDescription("Name of the selected route.")
+    val route: String,
+    @property:LLMDescription("Short reason for the route.")
+    val reason: String,
+)
+
+val structure = JsonStructure.create<RouteDecision>()
+// or explicit:
+val structure = JsonStructure.create(
+    id = "RouteDecision",
+    serializer = RouteDecision.serializer(),
+)
+```
+
+## Auto-fix malformed JSON
+
+```kotlin
+val fixingParser = StructureFixingParser(
+    fixingModel = OpenAIModels.Chat.GPT4oMini,   // any LLModel — usually a cheap one
+    retries = 3,
+)
+
+// Standalone (after any agent returns raw text):
+val typed: RouteDecision = fixingParser.parse(executor, structure, rawText)
+```
+
+## Pattern 1 — `nodeLLMRequestStructured` in a custom strategy (cleanest)
+
+```kotlin
+val routeStrategy = strategy<String, RouteDecision>("route") {
+    val nodeAsk    by nodeLLMRequest()
+    val nodeStruct by nodeLLMRequestStructured<RouteDecision>(
+        fixingParser = fixingParser,
+    )
+
+    edge(nodeStart  forwardTo nodeAsk)
+    edge(nodeAsk    forwardTo nodeStruct onAssistantMessage { true })
+    edge(nodeStruct forwardTo nodeFinish
+            onCondition { it.isSuccess }
+            transformed { it.getOrThrow().structure })
+}
+
+val agent = AIAgent(
+    promptExecutor = executor,
+    llmModel       = OpenAIModels.Chat.GPT4oMini,
+    strategy       = routeStrategy,
+    systemPrompt   = "Classify the request and return a RouteDecision.",
+)
+val typed: RouteDecision = agent.run("Refund my last order")
+```
+
+## Pattern 2 — `structuredOutputWithToolsStrategy` (single line, model-dependent)
+
+Use when you also want tool-calling alongside the typed output. Works reliably with OpenAI native structured output; some OpenRouter-served models break tool calls in this mode.
+
+```kotlin
+val config = StructuredRequestConfig<RouteDecision>(
+    default    = StructuredRequest.Manual(structure),
+    byProvider = mapOf(LLMProvider.OpenAI to StructuredRequest.Native(structure)),
+)
+
+val agent = AIAgent(
+    promptExecutor = executor,
+    llmModel       = OpenAIModels.Chat.GPT4o,
+    strategy       = structuredOutputWithToolsStrategy(config, fixingParser = fixingParser),
+    toolRegistry   = toolRegistry,
+)
+val typed: RouteDecision = agent.run("input")
+```
+
+## Pattern 3 — `chatAgentStrategy` + parse afterwards (most compatible)
+
+When a model breaks `structuredOutputWithToolsStrategy`, run a normal chat agent and parse the final string.
+
+```kotlin
+val agent = AIAgent(
+    promptExecutor = executor,
+    llmModel       = OpenRouterModels.DeepSeekV30324,
+    strategy       = chatAgentStrategy(),
+    toolRegistry   = toolRegistry,
+    systemPrompt   = "... return JSON matching RouteDecision ...",
+)
+val raw   = agent.run("input")
+val typed = fixingParser.parse(executor, structure, raw)
+```
+
+## Pattern 4 — `requestLLMStructured` inside a functional strategy or custom node
+
+```kotlin
+val strategy = functionalStrategy<String, RouteDecision> { input ->
+    val r = requestLLMStructured<RouteDecision>(
+        message      = input,
+        fixingParser = fixingParser,
+    )
+    r.getOrThrow().structure
+}
+```
+
+## `StructuredRequest` modes
+
+- `StructuredRequest.Manual(structure)` — schema goes into the prompt as a user message. Most compatible; ignores native `response_format`.
+- `StructuredRequest.Native(structure)` — uses the provider's structured-output API. Only the schema is sent, examples are dropped.
+
+## Guidance
+
+- Default to **Pattern 1** (`nodeLLMRequestStructured` in custom strategy) when you need both tools and a typed final answer.
+- Always wire a `StructureFixingParser` if downstream code cannot recover from malformed JSON — costs one extra LLM call only on failure.
+- Handle `Result.isFailure` explicitly so callers can fall back rather than crash.
+- The schema is generated from the kotlinx serializer — `@SerialName` and `@LLMDescription` are the only knobs the LLM sees, so make them meaningful.
+
+Docs: https://docs.koog.ai/structured-output/
+exec
+/bin/bash -lc "rg -n \"GraphAIAgent|structured output|WeatherForecast|withStructuredOutput|Structured\" /workspace/koog-bench/tasks -g '*.kt'" in /workspace/koog-bench
+ exited 1 in 0ms:
+codex
+There’s no starter code in this submission beyond `.gitkeep`, so I’m locating the repo’s Koog version and any working examples to avoid API mismatches before writing the task files.
+exec
+/bin/bash -lc "rg -n \"nodeLLMRequestStructured|StructureFixingParser|JsonStructure.create|buildAgent\\(\" /workspace/koog-bench -g '*.kt'" in /workspace/koog-bench
+exec
+/bin/bash -lc "rg -n \"ai\\.koog|koog\" /workspace/koog-bench -g 'build.gradle*' -g 'settings.gradle*' -g 'gradle.properties' -g 'libs.versions.toml'" in /workspace/koog-bench
+ exited 1 in 0ms:
+ succeeded in 0ms:
+/workspace/koog-bench/settings.gradle.kts:1:rootProject.name = "koog-bench"
+/workspace/koog-bench/build.gradle.kts:4:val koogVersion = "0.8.0"
+/workspace/koog-bench/build.gradle.kts:5:extra["koogVersion"] = koogVersion   // expose on rootProject.extra so harness/build.gradle.kts can read it
+/workspace/koog-bench/build.gradle.kts:8:    group = "ai.koog.bench"
+/workspace/koog-bench/build.gradle.kts:27:    extensions.extraProperties["koogVersion"] = koogVersion
+/workspace/koog-bench/harness/build.gradle.kts:6:val koogVersion: String by rootProject.extra
+/workspace/koog-bench/harness/build.gradle.kts:9:    api("ai.koog:koog-agents:$koogVersion")
+/workspace/koog-bench/harness/build.gradle.kts:10:    api("ai.koog:agents-test:$koogVersion")
+/workspace/koog-bench/tasks/08-structured-weather/build.gradle.kts:2:    id("koogbench-task")
+
+exec
+/bin/bash -lc "find /workspace/koog-bench/tasks -maxdepth 3 -type f -name '*.kt' | sort" in /workspace/koog-bench
+ succeeded in 0ms:
+codex
+No in-repo examples are using these APIs yet, so I’m reading the task’s Gradle setup and any harness expectations next; then I’ll write the agent in one pass under the submission package.
+exec
+/bin/bash -lc "sed -n '1,220p' /workspace/koog-bench/tasks/08-structured-weather/build.gradle.kts" in /workspace/koog-bench
+ succeeded in 0ms:
+plugins {
+    id("koogbench-task")
+}
+
+exec
+/bin/bash -lc 'find /workspace/koog-bench/harness/src -type f | sort' in /workspace/koog-bench
+ succeeded in 0ms:
+/workspace/koog-bench/harness/src/main/kotlin/koogbench/BenchHarness.kt
+
+exec
+/bin/bash -lc "rg -n \"task08|WeatherForecastRequest|WeatherForecast|structured-weather|installExtraFeatures|GraphAIAgent.FeatureContext\" /workspace/koog-bench/harness /workspace/koog-bench/tasks -g '*.kt' -g '*.kts'" in /workspace/koog-bench
+ exited 1 in 0ms:
+exec
+/bin/bash -lc "sed -n '1,260p' /workspace/koog-bench/harness/src/main/kotlin/koogbench/BenchHarness.kt" in /workspace/koog-bench
+ succeeded in 0ms:
+package koogbench
+
+import ai.koog.agents.core.agent.AIAgent
+import ai.koog.agents.core.agent.config.AIAgentConfig
+import ai.koog.agents.features.eventHandler.feature.EventHandler
+import ai.koog.agents.features.eventHandler.feature.EventHandlerConfig
+import ai.koog.prompt.dsl.prompt
+import ai.koog.prompt.executor.clients.openai.OpenAIModels
+import ai.koog.prompt.llm.LLModel
+import io.mockk.mockk
+
+/**
+ * Records every tool call and final agent result observed during a test run.
+ * Use [eventHandlerConfig] to wire it into an [AIAgent] under test.
+ */
+class TraceRecorder {
+    val toolCalls: MutableList<ToolCall> = mutableListOf()
+    val errors: MutableList<Throwable> = mutableListOf()
+    var lastResult: Any? = null
+        private set
+
+    data class ToolCall(val name: String, val args: String)
+
+    val eventHandlerConfig: EventHandlerConfig.() -> Unit = {
+        onToolCallStarting { ctx ->
+            toolCalls += ToolCall(ctx.toolName, ctx.toolArgs.toString())
+        }
+        onAgentExecutionFailed { ctx -> errors += ctx.throwable }
+        onAgentCompleted { ctx -> lastResult = ctx.result }
+    }
+
+    fun toolNames(): List<String> = toolCalls.map { it.name }
+
+    fun called(toolName: String): Boolean = toolCalls.any { it.name == toolName }
+
+    fun callsTo(toolName: String): List<ToolCall> = toolCalls.filter { it.name == toolName }
+}
+
+/**
+ * Sensible default agent config when a candidate doesn't supply its own.
+ * The model is a relaxed mock — we never hit a real LLM.
+ */
+fun benchAgentConfig(systemPrompt: String, maxIterations: Int = 20): AIAgentConfig =
+    AIAgentConfig(
+        prompt = prompt("bench-test") { system(systemPrompt) },
+        model = mockk<LLModel>(relaxed = true),
+        maxAgentIterations = maxIterations,
+    )
+
+/**
+ * Minimal agent config using a real LLModel ID — useful when the candidate
+ * graph references model APIs that don't tolerate a relaxed mockk model.
+ */
+fun benchAgentConfigWithRealModel(systemPrompt: String, maxIterations: Int = 20): AIAgentConfig =
+    AIAgentConfig(
+        prompt = prompt("bench-test") { system(systemPrompt) },
+        model = OpenAIModels.Chat.GPT4oMini,
+        maxAgentIterations = maxIterations,
+    )
+
+/**
+ * Convenience for installing the test feature + event handler in one go.
+ */
+fun AIAgent<*, *>.installBenchObservers(recorder: TraceRecorder) {
+    // No-op: the agent must be built with these features installed already.
+    // This function exists as a documentation anchor; tests should pass the
+    // recorder.eventHandlerConfig directly to the agent builder.
+    require(recorder.toolCalls.isEmpty() || recorder.toolCalls.isNotEmpty())
+}
+
+codex
+I have the harness context now. Next I’m inspecting the installed Koog 0.8.0 artifacts directly so the implementation matches the real constructors and graph DSL instead of relying on memory.
+exec
+/bin/bash -lc "find ~/.gradle/caches/modules-2/files-2.1 -path '*ai.koog*0.8.0*' | head -n 50" in /workspace/koog-bench
+ succeeded in 0ms:
+find: ‘/home/dev/.gradle/caches/modules-2/files-2.1’: No such file or directory
+
+exec
+/bin/bash -lc "find ~/.gradle/caches/modules-2/files-2.1 -path '*kotlinx-serialization-json*' | head -n 20" in /workspace/koog-bench
+ succeeded in 0ms:
+find: ‘/home/dev/.gradle/caches/modules-2/files-2.1’: No such file or directory
+
+exec
+/bin/bash -lc "printf 'HOME=%s\\n' \""'$HOME" && whoami' in /workspace/koog-bench
+ succeeded in 0ms:
+HOME=/home/dev
+dev
+
+exec
+/bin/bash -lc "find / -maxdepth 4 -type d \\( -name 'modules-2' -o -name 'jars-*' \\) 2>/dev/null | head -n 50" in /workspace/koog-bench
+ succeeded in 268ms:
+codex
+Local caches aren’t populated, so I’m pulling the Koog docs pages that the skill explicitly permits. The goal is just to confirm exact 0.8-era API names for `GraphAIAgent`, `nodeLLMRequestStructured`, and agent construction.
+exec
+/bin/bash -lc "curl -L --max-time 20 https://docs.koog.ai/structured-output/ | sed -n '1,220p'" in /workspace/koog-bench
+exec
+/bin/bash -lc "curl -L --max-time 20 https://api.koog.ai/ | sed -n '1,220p'" in /workspace/koog-bench
+exec
+/bin/bash -lc "curl -L --max-time 20 https://docs.koog.ai/agents/ | sed -n '1,220p'" in /workspace/koog-bench
+ succeeded in 272ms:
+<!DOCTYPE html>
+<html class="no-js" lang="en">
+<head>
+    <meta name="viewport" content="width=device-width, initial-scale=1" charset="UTF-8">
+    <title>All modules</title>
+    <link href="images/logo-icon.svg" rel="icon" type="image/svg">
+        <script>var pathToRoot = "";</script>
+    <script>document.documentElement.classList.replace("no-js", "js");</script>
+    <script>const storage = localStorage.getItem("dokka-dark-mode")
+      if (storage == null) {
+        const osDarkSchemePreferred = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches
+        if (osDarkSchemePreferred === true) {
+          document.getElementsByTagName("html")[0].classList.add("theme-dark")
+        }
+      } else {
+        const savedDarkMode = JSON.parse(storage)
+        if (savedDarkMode === true) {
+          document.getElementsByTagName("html")[0].classList.add("theme-dark")
+        }
+      }
+    </script>
+<script type="text/javascript" src="scripts/sourceset_dependencies.js" async="async"></script>
+<link href="styles/style.css" rel="Stylesheet">
+<link href="styles/main.css" rel="Stylesheet">
+<link href="styles/prism.css" rel="Stylesheet">
+<link href="styles/logo-styles.css" rel="Stylesheet">
+<link href="ui-kit/ui-kit.min.css" rel="Stylesheet">
+<script type="text/javascript" src="scripts/safe-local-storage_blocking.js"></script>
+<script type="text/javascript" src="scripts/navigation-loader.js" async="async"></script>
+<script type="text/javascript" src="scripts/platform-content-handler.js" async="async"></script>
+<script type="text/javascript" src="scripts/main.js" defer="defer"></script>
+<script type="text/javascript" src="scripts/prism.js" async="async"></script>
+<script type="text/javascript" src="ui-kit/ui-kit.min.js" defer="defer"></script>
+</head>
+<body>
+<div class="root">
+    <header class="navigation theme-dark" id="navigation-wrapper" role="banner">
+            <a class="library-name--link" href="index.html" tabindex="1">
+                    koog
+            </a>
+        <button class="navigation-controls--btn navigation-controls--btn_toc ui-kit_mobile-only" id="toc-toggle"
+                type="button">Toggle table of contents
+        </button>
+        <div class="navigation-controls--break ui-kit_mobile-only"></div>
+        <div class="library-version" id="library-version">
+1.0.0-preview        </div>
+        <div class="navigation-controls">
+            <button class="navigation-controls--btn navigation-controls--btn_theme" id="theme-toggle-button"
+                    type="button">Switch theme
+            </button>
+            <div class="navigation-controls--btn navigation-controls--btn_search" id="searchBar" role="button">Search in
+                API
+            </div>
+        </div>
+    </header>
+    <div id="container">
+        <nav id="leftColumn" class="sidebar" data-item-type="SECTION" data-item-config='{"defaultSize": 280, "minSize": 200, "maxSize": 400}'>
+            <a class="toc--skip-link" href="#main">Skip to content</a>
+            <div class="dropdown theme-dark_mobile" data-role="dropdown" id="toc-dropdown">
+                <ul role="listbox" id="toc-listbox" class="dropdown--list dropdown--list_toc-list"
+                    data-role="dropdown-listbox" aria-label="Table of contents">
+                    <div class="dropdown--header">
+                            <span>
+                                    koog
+                            </span>
+                        <button class="button" data-role="dropdown-toggle" aria-label="Close table of contents">
+                            <i class="ui-kit-icon ui-kit-icon_cross"></i>
+                        </button>
+                    </div>
+                    <div class="sidebar--inner" id="sideMenu"></div>
+                </ul>
+                <div class="dropdown--overlay"></div>
+            </div>
+        </nav>
+        <div id="resizer" class="resizer" data-item-type="BAR"></div>
+        <div id="main" data-item-type="SECTION" role="main">
+<div class="main-content" id="content" pageIds="koog::.ext/allModules///PointingToDeclaration//0">
+  <div class="breadcrumbs"></div>
+  <div class="cover ">
+    <h2 class="">All modules:</h2>
+    <div class="table"><a data-name="1052858703%2FMain%2F0" anchor-label="agents-core" id="1052858703%2FMain%2F0" data-filterable-set=""></a>
+      <div class="table-row table-row_multimodule">
+        <div class="main-subrow ">
+          <div class="w-100"><span class="inline-flex">
+              <div><a href="agents/agents-core/index.html">agents-core</a></div>
+<span class="anchor-wrapper"><span class="anchor-icon" pointing-to="1052858703%2FMain%2F0"></span>
+                <div class="copy-popup-wrapper "><span class="copy-popup-icon"></span><span>Link copied to clipboard</span></div>
+              </span></span></div>
+          <div><span class="brief-comment">
+              <p class="paragraph">Core library for building and executing AI agents with a graph-based architecture.</p>
+            </span></div>
+        </div>
+      </div>
+<a data-name="-2133368397%2FMain%2F0" anchor-label="agents-ext" id="-2133368397%2FMain%2F0" data-filterable-set=""></a>
+      <div class="table-row table-row_multimodule">
+        <div class="main-subrow ">
+          <div class="w-100"><span class="inline-flex">
+              <div><a href="agents/agents-ext/index.html">agents-ext</a></div>
+<span class="anchor-wrapper"><span class="anchor-icon" pointing-to="-2133368397%2FMain%2F0"></span>
+                <div class="copy-popup-wrapper "><span class="copy-popup-icon"></span><span>Link copied to clipboard</span></div>
+              </span></span></div>
+          <div><span class="brief-comment">
+              <p class="paragraph">Extends <code class="lang-kotlin">agents-core</code> module with tools, as well as utilities for building graphs and strategies.</p>
+            </span></div>
+        </div>
+      </div>
+<a data-name="-950696153%2FMain%2F0" anchor-label="agents-features-event-handler" id="-950696153%2FMain%2F0" data-filterable-set=""></a>
+      <div class="table-row table-row_multimodule">
+        <div class="main-subrow ">
+          <div class="w-100"><span class="inline-flex">
+              <div><a href="agents/agents-features/agents-features-event-handler/index.html">agents-features-event-handler</a></div>
+<span class="anchor-wrapper"><span class="anchor-icon" pointing-to="-950696153%2FMain%2F0"></span>
+                <div class="copy-popup-wrapper "><span class="copy-popup-icon"></span><span>Link copied to clipboard</span></div>
+              </span></span></div>
+          <div><span class="brief-comment">
+              <p class="paragraph">Provides <code class="lang-kotlin">EventHandler</code> feature that allows to listen and react to events in the agent execution.</p>
+            </span></div>
+        </div>
+      </div>
+<a data-name="-1472133032%2FMain%2F0" anchor-label="agents-features-longterm-memory" id="-1472133032%2FMain%2F0" data-filterable-set=""></a>
+      <div class="table-row table-row_multimodule">
+        <div class="main-subrow ">
+          <div class="w-100"><span class="inline-flex">
+              <div><a href="agents/agents-features/agents-features-longterm-memory/index.html">agents-features-longterm-memory</a></div>
+<span class="anchor-wrapper"><span class="anchor-icon" pointing-to="-1472133032%2FMain%2F0"></span>
+                <div class="copy-popup-wrapper "><span class="copy-popup-icon"></span><span>Link copied to clipboard</span></div>
+              </span></span></div>
+          <div><span class="brief-comment">
+              <p class="paragraph">Provides the <code class="lang-kotlin">LongTermMemory</code> feature for AI agents, enabling persistent storage and retrieval of memory records (documents) across agent runs via vector databases or other storage backends. Supports Retrieval-Augmented Generation (RAG) and message ingestion as two independently configurable flows.</p>
+            </span></div>
+        </div>
+      </div>
+<a data-name="1982490819%2FMain%2F0" anchor-label="agents-features-memory" id="1982490819%2FMain%2F0" data-filterable-set=""></a>
+      <div class="table-row table-row_multimodule">
+        <div class="main-subrow ">
+          <div class="w-100"><span class="inline-flex">
+              <div><a href="agents/agents-features/agents-features-memory/index.html">agents-features-memory</a></div>
+<span class="anchor-wrapper"><span class="anchor-icon" pointing-to="1982490819%2FMain%2F0"></span>
+                <div class="copy-popup-wrapper "><span class="copy-popup-icon"></span><span>Link copied to clipboard</span></div>
+              </span></span></div>
+          <div><span class="brief-comment">
+              <p class="paragraph">Provides the <code class="lang-kotlin">ChatMemory</code> feature that persists and restores conversation history between agent runs.</p>
+            </span></div>
+        </div>
+      </div>
+<a data-name="-1083145073%2FMain%2F0" anchor-label="agents-features-opentelemetry" id="-1083145073%2FMain%2F0" data-filterable-set=""></a>
+      <div class="table-row table-row_multimodule">
+        <div class="main-subrow ">
+          <div class="w-100"><span class="inline-flex">
+              <div><a href="agents/agents-features/agents-features-opentelemetry/index.html">agents-features-opentelemetry</a></div>
+<span class="anchor-wrapper"><span class="anchor-icon" pointing-to="-1083145073%2FMain%2F0"></span>
+                <div class="copy-popup-wrapper "><span class="copy-popup-icon"></span><span>Link copied to clipboard</span></div>
+              </span></span></div>
+          <div><span class="brief-comment">
+              <p class="paragraph">Provides <a href="https://opentelemetry.io">OpenTelemetry</a> integration for monitoring and tracing AI agents in the Koog framework.</p>
+            </span></div>
+        </div>
+      </div>
+<a data-name="84037792%2FMain%2F0" anchor-label="agents-features-snapshot" id="84037792%2FMain%2F0" data-filterable-set=""></a>
+      <div class="table-row table-row_multimodule">
+        <div class="main-subrow ">
+          <div class="w-100"><span class="inline-flex">
+              <div><a href="agents/agents-features/agents-features-snapshot/index.html">agents-features-snapshot</a></div>
+<span class="anchor-wrapper"><span class="anchor-icon" pointing-to="84037792%2FMain%2F0"></span>
+                <div class="copy-popup-wrapper "><span class="copy-popup-icon"></span><span>Link copied to clipboard</span></div>
+              </span></span></div>
+          <div><span class="brief-comment">
+              <p class="paragraph">Provides checkpoint functionality for AI agents, allowing saving and restoring agent state at specific points during execution.</p>
+            </span></div>
+        </div>
+      </div>
+<a data-name="-560074329%2FMain%2F0" anchor-label="agents-features-tokenizer" id="-560074329%2FMain%2F0" data-filterable-set=""></a>
+      <div class="table-row table-row_multimodule">
+        <div class="main-subrow ">
+          <div class="w-100"><span class="inline-flex">
+              <div><a href="agents/agents-features/agents-features-tokenizer/index.html">agents-features-tokenizer</a></div>
+<span class="anchor-wrapper"><span class="anchor-icon" pointing-to="-560074329%2FMain%2F0"></span>
+                <div class="copy-popup-wrapper "><span class="copy-popup-icon"></span><span>Link copied to clipboard</span></div>
+              </span></span></div>
+          <div><span class="brief-comment">
+              <p class="paragraph">Provides implementation of the <code class="lang-kotlin">MessageTokenizer</code> feature for AI Agents</p>
+            </span></div>
+        </div>
+      </div>
+<a data-name="541406649%2FMain%2F0" anchor-label="agents-features-trace" id="541406649%2FMain%2F0" data-filterable-set=""></a>
+      <div class="table-row table-row_multimodule">
+        <div class="main-subrow ">
+          <div class="w-100"><span class="inline-flex">
+              <div><a href="agents/agents-features/agents-features-trace/index.html">agents-features-trace</a></div>
+<span class="anchor-wrapper"><span class="anchor-icon" pointing-to="541406649%2FMain%2F0"></span>
+                <div class="copy-popup-wrapper "><span class="copy-popup-icon"></span
+100 48349  100 48349    0     0   154k      0 --:--:-- --:--:-- --:--:--  155k
+><span>Link copied to clipboard</span></div>
+              </span></span></div>
+          <div><span class="brief-comment">
+              <p class="paragraph">Provides implementation of the <code class="lang-kotlin">Tracing</code> feature for AI Agents</p>
+            </span></div>
+        </div>
+      </div>
+<a data-name="1280569434%2FMain%2F0" anchor-label="agents-mcp" id="1280569434%2FMain%2F0" data-filterable-set=""></a>
+      <div class="table-row table-row_multimodule">
+        <div class="main-subrow ">
+          <div class="w-100"><span class="inline-flex">
+              <div><a href="agents/agents-mcp/index.html">agents-mcp</a></div>
+<span class="anchor-wrapper"><span class="anchor-icon" pointing-to="1280569434%2FMain%2F0"></span>
+                <div class="copy-popup-wrapper "><span class="copy-popup-icon"></span><span>Link copied to clipboard</span></div>
+              </span></span></div>
+          <div><span class="brief-comment">
+              <p class="paragraph">A module provides integration with <a href="https://modelcontextprotocol.io">Model Context Protocol (MCP)</a> servers. The main components of the MCP integration in Koog are:</p>
+            </span></div>
+        </div>
+      </div>
+<a data-name="-370005060%2FMain%2F0" anchor-label="agents-test" id="-370005060%2FMain%2F0" data-filterable-set=""></a>
+      <div class="table-row table-row_multimodule">
+        <div class="main-subrow ">
+          <div class="w-100"><span class="inline-flex">
+              <div><a href="agents/agents-test/index.html">agents-test</a></div>
+<span class="anchor-wrapper"><span class="anchor-icon" pointing-to="-370005060%2FMain%2F0"></span>
+                <div class="copy-popup-wrapper "><span class="copy-popup-icon"></span><span>Link copied to clipboard</span></div>
+              </span></span></div>
+          <div><span class="brief-comment">
+              <p class="paragraph">Comprehensive testing utilities for AI agents, providing mocking capabilities and validation tools for agent behavior.</p>
+
+ succeeded in 411ms:
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+      
+      
+        <link rel="canonical" href="https://docs.koog.ai/agents/">
+      
+      
+        <link rel="prev" href="../quickstart/">
+      
+      
+        <link rel="next" href="basic-agents/">
+      
+      
+        
+      
+      
+      <link rel="icon" href="../img/favicon.ico">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.7.0">
+    
+    
+      
+        <title>Agents - Koog</title>
+      
+    
+    
+      <link rel="stylesheet" href="../assets/stylesheets/main.618322db.min.css">
+      
+        
+        <link rel="stylesheet" href="../assets/stylesheets/palette.ab4e12ef.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Roboto:300,300i,400,400i,700,700i%7CRoboto+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Roboto";--md-code-font:"Roboto Mono"}</style>
+      
+    
+    
+      <link rel="stylesheet" href="../stylesheets/extra.css">
+    
+    <script>__md_scope=new URL("..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+<!-- Google Tag Manager -->
+<script>(function(w,d,s,l,i){w[l]=w[l]||[];w[l].push({'gtm.start':
+        new Date().getTime(),event:'gtm.js'});var f=d.getElementsByTagName(s)[0],
+    j=d.createElement(s),dl=l!='dataLayer'?'&l='+l:'';j.async=true;j.src=
+    'https://www.googletagmanager.com/gtm.js?id='+i+dl;f.parentNode.insertBefore(j,f);
+})(window,document,'script','dataLayer','GTM-5P98');</script>
+<!-- End Google Tag Manager -->
+
+  </head>
+  
+  
+    
+    
+      
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="default" data-md-color-primary="black" data-md-color-accent="blue">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#agents" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      <!--overrides original partial https://github.com/squidfunk/mkdocs-material/blob/master/src/templates/partials/header.html -->
+<!--
+  Copyright (c) 2016-2025 Martin Donath <martin.donath@squidfunk.com>
+
+  Permission is hereby granted, free of charge, to any person obtaining a copy
+  of this software and associated documentation files (the "Software"), to
+  deal in the Software without restriction, including without limitation the
+  rights to use, copy, modify, merge, publish, distribute, sublicense, and/or
+  sell copies of the Software, and to permit persons to whom the Software is
+  furnished to do so, subject to the following conditions:
+
+  The above copyright notice and this permission notice shall be included in
+  all copies or substantial portions of the Software.
+
+  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+  IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+  FITNESS FOR A PARTICULAR PURPOSE AND NON-INFRINGEMENT. IN NO EVENT SHALL THE
+  AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+  LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+  FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
+  IN THE SOFTWARE.
+-->
+
+<!-- Determine classes -->
+
+
+
+
+
+<!-- Header -->
+<header class="md-header md-header--shadow md-header--lifted" data-md-component="header">
+    <nav
+ 
+100 87808  100 87808    0     0   193k      0 --:--:-- --:--:-- --:--:--  194k
+           class="md-header__inner md-grid"
+            aria-label="Header"
+    >
+
+        <!-- Link to home -->
+        <a
+                href=".."
+                title="Koog"
+                class="md-header__button md-logo"
+                aria-label="Koog"
+                data-md-component="logo"
+        >
+            
+  <img src="../img/favicon.ico" alt="logo">
+
+        </a>
+
+        <!-- Button to open drawer -->
+        <label class="md-header__button md-icon" for="__drawer">
+            
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+        </label>
+
+        <!-- Header title -->
+        <div class="md-header__title" data-md-component="header-title">
+            <div class="md-header__ellipsis">
+                <div class="md-header__topic">
+          <span class="md-ellipsis">
+            Koog
+          </span>
+                </div>
+                <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              Agents
+            
+          </span>
+                </div>
+            </div>
+        </div>
+
+        <!-- Color palette toggle -->
+        
+        
+        <form class="md-header__option" data-md-component="palette">
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="" data-md-color-scheme="default" data-md-color-primary="black" data-md-color-accent="blue"  aria-label="Switch to dark mode"  type="radio" name="__palette" id="__palette_0">
+    
+      <label class="md-header__button md-icon" title="Switch to dark mode" for="__palette_1" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M17 7H7a5 5 0 0 0-5 5 5 5 0 0 0 5 5h10a5 5 0 0 0 5-5 5 5 0 0 0-5-5m0 8a3 3 0 0 1-3-3 3 3 0 0 1 3-3 3 3 0 0 1 3 3 3 3 0 0 1-3 3"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="" data-md-color-scheme="slate" data-md-color-primary="black" data-md-color-accent="blue"  aria-label="Switch to light mode"  type="radio" name="__palette" id="__palette_1">
+    
+      <label class="md-header__button md-icon" title="Switch to light mode" for="__palette_0" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M17 6H7c-3.31 0-6 2.69-6 6s2.69 6 6 6h10c3.31 0 6-2.69 6-6s-2.69-6-6-6m0 10H7c-2.21 0-4-1.79-4-4s1.79-4 4-4h10c2.21 0 4 1.79 4 4s-1.79 4-4 4M7 9c-1.66 0-3 1.34-3 3s1.34 3 3 3 3-1.34 3-3-1.34-3-3-3"/></svg>
+      </label>
+    
+  
+</form>
+        
+        
+
+        <!-- User preference: color palette -->
+        
+        <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+        
+
+        <!-- Site language selector -->
+        
+
+        <!-- Button to open search modal -->
+        
+        
+
+        <!-- Check if search is actually enabled - see https://t.ly/DT_0V -->
+        
+        <label class="md-header__button md-icon" for="__search">
+            
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+
+        <!-- Search interface -->
+
+ succeeded in 528ms:
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+      
+      
+        <link rel="canonical" href="https://docs.koog.ai/structured-output/">
+      
+      
+        <link rel="prev" href="../agent-events/">
+      
+      
+        <link rel="next" href="../streaming-api/">
+      
+      
+        
+      
+      
+      <link rel="icon" href="../img/favicon.ico">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.7.0">
+    
+    
+      
+        <title>Structured output - Koog</title>
+      
+    
+    
+      <link rel="stylesheet" href="../assets/stylesheets/main.618322db.min.css">
+      
+        
+        <link rel="stylesheet" href="../assets/stylesheets/palette.ab4e12ef.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Roboto:300,300i,400,400i,700,700i%7CRoboto+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Roboto";--md-code-font:"Roboto Mono"}</style>
+      
+    
+    
+      <link rel="stylesheet" href="../stylesheets/extra.css">
+    
+    <script>__md_scope=new URL("..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+<!-- Google Tag Manager -->
+<script>(function(w,d,s,l,i){w[l]=w[l]||[];w[l].push({'gtm.start':
+        new Date().getTime(),event:'gtm.js'});var f=d.getElementsByTagName(s)[0],
+    j=d.createElement(s),dl=l!='dataLayer'?'&l='+l:'';j.async=true;j.src=
+    'https://www.googletagmanager.com/gtm.js?id='+i+dl;f.parentNode.insertBefore(j,f);
+})(window,document,'script','dataLayer','GTM-5P98');</script>
+<!-- End Google Tag Manager -->
+
+  </head>
+  
+  
+    
+    
+      
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="default" data-md-color-primary="black" data-md-color-accent="blue">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#structured-output" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      <!--overrides original partial https://github.com/squidfunk/mkdocs-material/blob/master/src/templates/partials/header.html -->
+<!--
+  Copyright (c) 2016-2025 Martin Donath <martin.donath@squidfunk.com>
+
+  Permission is hereby granted, free of charge, to any person obtaining a copy
+  of this software and associated documentation files (the "Software"), to
+  deal in the Software without restriction, including without limitation the
+  rights to use, copy, modify, merge, publish, distribute, sublicense, and/or
+  sell copies of the Software, and to permit persons to whom the Software is
+  furnished to do so, subject to the following conditions:
+
+  The above copyright notice and this permission notice shall be included in
+  all copies or substantial portions of the Software.
+
+  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+  IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+  FITNESS FOR A PARTICULAR PURPOSE AND NON-INFRINGEMENT. IN NO EVENT SHALL THE
+  AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+  LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+  FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
+  IN THE SOFTWARE.
+-->
+
+<!-- Determine classes -->
+
+
+
+
+
+<!-- Header -->
+<header class="md-header md-header--shadow md-header--lifted"
+ 43  174k   43 77965    0     0   165k      0  0:00:01 --:--:--  0:00:01  165k
+100  174k  100  174k    0     0   344k      0 --:--:-- --:--:-- --:--:--  344k
+ data-md-component="header">
+    <nav
+            class="md-header__inner md-grid"
+            aria-label="Header"
+    >
+
+        <!-- Link to home -->
+        <a
+                href=".."
+                title="Koog"
+                class="md-header__button md-logo"
+                aria-label="Koog"
+                data-md-component="logo"
+        >
+            
+  <img src="../img/favicon.ico" alt="logo">
+
+        </a>
+
+        <!-- Button to open drawer -->
+        <label class="md-header__button md-icon" for="__drawer">
+            
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+        </label>
+
+        <!-- Header title -->
+        <div class="md-header__title" data-md-component="header-title">
+            <div class="md-header__ellipsis">
+                <div class="md-header__topic">
+          <span class="md-ellipsis">
+            Koog
+          </span>
+                </div>
+                <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              Structured output
+            
+          </span>
+                </div>
+            </div>
+        </div>
+
+        <!-- Color palette toggle -->
+        
+        
+        <form class="md-header__option" data-md-component="palette">
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="" data-md-color-scheme="default" data-md-color-primary="black" data-md-color-accent="blue"  aria-label="Switch to dark mode"  type="radio" name="__palette" id="__palette_0">
+    
+      <label class="md-header__button md-icon" title="Switch to dark mode" for="__palette_1" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M17 7H7a5 5 0 0 0-5 5 5 5 0 0 0 5 5h10a5 5 0 0 0 5-5 5 5 0 0 0-5-5m0 8a3 3 0 0 1-3-3 3 3 0 0 1 3-3 3 3 0 0 1 3 3 3 3 0 0 1-3 3"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="" data-md-color-scheme="slate" data-md-color-primary="black" data-md-color-accent="blue"  aria-label="Switch to light mode"  type="radio" name="__palette" id="__palette_1">
+    
+      <label class="md-header__button md-icon" title="Switch to light mode" for="__palette_0" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M17 6H7c-3.31 0-6 2.69-6 6s2.69 6 6 6h10c3.31 0 6-2.69 6-6s-2.69-6-6-6m0 10H7c-2.21 0-4-1.79-4-4s1.79-4 4-4h10c2.21 0 4 1.79 4 4s-1.79 4-4 4M7 9c-1.66 0-3 1.34-3 3s1.34 3 3 3 3-1.34 3-3-1.34-3-3-3"/></svg>
+      </label>
+    
+  
+</form>
+        
+        
+
+        <!-- User preference: color palette -->
+        
+        <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+        
+
+        <!-- Site language selector -->
+        
+
+        <!-- Button to open search modal -->
+        
+        
+
+        <!-- Check if search is actually enabled - see https://t.ly/DT_0V -->
+        
+        <label class="md-header__button md-icon" for="__search">
+            
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+
+        <!-- Search interface -->
+
+codex
+The API index is enough to navigate, but not enough to code from safely. I’m extracting the exact symbol pages for the graph DSL and `GraphAIAgent` types, then I’ll write the Kotlin files.
+exec
+/bin/bash -lc 'curl -L --max-time 20 https://api.koog.ai/scripts/searchData.js | rg -n "GraphAIAgent|nodeLLMRequestStructured|FeatureContext|AIAgent"' in /workspace/koog-bench
+exec
+/bin/bash -lc 'curl -L --max-time 20 https://api.koog.ai/scripts/navigation-pane.json | rg -n "GraphAIAgent|nodeLLMRequestStructured|FeatureContext|strategy"' in /workspace/koog-bench
+ exited 1 in 392ms:
+
+100  9379  100  9379    0     0  28078      0 --:--:-- --:--:-- --:--:-- 28421
+
+ exited 1 in 404ms:
+
+100  9379  100  9379    0     0  30447      0 --:--:-- --:--:-- --:--:-- 30550
+
+exec
+/bin/bash -lc "curl -L --max-time 20 https://api.koog.ai/scripts/navigation-pane.json | sed -n '1,220p'" in /workspace/koog-bench
+exec
+/bin/bash -lc "curl -L --max-time 20 https://api.koog.ai/scripts/searchData.js | sed -n '1,220p'" in /workspace/koog-bench
+ succeeded in 246ms:
+
+100  9379  100  9<!DOCTYPE html>
+<html>
+  <head>
+    <meta http-equiv="Content-type" content="text/html; charset=utf-8">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; connect-src 'self'">
+    <title>Page not found &middot; GitHub Pages</title>
+    <style type="text/css" media="screen">
+      body {
+        background-color: #f1f1f1;
+        margin: 0;
+        font-family: "Helvetica Neue", Helvetica, Arial, sans-serif;
+      }
+
+      .container { margin: 50px auto 40px auto; width: 600px; text-align: center; }
+
+      a { color: #4183c4; text-decoration: none; }
+      a:hover { text-decoration: underline; }
+
+      h1 { width: 800px; position:relative; left: -100px; letter-spacing: -1px; line-height: 60px; font-size: 60px; font-weight: 100; margin: 0px 0 50px 0; text-shadow: 0 1px 0 #fff; }
+      p { color: rgba(0, 0, 0, 0.5); margin: 20px 0; line-height: 1.6; }
+
+      ul { list-style: none; margin: 25px 0; padding: 0; }
+      li { display: table-cell; font-weight: bold; width: 1%; }
+
+      .logo { display: inline-block; margin-top: 35px; }
+      .logo-img-2x { display: none; }
+      @media
+      only screen and (-webkit-min-device-pixel-ratio: 2),
+      only screen and (   min--moz-device-pixel-ratio: 2),
+      only screen and (     -o-min-device-pixel-ratio: 2/1),
+      only screen and (        min-device-pixel-ratio: 2),
+      only screen and (                min-resolution: 192dpi),
+      only screen and (                min-resolution: 2dppx) {
+        .logo-img-1x { display: none; }
+        .logo-img-2x { display: inline-block; }
+      }
+
+      #suggestions {
+        margin-top: 35px;
+        color: #ccc;
+      }
+      #suggestions a {
+        color: #666666;
+        font-weight: 200;
+        font-size: 14px;
+        margin: 0 10px;
+      }
+
+    </style>
+  </head>
+  <body>
+
+    <div class="container">
+
+      <h1>404</h1>
+      <p><strong>File not found</strong></p>
+
+      <p>
+        The site configured at this address does not
+        contain the requested file.
+      </p>
+
+      <p>
+        If this is your site, make sure that the filename case matches the URL
+        as well as any file permissions.<br>
+        For root URLs (like <code>http://example.com/</code>) you must provide an
+        <code>index.html</code> file.
+      </p>
+
+      <p>
+        <a href="https://help.github.com/pages/">Read the full documentation</a>
+        for more information about using <strong>GitHub Pages</strong>.
+      </p>
+
+      <div id="suggestions">
+        <a href="https://githubstatus.com">GitHub Status</a> &mdash;
+        <a href="https://twitter.com/githubstatus">@githubstatus</a>
+      </div>
+
+      <a href="/" class="logo logo-img-1x">
+        <img width="32" height="32" title="" alt="" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAAAGXRFWHRTb2Z0d2FyZQBBZG9iZSBJbWFnZVJlYWR5ccllPAAAAyRpVFh0WE1MOmNvbS5hZG9iZS54bXAAAAAAADw/eHBhY2tldCBiZWdpbj0i77u/IiBpZD0iVzVNME1wQ2VoaUh6cmVTek5UY3prYzlkIj8+IDx4OnhtcG1ldGEgeG1sbnM6eD0iYWRvYmU6bnM6bWV0YS8iIHg6eG1wdGs9IkFkb2JlIFhNUCBDb3JlIDUuMy1jMDExIDY2LjE0NTY2MSwgMjAxMi8wMi8wNi0xNDo1NjoyNyAgICAgICAgIj4gPHJkZjpSREYgeG1sbnM6cmRmPSJodHRwOi8vd3d3LnczLm9yZy8xOTk5LzAyLzIyLXJkZi1zeW50YXgtbnMjIj4gPHJkZjpEZXNjcmlwdGlvbiByZGY6YWJvdXQ9IiIgeG1sbnM6eG1wPSJodHRwOi8vbnMuYWRvYmUuY29tL3hhcC8xLjAvIiB4bWxuczp4bXBNTT0iaHR0cDovL25zLmFkb2JlLmNvbS94YXAvMS4wL21tLyIgeG1sbnM6c3RSZWY9Imh0dHA6Ly9ucy5hZG9iZS5jb20veGFwLzEuMC9zVHlwZS9SZXNvdXJjZVJlZiMiIHhtcDpDcmVhdG9yVG9vbD0iQWRvYmUgUGhvdG9zaG9wIENTNiAoTWFjaW50b3NoKSIgeG1wTU06SW5zdGFuY2VJRD0ieG1wLmlpZDpFMTZCRDY3REIzRjAxMUUyQUQzREIxQzRENUFFNUM5NiIgeG1wTU06RG9jdW1lbnRJRD0ieG1wLmRpZDpFMTZCRDY3RUIzRjAxMUUyQUQzREIxQzRENUFFNUM5NiI+IDx4bXBNTTpEZXJpdmVkRnJvbSBzdFJlZjppbnN0YW5jZUlEPSJ4bXAuaWlkOkUxNkJENjdCQjNGMDExRTJBRDNEQjFDNEQ1QUU1Qzk2IiBzdFJlZjpkb2N1bWVudElEPSJ4bXAuZGlkOkUxNkJENjdDQjNGMDExRTJBRDNEQjFDNEQ1QUU1Qzk2Ii8+IDwvcmRmOkRlc2NyaXB0aW9uPiA8L3JkZjpSREY+IDwveDp4bXBtZXRhPiA8P3hwYWNrZXQgZW5kPSJyIj8+SM9MCAAAA+5JREFUeNrEV11Ik1EY3s4+ddOp29Q5b0opCgKFsoKoi5Kg6CIhuwi6zLJLoYLopq4qsKKgi4i6CYIoU/q5iDAKs6syoS76IR379    0     0  33181      0 --:--:-- --:--:-- --:--:-- 33258
+WtyJ+p7cdt7sf1PGOD+e0c3dygAx/67ZzzPM95/877GYdHRg3ZjMXFxepQKNS6sLCwJxqNNuFpiMfjVs4ZjUa/pmmjeD6VlJS8NpvNT4QQ7mxwjSsJiEQim/1+/9lgMHgIr5ohuxG1WCw9Vqv1clFR0dCqBODElV6v90ogEDjGdYbVjXhpaendioqK07CIR7ZAqE49PT09BPL2PMgTByQGsYiZlQD4uMXtdr+JxWINhgINYhGT2MsKgMrm2dnZXgRXhaHAg5jEJodUAHxux4LudHJE9RdEdA+i3Juz7bGHe4mhE9FNrgwBCLirMFV9Okh5eflFh8PR5nK5nDabrR2BNJlKO0T35+Li4n4+/J+/JQCxhmu5h3uJoXNHPbmWZAHMshWB8l5/ipqammaAf0zPDDx1ONV3vurdidqwAQL+pEc8sLcAe1CCvQ3YHxIW8Pl85xSWNC1hADDIv0rIE/o4J0k3kww4xSlwIhcq3EFFOm7KN/hUGOQkt0CFa5WpNJlMvxBEz/IVQAxg/ZRZl9wiHA63yDYieM7DnLP5CiAGsC7I5sgtYKJGWe2A8seFqgFJrJjEPY1Cn3pJ8/9W1e5VWsFDTEmFrBcoDhZJEQkXuhICMyKpjhahqN21hRYATKfUOlDmkygrR4o4C0VOLGJKrOITKB4jijzdXygBKixyC5TDQdnk/Pz8qRw6oOWGlsTKGOQW6OH6FBWsyePxdOXLTgxiyebILZCjz+GLgMIKnXNzc49YMlcRdHXcSwxFVgTInQhC9G33UhNoJLuqq6t345p9y3eUy8OTk5PjAHuI9uo4b07FBaOhsu0A4Unc+T1TU1Nj3KsSSE5yJ65jqF2DDd8QqWYmAZrIM2VlZTdnZmb6AbpdV9V6ec9znf5Q7HjYumdRE0JOp3MjitO4SFa+cZz8Umqe3TCbSLvdfkR/kWDdNQl5InuTcysOcpFT35ZrbBxx4p3JAHlZVVW1D/634VRt+FvLBgK/v5LV9WS+10xMTEwtRw7XvqOL+e2Q8V3AYIOIAXQ26/heWVnZCVfcyKHg2CBgTpmPmjYM8l24GyaUHyaIh7XwfR9ErE8qHoDfn2LTNAVC0HX6MFcBIP8Bi+6F6cdW/DICkANRfx99fEYFQ7Nph5i/uQiA214gno7K+guhaiKg9gC62+M8eR7XsBsYJ4ilam60Fb7r7uAj8wFyuwM1oIOWgfmDy6RXEEQzJMPe23DXrVS7rtyD3Df8z/FPgAEAzWU5Ku59ZAUAAAAASUVORK5CYII=">
+      </a>
+
+      <a href="/" class="logo logo-img-2x">
+        <img width="32" height="32" title="" alt="" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAYAAACqaXHeAAAAGXRFWHRTb2Z0d2FyZQBBZG9iZSBJbWFnZVJlYWR5ccllPAAAAyRpVFh0WE1MOmNvbS5hZG9iZS54bXAAAAAAADw/eHBhY2tldCBiZWdpbj0i77u/IiBpZD0iVzVNME1wQ2VoaUh6cmVTek5UY3prYzlkIj8+IDx4OnhtcG1ldGEgeG1sbnM6eD0iYWRvYmU6bnM6bWV0YS8iIHg6eG1wdGs9IkFkb2JlIFhNUCBDb3JlIDUuMy1jMDExIDY2LjE0NTY2MSwgMjAxMi8wMi8wNi0xNDo1NjoyNyAgICAgICAgIj4gPHJkZjpSREYgeG1sbnM6cmRmPSJodHRwOi8vd3d3LnczLm9yZy8xOTk5LzAyLzIyLXJkZi1zeW50YXgtbnMjIj4gPHJkZjpEZXNjcmlwdGlvbiByZGY6YWJvdXQ9IiIgeG1sbnM6eG1wPSJodHRwOi8vbnMuYWRvYmUuY29tL3hhcC8xLjAvIiB4bWxuczp4bXBNTT0iaHR0cDovL25zLmFkb2JlLmNvbS94YXAvMS4wL21tLyIgeG1sbnM6c3RSZWY9Imh0dHA6Ly9ucy5hZG9iZS5jb20veGFwLzEuMC9zVHlwZS9SZXNvdXJjZVJlZiMiIHhtcDpDcmVhdG9yVG9vbD0iQWRvYmUgUGhvdG9zaG9wIENTNiAoTWFjaW50b3NoKSIgeG1wTU06SW5zdGFuY2VJRD0ieG1wLmlpZDpEQUM1QkUxRUI0MUMxMUUyQUQzREIxQzRENUFFNUM5NiIgeG1wTU06RG9jdW1lbnRJRD0ieG1wLmRpZDpEQUM1QkUxRkI0MUMxMUUyQUQzREIxQzRENUFFNUM5NiI+IDx4bXBNTTpEZXJpdmVkRnJvbSBzdFJlZjppbnN0YW5jZUlEPSJ4bXAuaWlkOkUxNkJENjdGQjNGMDExRTJBRDNEQjFDNEQ1QUU1Qzk2IiBzdFJlZjpkb2N1bWVudElEPSJ4bXAuZGlkOkUxNkJENjgwQjNGMDExRTJBRDNEQjFDNEQ1QUU1Qzk2Ii8+IDwvcmRmOkRlc2NyaXB0aW9uPiA8L3JkZjpSREY+IDwveDp4bXBtZXRhPiA8P3hwYWNrZXQgZW5kPSJyIj8+hfPRaQAAB6lJREFUeNrsW2mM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">
+      </a>
+    </div>
+  </body>
+</html>
+
+ succeeded in 256ms:
+
+100  9379  100  9379    0   <!DOCTYPE html>
+<html>
+  <head>
+    <meta http-equiv="Content-type" content="text/html; charset=utf-8">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; connect-src 'self'">
+    <title>Page not found &middot; GitHub Pages</title>
+    <style type="text/css" media="screen">
+      body {
+        background-color: #f1f1f1;
+        margin: 0;
+        font-family: "Helvetica Neue", Helvetica, Arial, sans-serif;
+      }
+
+      .container { margin: 50px auto 40px auto; width: 600px; text-align: center; }
+
+      a { color: #4183c4; text-decoration: none; }
+      a:hover { text-decoration: underline; }
+
+      h1 { width: 800px; position:relative; left: -100px; letter-spacing: -1px; line-height: 60px; font-size: 60px; font-weight: 100; margin: 0px 0 50px 0; text-shadow: 0 1px 0 #fff; }
+      p { color: rgba(0, 0, 0, 0.5); margin: 20px 0; line-height: 1.6; }
+
+      ul { list-style: none; margin: 25px 0; padding: 0; }
+      li { display: table-cell; font-weight: bold; width: 1%; }
+
+      .logo { display: inline-block; margin-top: 35px; }
+      .logo-img-2x { display: none; }
+      @media
+      only screen and (-webkit-min-device-pixel-ratio: 2),
+      only screen and (   min--moz-device-pixel-ratio: 2),
+      only screen and (     -o-min-device-pixel-ratio: 2/1),
+      only screen and (        min-device-pixel-ratio: 2),
+      only screen and (                min-resolution: 192dpi),
+      only screen and (                min-resolution: 2dppx) {
+        .logo-img-1x { display: none; }
+        .logo-img-2x { display: inline-block; }
+      }
+
+      #suggestions {
+        margin-top: 35px;
+        color: #ccc;
+      }
+      #suggestions a {
+        color: #666666;
+        font-weight: 200;
+        font-size: 14px;
+        margin: 0 10px;
+      }
+
+    </style>
+  </head>
+  <body>
+
+    <div class="container">
+
+      <h1>404</h1>
+      <p><strong>File not found</strong></p>
+
+      <p>
+        The site configured at this address does not
+        contain the requested file.
+      </p>
+
+      <p>
+        If this is your site, make sure that the filename case matches the URL
+        as well as any file permissions.<br>
+        For root URLs (like <code>http://example.com/</code>) you must provide an
+        <code>index.html</code> file.
+      </p>
+
+      <p>
+        <a href="https://help.github.com/pages/">Read the full documentation</a>
+        for more information about using <strong>GitHub Pages</strong>.
+      </p>
+
+      <div id="suggestions">
+        <a href="https://githubstatus.com">GitHub Status</a> &mdash;
+        <a href="https://twitter.com/githubstatus">@githubstatus</a>
+      </div>
+
+      <a href="/" class="logo logo-img-1x">
+        <img width="32" height="32" title="" alt="" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAAAGXRFWHRTb2Z0d2FyZQBBZG9iZSBJbWFnZVJlYWR5ccllPAAAAyRpVFh0WE1MOmNvbS5hZG9iZS54bXAAAAAAADw/eHBhY2tldCBiZWdpbj0i77u/IiBpZD0iVzVNME1wQ2VoaUh6cmVTek5UY3prYzlkIj8+IDx4OnhtcG1ldGEgeG1sbnM6eD0iYWRvYmU6bnM6bWV0YS8iIHg6eG1wdGs9IkFkb2JlIFhNUCBDb3JlIDUuMy1jMDExIDY2LjE0NTY2MSwgMjAxMi8wMi8wNi0xNDo1NjoyNyAgICAgICAgIj4gPHJkZjpSREYgeG1sbnM6cmRmPSJodHRwOi8vd3d3LnczLm9yZy8xOTk5LzAyLzIyLXJkZi1zeW50YXgtbnMjIj4gPHJkZjpEZXNjcmlwdGlvbiByZGY6YWJvdXQ9IiIgeG1sbnM6eG1wPSJodHRwOi8vbnMuYWRvYmUuY29tL3hhcC8xLjAvIiB4bWxuczp4bXBNTT0iaHR0cDovL25zLmFkb2JlLmNvbS94YXAvMS4wL21tLyIgeG1sbnM6c3RSZWY9Imh0dHA6Ly9ucy5hZG9iZS5jb20veGFwLzEuMC9zVHlwZS9SZXNvdXJjZVJlZiMiIHhtcDpDcmVhdG9yVG9vbD0iQWRvYmUgUGhvdG9zaG9wIENTNiAoTWFjaW50b3NoKSIgeG1wTU06SW5zdGFuY2VJRD0ieG1wLmlpZDpFMTZCRDY3REIzRjAxMUUyQUQzREIxQzRENUFFNUM5NiIgeG1wTU06RG9jdW1lbnRJRD0ieG1wLmRpZDpFMTZCRDY3RUIzRjAxMUUyQUQzREIxQzRENUFFNUM5NiI+IDx4bXBNTTpEZXJpdmVkRnJvbSBzdFJlZjppbnN0YW5jZUlEPSJ4bXAuaWlkOkUxNkJENjdCQjNGMDExRTJBRDNEQjFDNEQ1QUU1Qzk2IiBzdFJlZjpkb2N1bWVudElEPSJ4bXAuZGlkOkUxNkJENjdDQjNGMDExRTJBRDNEQjFDNEQ1QUU1Qzk2Ii8+IDwvcmRmOkRlc2NyaXB0aW9uPiA8L3JkZjpSREY+IDwveDp4bXBtZXRhPiA8P3hwYWNrZXQgZW5kPSJyIj8+SM9MCAAAA+5JREFUeNrEV11Ik1EY3s4+ddOp29Q5b0opCgKFsoKoi5Kg6CIhuwi6zLJLoYLopq4qsKKgi4i6CYIoU/q5iDAKs6syoS76IR  0  31646      0 --:--:-- --:--:-- --:--:-- 31685
+WtyJ+p7cdt7sf1PGOD+e0c3dygAx/67ZzzPM95/877GYdHRg3ZjMXFxepQKNS6sLCwJxqNNuFpiMfjVs4ZjUa/pmmjeD6VlJS8NpvNT4QQ7mxwjSsJiEQim/1+/9lgMHgIr5ohuxG1WCw9Vqv1clFR0dCqBODElV6v90ogEDjGdYbVjXhpaendioqK07CIR7ZAqE49PT09BPL2PMgTByQGsYiZlQD4uMXtdr+JxWINhgINYhGT2MsKgMrm2dnZXgRXhaHAg5jEJodUAHxux4LudHJE9RdEdA+i3Juz7bGHe4mhE9FNrgwBCLirMFV9Okh5eflFh8PR5nK5nDabrR2BNJlKO0T35+Li4n4+/J+/JQCxhmu5h3uJoXNHPbmWZAHMshWB8l5/ipqammaAf0zPDDx1ONV3vurdidqwAQL+pEc8sLcAe1CCvQ3YHxIW8Pl85xSWNC1hADDIv0rIE/o4J0k3kww4xSlwIhcq3EFFOm7KN/hUGOQkt0CFa5WpNJlMvxBEz/IVQAxg/ZRZl9wiHA63yDYieM7DnLP5CiAGsC7I5sgtYKJGWe2A8seFqgFJrJjEPY1Cn3pJ8/9W1e5VWsFDTEmFrBcoDhZJEQkXuhICMyKpjhahqN21hRYATKfUOlDmkygrR4o4C0VOLGJKrOITKB4jijzdXygBKixyC5TDQdnk/Pz8qRw6oOWGlsTKGOQW6OH6FBWsyePxdOXLTgxiyebILZCjz+GLgMIKnXNzc49YMlcRdHXcSwxFVgTInQhC9G33UhNoJLuqq6t345p9y3eUy8OTk5PjAHuI9uo4b07FBaOhsu0A4Unc+T1TU1Nj3KsSSE5yJ65jqF2DDd8QqWYmAZrIM2VlZTdnZmb6AbpdV9V6ec9znf5Q7HjYumdRE0JOp3MjitO4SFa+cZz8Umqe3TCbSLvdfkR/kWDdNQl5InuTcysOcpFT35ZrbBxx4p3JAHlZVVW1D/634VRt+FvLBgK/v5LV9WS+10xMTEwtRw7XvqOL+e2Q8V3AYIOIAXQ26/heWVnZCVfcyKHg2CBgTpmPmjYM8l24GyaUHyaIh7XwfR9ErE8qHoDfn2LTNAVC0HX6MFcBIP8Bi+6F6cdW/DICkANRfx99fEYFQ7Nph5i/uQiA214gno7K+guhaiKg9gC62+M8eR7XsBsYJ4ilam60Fb7r7uAj8wFyuwM1oIOWgfmDy6RXEEQzJMPe23DXrVS7rtyD3Df8z/FPgAEAzWU5Ku59ZAUAAAAASUVORK5CYII=">
+      </a>
+
+      <a href="/" class="logo logo-img-2x">
+        <img width="32" height="32" title="" alt="" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAYAAACqaXHeAAAAGXRFWHRTb2Z0d2FyZQBBZG9iZSBJbWFnZVJlYWR5ccllPAAAAyRpVFh0WE1MOmNvbS5hZG9iZS54bXAAAAAAADw/eHBhY2tldCBiZWdpbj0i77u/IiBpZD0iVzVNME1wQ2VoaUh6cmVTek5UY3prYzlkIj8+IDx4OnhtcG1ldGEgeG1sbnM6eD0iYWRvYmU6bnM6bWV0YS8iIHg6eG1wdGs9IkFkb2JlIFhNUCBDb3JlIDUuMy1jMDExIDY2LjE0NTY2MSwgMjAxMi8wMi8wNi0xNDo1NjoyNyAgICAgICAgIj4gPHJkZjpSREYgeG1sbnM6cmRmPSJodHRwOi8vd3d3LnczLm9yZy8xOTk5LzAyLzIyLXJkZi1zeW50YXgtbnMjIj4gPHJkZjpEZXNjcmlwdGlvbiByZGY6YWJvdXQ9IiIgeG1sbnM6eG1wPSJodHRwOi8vbnMuYWRvYmUuY29tL3hhcC8xLjAvIiB4bWxuczp4bXBNTT0iaHR0cDovL25zLmFkb2JlLmNvbS94YXAvMS4wL21tLyIgeG1sbnM6c3RSZWY9Imh0dHA6Ly9ucy5hZG9iZS5jb20veGFwLzEuMC9zVHlwZS9SZXNvdXJjZVJlZiMiIHhtcDpDcmVhdG9yVG9vbD0iQWRvYmUgUGhvdG9zaG9wIENTNiAoTWFjaW50b3NoKSIgeG1wTU06SW5zdGFuY2VJRD0ieG1wLmlpZDpEQUM1QkUxRUI0MUMxMUUyQUQzREIxQzRENUFFNUM5NiIgeG1wTU06RG9jdW1lbnRJRD0ieG1wLmRpZDpEQUM1QkUxRkI0MUMxMUUyQUQzREIxQzRENUFFNUM5NiI+IDx4bXBNTTpEZXJpdmVkRnJvbSBzdFJlZjppbnN0YW5jZUlEPSJ4bXAuaWlkOkUxNkJENjdGQjNGMDExRTJBRDNEQjFDNEQ1QUU1Qzk2IiBzdFJlZjpkb2N1bWVudElEPSJ4bXAuZGlkOkUxNkJENjgwQjNGMDExRTJBRDNEQjFDNEQ1QUU1Qzk2Ii8+IDwvcmRmOkRlc2NyaXB0aW9uPiA8L3JkZjpSREY+IDwveDp4bXBtZXRhPiA8P3hwYWNrZXQgZW5kPSJyIj8+hfPRaQAAB6lJREFUeNrsW2mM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">
+      </a>
+    </div>
+  </body>
+</html>
+
+exec
+/bin/bash -lc "find /workspace/koog-bench -type f \\( -name '*.jar' -o -name '*.klib' \\) | head -n 100" in /workspace/koog-bench
+ succeeded in 0ms:
+exec
+/bin/bash -lc "find / -type f \\( -name '*koog*.jar' -o -name '*koog*sources.jar' \\) 2>/dev/null | head -n 100" in /workspace/koog-bench
+ succeeded in 925ms:
+exec
+/bin/bash -lc "curl -L --max-time 20 https://docs.koog.ai/agents/ | rg -n \"GraphAIAgent|AIAgent\\(|nodeLLMRequestStructured|strategy\\(\"" in /workspace/koog-bench
+exec
+/bin/bash -lc "curl -L --max-time 20 https://docs.koog.ai/structured-output/ | rg -n \"nodeLLMRequestStructured|StructureFixingParser|JsonStructure|StructuredRequest|GraphAIAgent|AIAgent\\(\"" in /workspace/koog-bench
+ exited 1 in 234ms:
+
+100 87808  100 87808    0     0   331k      0 --:--:-- --:--:-- --:--:--  332k
+
+ succeeded in 310ms:
+
+100  174k  100  174k    0     0   552k      0 --:--:-- --:--:-- --:--:--  554k
+4742:import ai.koog.prompt.executor.model.StructureFixingParser
+4774:</span><span id="__span-6-23"><a id="__codelineno-6-23" name="__codelineno-6-23" href="#__codelineno-6-23"></a><span class="w">        </span><span class="n">fixingParser</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">StructureFixingParser</span><span class="p">(</span>
+4817:<td>StructureFixingParser?</td>
+4834:import ai.koog.prompt.executor.model.StructureFixingParser
+4846:</span><span id="__span-7-4"><a id="__codelineno-7-4" name="__codelineno-7-4" href="#__codelineno-7-4"></a><span class="w">        </span><span class="n">fixingParser</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">StructureFixingParser</span><span class="p">(</span>
+4856:<p><strong>StructureFixingParser parameters:</strong>
+4872:import ai.koog.prompt.executor.model.StructureFixingParser
+4880:</span><span id="__span-8-7"><a id="__codelineno-8-7" name="__codelineno-8-7" href="#__codelineno-8-7"></a><span class="w">                </span><span class="n">fixingParser</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">StructureFixingParser</span><span class="p">(</span>
+4901:<p>The node layer provides the highest level of abstraction for structured output in agent workflows. Use <code>nodeLLMRequestStructured</code> to create reusable agent nodes that handle structured data.</p>
+4914:import ai.koog.agents.core.dsl.extension.nodeLLMRequestStructured
+4919:import ai.koog.prompt.executor.model.StructureFixingParser
+4927:</span><span id="__span-9-7"><a id="__codelineno-9-7" name="__codelineno-9-7" href="#__codelineno-9-7"></a><span class="w">    </span><span class="kd">val</span><span class="w"> </span><span class="nv">getWeatherForecast</span><span class="w"> </span><span class="k">by</span><span class="w"> </span><span class="n">nodeLLMRequestStructured</span><span class="o">&lt;</span><span class="n">WeatherForecast</span><span class="o">&gt;</span><span class="p">(</span>
+4930:</span><span id="__span-9-10"><a id="__codelineno-9-10" name="__codelineno-9-10" href="#__codelineno-9-10"></a><span class="w">        </span><span class="n">fixingParser</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">StructureFixingParser</span><span class="p">(</span>
+4974:import ai.koog.prompt.structure.json.JsonStructure
+5010:</span><span id="__span-10-32"><a id="__codelineno-10-32" name="__codelineno-10-32" href="#__codelineno-10-32"></a><span class="w">    </span><span class="kd">val</span><span class="w"> </span><span class="nv">forecastStructure</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">JsonStructure</span><span class="p">.</span><span class="na">create</span><span class="o">&lt;</span><span class="n">SimpleWeatherForecast</span><span class="o">&gt;</span><span class="p">(</span>
+5066:<p>Instead of relying on automatic schema generation, you can create schemas explicitly using <code>JsonStructure.create</code> and configure structured output behavior manually via the <code>StructuredOutput</code> class.</p>
+5067:<p>The key difference is that instead of passing simple parameters like <code>examples</code> and <code>fixingParser</code>, you create a <code>StructuredRequestConfig</code> object that allows fine-grained control over:</p>
+5082:import ai.koog.prompt.structure.StructuredRequest
+5083:import ai.koog.prompt.executor.model.StructureFixingParser
+5084:import ai.koog.prompt.structure.json.JsonStructure
+5090:import ai.koog.prompt.structure.StructuredRequestConfig
+5100:</span><span id="__span-11-2"><a id="__codelineno-11-2" name="__codelineno-11-2" href="#__codelineno-11-2"></a><span class="kd">val</span><span class="w"> </span><span class="nv">genericStructure</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">JsonStructure</span><span class="p">.</span><span class="na">create</span><span class="o">&lt;</span><span class="n">WeatherForecast</span><span class="o">&gt;</span><span class="p">(</span>
+5105:</span><span id="__span-11-7"><a id="__codelineno-11-7" name="__codelineno-11-7" href="#__codelineno-11-7"></a><span class="kd">val</span><span class="w"> </span><span class="nv">openAiStructure</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">JsonStructure</span><span class="p">.</span><span class="na">create</span><span class="o">&lt;</span><span class="n">WeatherForecast</span><span class="o">&gt;</span><span class="p">(</span>
+5110:</span><span id="__span-11-12"><a id="__codelineno-11-12" name="__codelineno-11-12" href="#__codelineno-11-12"></a><span class="kd">val</span><span class="w"> </span><span class="nv">anthropicStructure</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">JsonStructure</span><span class="p">.</span><span class="na">create</span><span class="o">&lt;</span><span class="n">WeatherForecast</span><span class="o">&gt;</span><span class="p">(</span>
+5117:</span><span id="__span-11-19"><a id="__codelineno-11-19" name="__codelineno-11-19" href="#__codelineno-11-19"></a><span class="c1">// The advanced API uses StructuredRequestConfig instead of simple parameters</span>
+5124:</span><span id="__span-11-26"><a id="__codelineno-11-26" name="__codelineno-11-26" href="#__codelineno-11-26"></a><span class="w">    </span><span class="n">config</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">StructuredRequestConfig</span><span class="p">(</span>
+5126:</span><span id="__span-11-28"><a id="__codelineno-11-28" name="__codelineno-11-28" href="#__codelineno-11-28"></a><span class="w">            </span><span class="n">LLMProvider</span><span class="p">.</span><span class="na">OpenAI</span><span class="w"> </span><span class="n">to</span><span class="w"> </span><span class="n">StructuredRequest</span><span class="p">.</span><span class="na">Native</span><span class="p">(</span><span class="n">openAiStructure</span><span class="p">),</span>
+5127:</span><span id="__span-11-29"><a id="__codelineno-11-29" name="__codelineno-11-29" href="#__codelineno-11-29"></a><span class="w">            </span><span class="n">LLMProvider</span><span class="p">.</span><span class="na">Anthropic</span><span class="w"> </span><span class="n">to</span><span class="w"> </span><span class="n">StructuredRequest</span><span class="p">.</span><span class="na">Native</span><span class="p">(</span><span class="n">anthropicStructure</span><span class="p">),</span>
+5129:</span><span id="__span-11-31"><a id="__codelineno-11-31" name="__codelineno-11-31" href="#__codelineno-11-31"></a><span class="w">        </span><span class="n">default</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">StructuredRequest</span><span class="p">.</span><span class="na">Manual</span><span class="p">(</span><span class="n">genericStructure</span><span class="p">)</span>
+5131:</span><span id="__span-11-33"><a id="__codelineno-11-33" name="__codelineno-11-33" href="#__codelineno-11-33"></a><span class="w">    </span><span class="n">fixingParser</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">StructureFixingParser</span><span class="p">(</span>
+5147:<p>The advanced configuration works consistently across all three layers of the <abbr title="Application Programming Interface">API</abbr>. The method names remain the same, only the parameter changes from simple arguments to the more advanced <code>StructuredRequestConfig</code>:</p>
+5149:<li><strong>Prompt executor</strong>: <code>executeStructured(prompt, model, config: StructuredRequestConfig&lt;T&gt;)</code></li>
+5150:<li><strong>Agent <abbr title="Large Language Model">LLM</abbr> context</strong>: <code>requestLLMStructured(config: StructuredRequestConfig&lt;T&gt;)</code></li>
+5151:<li><strong>Node layer</strong>: <code>nodeLLMRequestStructured(config: StructuredRequestConfig&lt;T&gt;)</code></li>
+
+exec
+/bin/bash -lc "curl -L --max-time 20 https://docs.koog.ai/structured-output/ | sed -n '4910,4965p'" in /workspace/koog-bench
+ succeeded in 289ms:
+import ai.koog.agents.core.dsl.builder.strategy
+import ai.koog.agents.core.dsl.builder.node
+import ai.koog.agents.core.dsl.extension.asUserMessage
+import ai.koog.agents.core.dsl.extension.nodeLLMRequest
+import ai.koog.agents.core.dsl.extension.nodeLLMRequestStructured
+import ai.koog.agents.example.exampleStructuredData03.WeatherForecast
+import ai.koog.agents.example.exampleStructuredData06.exampleForecasts
+import ai.koog.prompt.executor.clients.openai.OpenAIModels
+import ai.koog.prompt.structure.StructuredResponse
+import ai.koog.prompt.executor.model.StructureFixingParser
+-->
+<div class="highlight"><pre><span></span><code><span id="__span-9-1"><a id="__codelineno-9-1" name="__codelineno-9-1" href="#__codelineno-9-1"></a><span class="kd">val</span><span class="w"> </span><span class="nv">agentStrategy</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">strategy</span><span class="o">&lt;</span><span class="kt">Unit</span><span class="p">,</span><span class="w"> </span><span class="kt">String</span><span class="o">&gt;</span><span class="p">(</span><span class="s">&quot;weather-forecast&quot;</span><span class="p">)</span><span class="w"> </span><span class="p">{</span>
+</span><span id="__span-9-2"><a id="__codelineno-9-2" name="__codelineno-9-2" href="#__codelineno-9-2"></a><span class="w">    </span><span class="kd">val</span><span class="w"> </span><span class="nv">setup</span><span class="w"> </span><span class="k">by</span><span class="w"> </span><span class="n">node</span><span class="o">&lt;</span><span class="kt">Unit</span><span class="p">,</span><span class="w"> </span><span class="kt">String</span><span class="o">&gt;</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="n">_</span><span class="w"> </span><span class="o">-&gt;</span>
+</span><span id="__span-9-3"><a id="__codelineno-9-3" name="__codelineno-9-3" href="#__codelineno-9-3"></a><span class="w">        </span><span class="s">&quot;Please provide a weather forecast for Amsterdam&quot;</span>
+</span><span id="__span-9-4"><a id="__codelineno-9-4" name="__codelineno-9-4" href="#__codelineno-9-4"></a><span class="w">    </span><span class="p">}</span>
+</span><span id="__span-9-5"><a id="__codelineno-9-5" name="__codelineno-9-5" href="#__codelineno-9-5"></a>
+</span><span id="__span-9-6"><a id="__codelineno-9-6" name="__codelineno-9-6" href="#__codelineno-9-6"></a><span class="w">    </span><span class="c1">// Create a structured output node using delegate syntax</span>
+</span><span id="__span-9-7"><a id="__codelineno-9-7" name="__codelineno-9-7" href="#__codelineno-9-7"></a><span class="w">    </span><span class="kd">val</span><span class="w"> </span><span class="nv">getWeatherForecast</span><span class="w"> </span><span class="k">by</span><span class="w"> </span><span class="n">nodeLLMRequestStructured</span><span class="o">&lt;</span><span class="n">WeatherForecast</span><span class="o">&gt;</span><span class="p">(</span>
+</span><span id="__span-9-8"><a id="__codelineno-9-8" name="__codelineno-9-8" href="#__codelineno-9-8"></a><span class="w">        </span><span class="n">name</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s">&quot;forecast-node&quot;</span><span class="p">,</span>
+</span><span id="__span-9-9"><a id="__codelineno-9-9" name="__codelineno-9-9" href="#__codelineno-9-9"></a><span class="w">        </span><span class="n">examples</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">exampleForecasts</span><span class="p">,</span>
+</span><span id="__span-9-10"><a id="__codelineno-9-10" name="__codelineno-9-10" href="#__codelineno-9-10"></a><span class="w">        </span><span class="n">fixingParser</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">StructureFixingParser</span><span class="p">(</span>
+</span><span id="__span-9-11"><a id="__codelineno-9-11" name="__codelineno-9-11" href="#__codelineno-9-11"></a><span class="w">            </span><span class="n">model</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">OpenAIModels</span><span class="p">.</span><span class="na">Chat</span><span class="p">.</span><span class="na">GPT4o</span><span class="p">,</span>
+</span><span id="__span-9-12"><a id="__codelineno-9-12" name="__codelineno-9-12" href="#__codelineno-9-12"></a><span class="w">            </span><span class="n">retries</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="m">3</span>
+</span><span id="__span-9-13"><a id="__codelineno-9-13" name="__codelineno-9-13" href="#__codelineno-9-13"></a><span class="w">        </span><span class="p">)</span>
+</span><span id="__span-9-14"><a id="__codelineno-9-14" name="__codelineno-9-14" href="#__codelineno-9-14"></a><span class="w">    </span><span class="p">)</span>
+</span><span id="__span-9-15"><a id="__codelineno-9-15" name="__codelineno-9-15" href="#__codelineno-9-15"></a>
+</span><span id="__span-9-16"><a id="__codelineno-9-16" name="__codelineno-9-16" href="#__codelineno-9-16"></a><span class="w">    </span><span class="kd">val</span><span class="w"> </span><span class="nv">processResult</span><span class="w"> </span><span class="k">by</span><span class="w"> </span><span class="n">node</span><span class="o">&lt;</span><span class="n">Result</span><span class="o">&lt;</span><span class="n">StructuredResponse</span><span class="o">&lt;</span><span class="n">WeatherForecast</span><span class="o">&gt;&gt;</span><span class="p">,</span><span class="w"> </span><span class="kt">String</span><span class="o">&gt;</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="n">result</span><span class="w"> </span><span class="o">-&gt;</span>
+</span><span id="__span-9-17"><a id="__codelineno-9-17" name="__codelineno-9-17" href="#__codelineno-9-17"></a><span class="w">        </span><span class="k">when</span><span class="w"> </span><span class="p">{</span>
+</span><span id="__span-9-18"><a id="__codelineno-9-18" name="__codelineno-9-18" href="#__codelineno-9-18"></a><span class="w">            </span><span class="n">result</span><span class="p">.</span><span class="na">isSuccess</span><span class="w"> </span><span class="o">-&gt;</span><span class="w"> </span><span class="p">{</span>
+</span><span id="__span-9-19"><a id="__codelineno-9-19" name="__codelineno-9-19" href="#__codelineno-9-19"></a><span class="w">                </span><span class="kd">val</span><span class="w"> </span><span class="nv">forecast</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">result</span><span class="p">.</span><span class="na">getOrNull</span><span class="p">()</span><span class="o">?.</span><span class="na">data</span>
+</span><span id="__span-9-20"><a id="__codelineno-9-20" name="__codelineno-9-20" href="#__codelineno-9-20"></a><span class="w">                </span><span class="s">&quot;Weather forecast: </span><span class="si">$</span><span class="n">forecast</span><span class="s">&quot;</span>
+</span><span id="__span-9-21"><a id="__codelineno-9-21" name="__codelineno-9-21" href="#__codelineno-9-21"></a><span class="w">            </span><span class="p">}</span>
+</span><span id="__span-9-22"><a id="__codelineno-9-22" name="__codelineno-9-22" href="#__codelineno-9-22"></a><span class="w">            </span><span class="n">result</span><span class="p">.</span><span class="na">isFailure</span><span class="w"> </span><span class="o">-&gt;</span><span class="w"> </span><span class="p">{</span>
+</span><span id="__span-9-23"><a id="__codelineno-9-23" name="__codelineno-9-23" href="#__codelineno-9-23"></a><span class="w">                </span><span class="s">&quot;Failed to get structured forecast: </span><span class="si">${</span><span class="n">result</span><span class="p">.</span><span class="na">exceptionOrNull</span><span class="p">()</span><span class="o">?.</span><span class="na">message</span><span class="si">}</span><span class="s">&quot;</span>
+</span><span id="__span-9-24"><a 
+100  174k  100  174k    0     0   554k      0 --:--:-- --:--:-- --:--:--  556k
+id="__codelineno-9-24" name="__codelineno-9-24" href="#__codelineno-9-24"></a><span class="w">            </span><span class="p">}</span>
+</span><span id="__span-9-25"><a id="__codelineno-9-25" name="__codelineno-9-25" href="#__codelineno-9-25"></a><span class="w">            </span><span class="k">else</span><span class="w"> </span><span class="o">-&gt;</span><span class="w"> </span><span class="s">&quot;Unknown result state&quot;</span>
+</span><span id="__span-9-26"><a id="__codelineno-9-26" name="__codelineno-9-26" href="#__codelineno-9-26"></a><span class="w">        </span><span class="p">}</span>
+</span><span id="__span-9-27"><a id="__codelineno-9-27" name="__codelineno-9-27" href="#__codelineno-9-27"></a><span class="w">    </span><span class="p">}</span>
+</span><span id="__span-9-28"><a id="__codelineno-9-28" name="__codelineno-9-28" href="#__codelineno-9-28"></a>
+</span><span id="__span-9-29"><a id="__codelineno-9-29" name="__codelineno-9-29" href="#__codelineno-9-29"></a><span class="w">    </span><span class="n">edge</span><span class="p">(</span><span class="n">nodeStart</span><span class="w"> </span><span class="n">forwardTo</span><span class="w"> </span><span class="n">setup</span><span class="p">)</span>
+</span><span id="__span-9-30"><a id="__codelineno-9-30" name="__codelineno-9-30" href="#__codelineno-9-30"></a><span class="w">    </span><span class="n">edge</span><span class="p">(</span><span class="n">setup</span><span class="w"> </span><span class="n">forwardTo</span><span class="w"> </span><span class="n">getWeatherForecast</span><span class="w"> </span><span class="n">asUserMessage</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nb">it</span><span class="w"> </span><span class="p">})</span>
+</span><span id="__span-9-31"><a id="__codelineno-9-31" name="__codelineno-9-31" href="#__codelineno-9-31"></a><span class="w">    </span><span class="n">edge</span><span class="p">(</span><span class="n">getWeatherForecast</span><span class="w"> </span><span class="n">forwardTo</span><span class="w"> </span><span class="n">processResult</span><span class="p">)</span>
+</span><span id="__span-9-32"><a id="__codelineno-9-32" name="__codelineno-9-32" href="#__codelineno-9-32"></a><span class="w">    </span><span class="n">edge</span><span class="p">(</span><span class="n">processResult</span><span class="w"> </span><span class="n">forwardTo</span><span class="w"> </span><span class="n">nodeFinish</span><span class="p">)</span>
+</span><span id="__span-9-33"><a id="__codelineno-9-33" name="__codelineno-9-33" href="#__codelineno-9-33"></a><span class="p">}</span>
+</span></code></pre></div>
+<!--- KNIT example-structured-data-10.kt -->
+
+<h4 id="full-code-sample">Full code sample</h4>
+<p>Here is a full example of using the Structured Output <abbr title="Application Programming Interface">API</abbr>:</p>
+<!--- INCLUDE
+import ai.koog.agents.core.agent.AIAgent
+import ai.koog.agents.core.agent.config.AIAgentConfig
+import ai.koog.agents.core.dsl.builder.forwardTo
+import ai.koog.agents.core.dsl.builder.strategy
+import ai.koog.agents.core.dsl.builder.node
+import ai.koog.agents.core.dsl.extension.asUserMessage
+
+exec
+/bin/bash -lc 'curl -L --max-time 20 https://docs.koog.ai/agents/ | rg -n "GraphAIAgent"' in /workspace/koog-bench
+exec
+/bin/bash -lc 'curl -L --max-time 20 https://docs.koog.ai/structured-output/ | rg -n "GraphAIAgent"' in /workspace/koog-bench
+exec
+/bin/bash -lc 'curl -L --max-time 20 https://api.koog.ai/index.html | rg -n "GraphAIAgent|FeatureContext|AIAgent"' in /workspace/koog-bench
+ exited 1 in 231ms:
+
+100 87808  100 87808    0     0   319k      0 --:--:-- --:--:-- --:--:--  319k
+
+ exited 1 in 289ms:
+
+100  174k  100  174k    0     0   531k      0 --:--:-- --:--:-- --:--:--  532k
+
+ exited 1 in 338ms:
+
+100 48349  100 48349    0     0   125k      0 --:--:-- --:--:-- --:--:--  125k
+
+web search: 
+web search: site:api.koog.ai GraphAIAgent FeatureContext koog 0.8.0
+web search: 
+web search: site:api.koog.ai/agents/agents-core "GraphAIAgent" "class GraphAIAgent"
+web search: 
+web search: site:api.koog.ai "LLMDescription" koog api
+codex
+I have enough API shape to edit safely. I’m adding the task package with the required serializable schema plus a small graph strategy: request structuring prompt, invoke `nodeLLMRequestStructured`, unwrap `StructuredResponse`, and install the provided extra features on the returned agent.
+apply patch
+patch: completed
+/workspace/koog-bench/tasks/08-structured-weather/submission/src/main/kotlin/koogbench/task08/WeatherAgent.kt
+diff --git a//workspace/koog-bench/tasks/08-structured-weather/submission/src/main/kotlin/koogbench/task08/WeatherAgent.kt b//workspace/koog-bench/tasks/08-structured-weather/submission/src/main/kotlin/koogbench/task08/WeatherAgent.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..f2c991cf7f72dec8b5cf4bad3ae4675c49ffd94d
+--- /dev/null
++++ b//workspace/koog-bench/tasks/08-structured-weather/submission/src/main/kotlin/koogbench/task08/WeatherAgent.kt
+@@ -0,0 +1,103 @@
++package koogbench.task08
++
++import ai.koog.agents.core.agent.AIAgent
++import ai.koog.agents.core.agent.GraphAIAgent
++import ai.koog.agents.core.dsl.builder.forwardTo
++import ai.koog.agents.core.dsl.builder.node
++import ai.koog.agents.core.dsl.builder.strategy
++import ai.koog.agents.core.dsl.extension.asUserMessage
++import ai.koog.agents.core.dsl.extension.nodeLLMRequestStructured
++import ai.koog.agents.core.tools.annotations.LLMDescription
++import ai.koog.prompt.executor.clients.openai.OpenAIModels
++import ai.koog.prompt.executor.model.PromptExecutor
++import ai.koog.prompt.structure.StructuredResponse
++import kotlinx.serialization.SerialName
++import kotlinx.serialization.Serializable
++
++data class WeatherForecastRequest(val city: String, val country: String)
++
++@Serializable
++@SerialName("WeatherForecast")
++@LLMDescription("Structured weather forecast for a requested city and country.")
++data class WeatherForecast(
++    @property:LLMDescription("Air temperature in whole degrees Celsius.")
++    val temperature: Int,
++    @property:LLMDescription("Short summary of the weather conditions.")
++    val conditions: String = "sunny",
++    @property:LLMDescription("Chance of precipitation as a whole-number percentage, or null if unknown.")
++    val precipitation: Int?,
++    @property:LLMDescription("Latitude and longitude of the requested location.")
++    val latLon: LatLon,
++    @property:LLMDescription("Air-pollution severity at the location.")
++    val pollution: Pollution,
++) {
++    @Serializable
++    @SerialName("LatLon")
++    @LLMDescription("Latitude and longitude coordinates.")
++    data class LatLon(
++        @property:LLMDescription("Latitude in decimal degrees.")
++        val lat: Double,
++        @property:LLMDescription("Longitude in decimal degrees.")
++        val lon: Double,
++    )
++
++    @Serializable
++    @SerialName("Pollution")
++    enum class Pollution { None, Low, Medium, High }
++}
++
++fun buildAgent(
++    executor: PromptExecutor,
++    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
++): AIAgent<WeatherForecastRequest, WeatherForecast> {
++    val agentStrategy = strategy<WeatherForecastRequest, WeatherForecast>("structured-weather-forecast") {
++        val buildPrompt by node<WeatherForecastRequest, String> { request ->
++            """
++            Produce a plausible weather forecast for ${request.city}, ${request.country}.
++            Return only structured weather data for that location.
++            Use whole-number Celsius for temperature.
++            Use a concise conditions string.
++            Set precipitation to a whole-number percentage or null if unknown.
++            Include the city's approximate latitude and longitude.
++            Choose the pollution enum from: None, Low, Medium, High.
++            """.trimIndent()
++        }
++
++        val requestForecast by nodeLLMRequestStructured<WeatherForecast>(
++            name = "request-weather-forecast",
++            examples = listOf(
++                WeatherForecast(
++                    temperature = 21,
++                    conditions = "partly cloudy",
++                    precipitation = 20,
++                    latLon = WeatherForecast.LatLon(52.3676, 4.9041),
++                    pollution = WeatherForecast.Pollution.Low,
++                )
++            ),
++        )
++
++        val unwrapForecast by node<Result<StructuredResponse<WeatherForecast>>, WeatherForecast> { result ->
++            result.getOrThrow().structure
++        }
++
++        edge(nodeStart forwardTo buildPrompt)
++        edge(buildPrompt forwardTo requestForecast asUserMessage { it })
++        edge(requestForecast forwardTo unwrapForecast)
++        edge(unwrapForecast forwardTo nodeFinish)
++    }
++
++    return AIAgent(
++        promptExecutor = executor,
++        llmModel = OpenAIModels.Chat.GPT4oMini,
++        strategy = agentStrategy,
++        systemPrompt = """
++            You generate structured weather forecasts.
++            Do not ask follow-up questions.
++            Infer a reasonable forecast from general knowledge and match the requested schema exactly.
++        """.trimIndent(),
++        temperature = 0.0,
++        maxIterations = 10,
++    ) {
++        installExtraFeatures()
++    }
++}
+
+diff --git a//workspace/koog-bench/tasks/08-structured-weather/submission/src/main/kotlin/koogbench/task08/WeatherAgent.kt b//workspace/koog-bench/tasks/08-structured-weather/submission/src/main/kotlin/koogbench/task08/WeatherAgent.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..f2c991cf7f72dec8b5cf4bad3ae4675c49ffd94d
+--- /dev/null
++++ b//workspace/koog-bench/tasks/08-structured-weather/submission/src/main/kotlin/koogbench/task08/WeatherAgent.kt
+@@ -0,0 +1,103 @@
++package koogbench.task08
++
++import ai.koog.agents.core.agent.AIAgent
++import ai.koog.agents.core.agent.GraphAIAgent
++import ai.koog.agents.core.dsl.builder.forwardTo
++import ai.koog.agents.core.dsl.builder.node
++import ai.koog.agents.core.dsl.builder.strategy
++import ai.koog.agents.core.dsl.extension.asUserMessage
++import ai.koog.agents.core.dsl.extension.nodeLLMRequestStructured
++import ai.koog.agents.core.tools.annotations.LLMDescription
++import ai.koog.prompt.executor.clients.openai.OpenAIModels
++import ai.koog.prompt.executor.model.PromptExecutor
++import ai.koog.prompt.structure.StructuredResponse
++import kotlinx.serialization.SerialName
++import kotlinx.serialization.Serializable
++
++data class WeatherForecastRequest(val city: String, val country: String)
++
++@Serializable
++@SerialName("WeatherForecast")
++@LLMDescription("Structured weather forecast for a requested city and country.")
++data class WeatherForecast(
++    @property:LLMDescription("Air temperature in whole degrees Celsius.")
++    val temperature: Int,
++    @property:LLMDescription("Short summary of the weather conditions.")
++    val conditions: String = "sunny",
++    @property:LLMDescription("Chance of precipitation as a whole-number percentage, or null if unknown.")
++    val precipitation: Int?,
++    @property:LLMDescription("Latitude and longitude of the requested location.")
++    val latLon: LatLon,
++    @property:LLMDescription("Air-pollution severity at the location.")
++    val pollution: Pollution,
++) {
++    @Serializable
++    @SerialName("LatLon")
++    @LLMDescription("Latitude and longitude coordinates.")
++    data class LatLon(
++        @property:LLMDescription("Latitude in decimal degrees.")
++        val lat: Double,
++        @property:LLMDescription("Longitude in decimal degrees.")
++        val lon: Double,
++    )
++
++    @Serializable
++    @SerialName("Pollution")
++    enum class Pollution { None, Low, Medium, High }
++}
++
++fun buildAgent(
++    executor: PromptExecutor,
++    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
++): AIAgent<WeatherForecastRequest, WeatherForecast> {
++    val agentStrategy = strategy<WeatherForecastRequest, WeatherForecast>("structured-weather-forecast") {
++        val buildPrompt by node<WeatherForecastRequest, String> { request ->
++            """
++            Produce a plausible weather forecast for ${request.city}, ${request.country}.
++            Return only structured weather data for that location.
++            Use whole-number Celsius for temperature.
++            Use a concise conditions string.
++            Set precipitation to a whole-number percentage or null if unknown.
++            Include the city's approximate latitude and longitude.
++            Choose the pollution enum from: None, Low, Medium, High.
++            """.trimIndent()
++        }
++
++        val requestForecast by nodeLLMRequestStructured<WeatherForecast>(
++            name = "request-weather-forecast",
++            examples = listOf(
++                WeatherForecast(
++                    temperature = 21,
++                    conditions = "partly cloudy",
++                    precipitation = 20,
++                    latLon = WeatherForecast.LatLon(52.3676, 4.9041),
++                    pollution = WeatherForecast.Pollution.Low,
++                )
++            ),
++        )
++
++        val unwrapForecast by node<Result<StructuredResponse<WeatherForecast>>, WeatherForecast> { result ->
++            result.getOrThrow().structure
++        }
++
++        edge(nodeStart forwardTo buildPrompt)
++        edge(buildPrompt forwardTo requestForecast asUserMessage { it })
++        edge(requestForecast forwardTo unwrapForecast)
++        edge(unwrapForecast forwardTo nodeFinish)
++    }
++
++    return AIAgent(
++        promptExecutor = executor,
++        llmModel = OpenAIModels.Chat.GPT4oMini,
++        strategy = agentStrategy,
++        systemPrompt = """
++            You generate structured weather forecasts.
++            Do not ask follow-up questions.
++            Infer a reasonable forecast from general knowledge and match the requested schema exactly.
++        """.trimIndent(),
++        temperature = 0.0,
++        maxIterations = 10,
++    ) {
++        installExtraFeatures()
++    }
++}
+
+codex
+The implementation is in place. I’m doing a final source-level sanity pass for obvious Kotlin or DSL mistakes inside the submission package only, without invoking Gradle.
+exec
+/bin/bash -lc "sed -n '1,260p' /workspace/koog-bench/tasks/08-structured-weather/submission/src/main/kotlin/koogbench/task08/WeatherAgent.kt" in /workspace/koog-bench
+ succeeded in 0ms:
+package koogbench.task08
+
+import ai.koog.agents.core.agent.AIAgent
+import ai.koog.agents.core.agent.GraphAIAgent
+import ai.koog.agents.core.dsl.builder.forwardTo
+import ai.koog.agents.core.dsl.builder.node
+import ai.koog.agents.core.dsl.builder.strategy
+import ai.koog.agents.core.dsl.extension.asUserMessage
+import ai.koog.agents.core.dsl.extension.nodeLLMRequestStructured
+import ai.koog.agents.core.tools.annotations.LLMDescription
+import ai.koog.prompt.executor.clients.openai.OpenAIModels
+import ai.koog.prompt.executor.model.PromptExecutor
+import ai.koog.prompt.structure.StructuredResponse
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+
+data class WeatherForecastRequest(val city: String, val country: String)
+
+@Serializable
+@SerialName("WeatherForecast")
+@LLMDescription("Structured weather forecast for a requested city and country.")
+data class WeatherForecast(
+    @property:LLMDescription("Air temperature in whole degrees Celsius.")
+    val temperature: Int,
+    @property:LLMDescription("Short summary of the weather conditions.")
+    val conditions: String = "sunny",
+    @property:LLMDescription("Chance of precipitation as a whole-number percentage, or null if unknown.")
+    val precipitation: Int?,
+    @property:LLMDescription("Latitude and longitude of the requested location.")
+    val latLon: LatLon,
+    @property:LLMDescription("Air-pollution severity at the location.")
+    val pollution: Pollution,
+) {
+    @Serializable
+    @SerialName("LatLon")
+    @LLMDescription("Latitude and longitude coordinates.")
+    data class LatLon(
+        @property:LLMDescription("Latitude in decimal degrees.")
+        val lat: Double,
+        @property:LLMDescription("Longitude in decimal degrees.")
+        val lon: Double,
+    )
+
+    @Serializable
+    @SerialName("Pollution")
+    enum class Pollution { None, Low, Medium, High }
+}
+
+fun buildAgent(
+    executor: PromptExecutor,
+    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
+): AIAgent<WeatherForecastRequest, WeatherForecast> {
+    val agentStrategy = strategy<WeatherForecastRequest, WeatherForecast>("structured-weather-forecast") {
+        val buildPrompt by node<WeatherForecastRequest, String> { request ->
+            """
+            Produce a plausible weather forecast for ${request.city}, ${request.country}.
+            Return only structured weather data for that location.
+            Use whole-number Celsius for temperature.
+            Use a concise conditions string.
+            Set precipitation to a whole-number percentage or null if unknown.
+            Include the city's approximate latitude and longitude.
+            Choose the pollution enum from: None, Low, Medium, High.
+            """.trimIndent()
+        }
+
+        val requestForecast by nodeLLMRequestStructured<WeatherForecast>(
+            name = "request-weather-forecast",
+            examples = listOf(
+                WeatherForecast(
+                    temperature = 21,
+                    conditions = "partly cloudy",
+                    precipitation = 20,
+                    latLon = WeatherForecast.LatLon(52.3676, 4.9041),
+                    pollution = WeatherForecast.Pollution.Low,
+                )
+            ),
+        )
+
+        val unwrapForecast by node<Result<StructuredResponse<WeatherForecast>>, WeatherForecast> { result ->
+            result.getOrThrow().structure
+        }
+
+        edge(nodeStart forwardTo buildPrompt)
+        edge(buildPrompt forwardTo requestForecast asUserMessage { it })
+        edge(requestForecast forwardTo unwrapForecast)
+        edge(unwrapForecast forwardTo nodeFinish)
+    }
+
+    return AIAgent(
+        promptExecutor = executor,
+        llmModel = OpenAIModels.Chat.GPT4oMini,
+        strategy = agentStrategy,
+        systemPrompt = """
+            You generate structured weather forecasts.
+            Do not ask follow-up questions.
+            Infer a reasonable forecast from general knowledge and match the requested schema exactly.
+        """.trimIndent(),
+        temperature = 0.0,
+        maxIterations = 10,
+    ) {
+        installExtraFeatures()
+    }
+}
+
+exec
+/bin/bash -lc 'rg -n "package koogbench.task08|fun buildAgent|data class WeatherForecast|nodeLLMRequestStructured|installExtraFeatures" /workspace/koog-bench/tasks/08-structured-weather/submission/src/main/kotlin/koogbench/task08/WeatherAgent.kt' in /workspace/koog-bench
+ succeeded in 0ms:
+1:package koogbench.task08
+9:import ai.koog.agents.core.dsl.extension.nodeLLMRequestStructured
+17:data class WeatherForecastRequest(val city: String, val country: String)
+22:data class WeatherForecast(
+49:fun buildAgent(
+51:    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
+66:        val requestForecast by nodeLLMRequestStructured<WeatherForecast>(
+101:        installExtraFeatures()
+
+diff --git a//workspace/koog-bench/tasks/08-structured-weather/submission/src/main/kotlin/koogbench/task08/WeatherAgent.kt b//workspace/koog-bench/tasks/08-structured-weather/submission/src/main/kotlin/koogbench/task08/WeatherAgent.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..f2c991cf7f72dec8b5cf4bad3ae4675c49ffd94d
+--- /dev/null
++++ b//workspace/koog-bench/tasks/08-structured-weather/submission/src/main/kotlin/koogbench/task08/WeatherAgent.kt
+@@ -0,0 +1,103 @@
++package koogbench.task08
++
++import ai.koog.agents.core.agent.AIAgent
++import ai.koog.agents.core.agent.GraphAIAgent
++import ai.koog.agents.core.dsl.builder.forwardTo
++import ai.koog.agents.core.dsl.builder.node
++import ai.koog.agents.core.dsl.builder.strategy
++import ai.koog.agents.core.dsl.extension.asUserMessage
++import ai.koog.agents.core.dsl.extension.nodeLLMRequestStructured
++import ai.koog.agents.core.tools.annotations.LLMDescription
++import ai.koog.prompt.executor.clients.openai.OpenAIModels
++import ai.koog.prompt.executor.model.PromptExecutor
++import ai.koog.prompt.structure.StructuredResponse
++import kotlinx.serialization.SerialName
++import kotlinx.serialization.Serializable
++
++data class WeatherForecastRequest(val city: String, val country: String)
++
++@Serializable
++@SerialName("WeatherForecast")
++@LLMDescription("Structured weather forecast for a requested city and country.")
++data class WeatherForecast(
++    @property:LLMDescription("Air temperature in whole degrees Celsius.")
++    val temperature: Int,
++    @property:LLMDescription("Short summary of the weather conditions.")
++    val conditions: String = "sunny",
++    @property:LLMDescription("Chance of precipitation as a whole-number percentage, or null if unknown.")
++    val precipitation: Int?,
++    @property:LLMDescription("Latitude and longitude of the requested location.")
++    val latLon: LatLon,
++    @property:LLMDescription("Air-pollution severity at the location.")
++    val pollution: Pollution,
++) {
++    @Serializable
++    @SerialName("LatLon")
++    @LLMDescription("Latitude and longitude coordinates.")
++    data class LatLon(
++        @property:LLMDescription("Latitude in decimal degrees.")
++        val lat: Double,
++        @property:LLMDescription("Longitude in decimal degrees.")
++        val lon: Double,
++    )
++
++    @Serializable
++    @SerialName("Pollution")
++    enum class Pollution { None, Low, Medium, High }
++}
++
++fun buildAgent(
++    executor: PromptExecutor,
++    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
++): AIAgent<WeatherForecastRequest, WeatherForecast> {
++    val agentStrategy = strategy<WeatherForecastRequest, WeatherForecast>("structured-weather-forecast") {
++        val buildPrompt by node<WeatherForecastRequest, String> { request ->
++            """
++            Produce a plausible weather forecast for ${request.city}, ${request.country}.
++            Return only structured weather data for that location.
++            Use whole-number Celsius for temperature.
++            Use a concise conditions string.
++            Set precipitation to a whole-number percentage or null if unknown.
++            Include the city's approximate latitude and longitude.
++            Choose the pollution enum from: None, Low, Medium, High.
++            """.trimIndent()
++        }
++
++        val requestForecast by nodeLLMRequestStructured<WeatherForecast>(
++            name = "request-weather-forecast",
++            examples = listOf(
++                WeatherForecast(
++                    temperature = 21,
++                    conditions = "partly cloudy",
++                    precipitation = 20,
++                    latLon = WeatherForecast.LatLon(52.3676, 4.9041),
++                    pollution = WeatherForecast.Pollution.Low,
++                )
++            ),
++        )
++
++        val unwrapForecast by node<Result<StructuredResponse<WeatherForecast>>, WeatherForecast> { result ->
++            result.getOrThrow().structure
++        }
++
++        edge(nodeStart forwardTo buildPrompt)
++        edge(buildPrompt forwardTo requestForecast asUserMessage { it })
++        edge(requestForecast forwardTo unwrapForecast)
++        edge(unwrapForecast forwardTo nodeFinish)
++    }
++
++    return AIAgent(
++        promptExecutor = executor,
++        llmModel = OpenAIModels.Chat.GPT4oMini,
++        strategy = agentStrategy,
++        systemPrompt = """
++            You generate structured weather forecasts.
++            Do not ask follow-up questions.
++            Infer a reasonable forecast from general knowledge and match the requested schema exactly.
++        """.trimIndent(),
++        temperature = 0.0,
++        maxIterations = 10,
++    ) {
++        installExtraFeatures()
++    }
++}
+
+codex
+Implemented `submission/src/main/kotlin/koogbench/task08/WeatherAgent.kt`.
+It defines the required `WeatherForecastRequest` and serializable `WeatherForecast` schema in `koogbench.task08`.
+`buildAgent(...)` now returns a graph-based Koog `AIAgent` that turns the request into a prompt, uses `nodeLLMRequestStructured<WeatherForecast>`, unwraps the parsed result, and installs `installExtraFeatures` on the agent.
+diff --git a//workspace/koog-bench/tasks/08-structured-weather/submission/src/main/kotlin/koogbench/task08/WeatherAgent.kt b//workspace/koog-bench/tasks/08-structured-weather/submission/src/main/kotlin/koogbench/task08/WeatherAgent.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..f2c991cf7f72dec8b5cf4bad3ae4675c49ffd94d
+--- /dev/null
++++ b//workspace/koog-bench/tasks/08-structured-weather/submission/src/main/kotlin/koogbench/task08/WeatherAgent.kt
+@@ -0,0 +1,103 @@
++package koogbench.task08
++
++import ai.koog.agents.core.agent.AIAgent
++import ai.koog.agents.core.agent.GraphAIAgent
++import ai.koog.agents.core.dsl.builder.forwardTo
++import ai.koog.agents.core.dsl.builder.node
++import ai.koog.agents.core.dsl.builder.strategy
++import ai.koog.agents.core.dsl.extension.asUserMessage
++import ai.koog.agents.core.dsl.extension.nodeLLMRequestStructured
++import ai.koog.agents.core.tools.annotations.LLMDescription
++import ai.koog.prompt.executor.clients.openai.OpenAIModels
++import ai.koog.prompt.executor.model.PromptExecutor
++import ai.koog.prompt.structure.StructuredResponse
++import kotlinx.serialization.SerialName
++import kotlinx.serialization.Serializable
++
++data class WeatherForecastRequest(val city: String, val country: String)
++
++@Serializable
++@SerialName("WeatherForecast")
++@LLMDescription("Structured weather forecast for a requested city and country.")
++data class WeatherForecast(
++    @property:LLMDescription("Air temperature in whole degrees Celsius.")
++    val temperature: Int,
++    @property:LLMDescription("Short summary of the weather conditions.")
++    val conditions: String = "sunny",
++    @property:LLMDescription("Chance of precipitation as a whole-number percentage, or null if unknown.")
++    val precipitation: Int?,
++    @property:LLMDescription("Latitude and longitude of the requested location.")
++    val latLon: LatLon,
++    @property:LLMDescription("Air-pollution severity at the location.")
++    val pollution: Pollution,
++) {
++    @Serializable
++    @SerialName("LatLon")
++    @LLMDescription("Latitude and longitude coordinates.")
++    data class LatLon(
++        @property:LLMDescription("Latitude in decimal degrees.")
++        val lat: Double,
++        @property:LLMDescription("Longitude in decimal degrees.")
++        val lon: Double,
++    )
++
++    @Serializable
++    @SerialName("Pollution")
++    enum class Pollution { None, Low, Medium, High }
++}
++
++fun buildAgent(
++    executor: PromptExecutor,
++    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
++): AIAgent<WeatherForecastRequest, WeatherForecast> {
++    val agentStrategy = strategy<WeatherForecastRequest, WeatherForecast>("structured-weather-forecast") {
++        val buildPrompt by node<WeatherForecastRequest, String> { request ->
++            """
++            Produce a plausible weather forecast for ${request.city}, ${request.country}.
++            Return only structured weather data for that location.
++            Use whole-number Celsius for temperature.
++            Use a concise conditions string.
++            Set precipitation to a whole-number percentage or null if unknown.
++            Include the city's approximate latitude and longitude.
++            Choose the pollution enum from: None, Low, Medium, High.
++            """.trimIndent()
++        }
++
++        val requestForecast by nodeLLMRequestStructured<WeatherForecast>(
++            name = "request-weather-forecast",
++            examples = listOf(
++                WeatherForecast(
++                    temperature = 21,
++                    conditions = "partly cloudy",
++                    precipitation = 20,
++                    latLon = WeatherForecast.LatLon(52.3676, 4.9041),
++                    pollution = WeatherForecast.Pollution.Low,
++                )
++            ),
++        )
++
++        val unwrapForecast by node<Result<StructuredResponse<WeatherForecast>>, WeatherForecast> { result ->
++            result.getOrThrow().structure
++        }
++
++        edge(nodeStart forwardTo buildPrompt)
++        edge(buildPrompt forwardTo requestForecast asUserMessage { it })
++        edge(requestForecast forwardTo unwrapForecast)
++        edge(unwrapForecast forwardTo nodeFinish)
++    }
++
++    return AIAgent(
++        promptExecutor = executor,
++        llmModel = OpenAIModels.Chat.GPT4oMini,
++        strategy = agentStrategy,
++        systemPrompt = """
++            You generate structured weather forecasts.
++            Do not ask follow-up questions.
++            Infer a reasonable forecast from general knowledge and match the requested schema exactly.
++        """.trimIndent(),
++        temperature = 0.0,
++        maxIterations = 10,
++    ) {
++        installExtraFeatures()
++    }
++}
+
+tokens used
+142,550
+Implemented `submission/src/main/kotlin/koogbench/task08/WeatherAgent.kt`.
+It defines the required `WeatherForecastRequest` and serializable `WeatherForecast` schema in `koogbench.task08`.
+`buildAgent(...)` now returns a graph-based Koog `AIAgent` that turns the request into a prompt, uses `nodeLLMRequestStructured<WeatherForecast>`, unwraps the parsed result, and installs `installExtraFeatures` on the agent.
+
+--- stderr ---
+Reading API key from stdin...
+Successfully logged in

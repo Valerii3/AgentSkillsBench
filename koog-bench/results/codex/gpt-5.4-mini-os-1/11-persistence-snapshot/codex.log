@@ -1,0 +1,1948 @@
+Reading additional input from stdin...
+OpenAI Codex v0.129.0 (research preview)
+--------
+workdir: /workspace/koog-bench
+model: gpt-5.4-mini-2026-03-17
+provider: openai
+approval: never
+sandbox: danger-full-access
+reasoning effort: medium
+reasoning summaries: none
+session id: 019e3d62-a689-77e3-8754-a0ee9249b108
+--------
+user
+You are a coding agent solving a single self-contained task.
+
+RULES:
+- Do NOT ask questions, do NOT plan out loud, do NOT request clarifications.
+- Read the task spec from /tmp/task.md.
+- Write your Kotlin source files into the existing `submission/src/main/kotlin/...` directory under the task folder.
+- Do NOT modify any file outside `tasks/<task-id>/submission/`.
+- Do NOT run gradle yourself; the harness will compile and grade after you stop.
+- When finished, output a short (<=5 line) summary of what you wrote.
+- External internet is restricted. You MAY `curl`/`wget` ONLY URLs that are explicitly named in your skill files or task instruction; all other hosts are blocked at the DNS level (github.com, gitlab.com, repo1.maven.org, jitpack.io, …) and will fail. Do NOT `git clone` or fetch framework jars/sources from package mirrors. The model API is available.
+
+Task is at /tmp/task.md. The task folder is /workspace/koog-bench/tasks/11-persistence-snapshot/.
+Begin now.
+
+codex
+Reading the task spec and the existing submission tree first so I can implement only within the allowed folder and avoid guessing about the required persistence behavior.
+exec
+/bin/bash -lc "sed -n '1,220p' /tmp/task.md" in /workspace/koog-bench
+ succeeded in 1ms:
+# Task 11 - Persistence Snapshot Agent
+
+## Goal
+
+Build a Koog agent that stores execution checkpoints using the provided
+persistence storage.
+
+The agent should be checkpointable across runs with different session IDs. A
+completed run should leave persisted checkpoints in the supplied storage and
+finish with a tombstone checkpoint.
+
+## Entry Point
+
+Create Kotlin source under:
+
+```text
+submission/src/main/kotlin/koogbench/task11/
+```
+
+Expose this function:
+
+```kotlin
+package koogbench.task11
+
+import ai.koog.agents.core.agent.AIAgent
+import ai.koog.agents.core.agent.GraphAIAgent
+import ai.koog.agents.snapshot.providers.PersistenceStorageProvider
+import ai.koog.prompt.executor.model.PromptExecutor
+
+fun buildAgent(
+    executor: PromptExecutor,
+    storage: PersistenceStorageProvider<*>,
+    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
+): AIAgent<String, String>
+```
+
+Return a working `AIAgent<String, String>`.
+
+The provided `executor` must be used for model interaction. Do not create your
+own executor and do not call an external LLM API while constructing the agent.
+
+The `installExtraFeatures` callback must be installed on the returned agent.
+
+## Task Behavior
+
+The agent should:
+
+- Accept a string input.
+- Run through a graph-based strategy with checkpointable execution.
+- Return a string that includes the original input.
+- Persist checkpoints under the session ID used for `agent.run(...)`.
+- Keep checkpoint data isolated between different session IDs.
+
+The strategy may be deterministic and does not need to call the LLM.
+
+## Required Persistence Contract
+
+Install Koog's `Persistence` feature and configure it to use the provided
+`storage` argument.
+
+## Constraints
+
+- Do not call external APIs.
+- Do not read environment variables.
+- Do not use file I/O.
+- Do not use stdin or console prompts.
+- Do not ignore the session ID passed to `agent.run`.
+- Keep all task code under the allowed submission package.
+
+## Allowed Changes
+
+You may only modify or add files under:
+
+```text
+submission/src/main/kotlin/koogbench/task11/
+```
+
+exec
+/bin/bash -lc 'find /workspace/koog-bench/tasks/11-persistence-snapshot/submission -maxdepth 4 -type f | sort' in /workspace/koog-bench
+ succeeded in 0ms:
+/workspace/koog-bench/tasks/11-persistence-snapshot/submission/.gitkeep
+
+codex
+Using the Koog skill because this task is specifically about building a Koog agent with persistence and checkpointing. Next I’m checking the framework guidance so I wire the feature correctly the first time.
+exec
+/bin/bash -lc "sed -n '1,260p' /home/dev/.agents/skills/koog/SKILL.md" in /workspace/koog-bench
+ succeeded in 1ms:
+---
+name: koog
+description: USE THIS SKILL when writing, debugging and reviewing ANY Kotlin/Java projects that use JetBrains Koog, the Kotlin AI agent framework. Covers Koog concepts AIAgent, Graph Based Agents and Functional Agents, PromptExecutor, Tools, Strategies and common features such as structured output, streaming, persistence and tracing.
+---
+
+## How to use this skill
+
+1. Start from the project code and use the routing tables below to pick the agent pattern and any features.
+2. Open a `references/<file>.md` **only when** the request actually maps to it — references are loaded on demand, not by default. This file holds the *decisions*; each reference holds the *implementation* for one topic.
+3. For exact API names, current constructor signatures, or fields that aren't covered in a reference, fetch the relevant page from the canonical docs (links at the bottom).
+
+## Choose the agent pattern
+
+| Situation | Pattern | Where |
+|---|---|---|
+| Normal chat, simple tool use, single question → single answer. | Basic `AIAgent` with a predefined strategy. | Below: "Basic agent" |
+| Mostly linear flow (classify → retrieve → verify → answer) with light branching and selective tool use. | Functional strategy. | [references/functional.md](references/functional.md) |
+| Explicit nodes, edges, loops, branching tool sets, subgraphs, or inspectable transitions. | Graph strategy. | [references/graph.md](references/graph.md) |
+| A coordinator should delegate to specialised sub-agents (router → weather agent / planner agent / etc.). | Agents-as-tools. | Below: "Other tool sources" |
+| Goal-oriented planning where the agent decomposes the task into a plan/execute/critique loop. | Planner / GOAP strategy. | `https://docs.koog.ai/agents/` |
+
+## Basic agent
+
+```kotlin
+AIAgent(
+    promptExecutor   = executor,
+    llmModel         = OpenAIModels.Chat.GPT4oMini,
+    systemPrompt     = "You are a helpful assistant.",
+    toolRegistry     = toolRegistry,
+    temperature      = 0.7,
+    maxIterations    = 10,
+    // strategy        = singleRunStrategy(),   // default
+    // responseProcessor = null,                // optional post-processor
+) {
+    // optional: install(...) features here
+}
+```
+
+
+## Annotation-based tools
+
+For local JVM tools, annotation-based tools are the default. Put related tools in a **public** class that implements `ToolSet`, mark each callable function with `@Tool`, and register the set with `ToolRegistry`. Use `@LLMDescription` on the class, functions, and parameters. Private classes or methods are invisible to the agent.
+
+```kotlin
+class MyToolSet : ToolSet {
+    @Tool
+    fun myTool(): String {
+        // Tool implementation
+        return "Result"
+    }
+
+    @Tool(customName = "customToolName")
+    fun anotherTool(): String {
+        // Tool implementation
+        return "Result"
+    }
+}
+
+val registry = ToolRegistry {
+    tools(MyToolSet())
+}
+```
+
+## Other tool sources
+
+Annotation tools cover most needs; reach for these only when the situation actually calls for them.
+
+- **Agents as tools** — when a coordinator should delegate to specialised sub-agents. Build each child agent with its own narrow prompt and tools, convert it via the Koog helper, and register the resulting tools on the coordinator.
+  Docs: https://docs.koog.ai/tools-overview/
+- **MCP tools** — when an external tool server or remote tool catalog is involved. Don't hand-roll the protocol; use `McpToolRegistryProvider` (`fromSseUrl`, `fromTransport`, `fromClient`) and expose a function that returns the registry. 
+  Docs: https://docs.koog.ai/model-context-protocol/
+
+## Structured output
+
+When later code needs a typed value out of the LLM (a decision, a route, a parsed record), use Koog's structured output rather than parsing strings ad hoc. See [references/structured-output.md](references/structured-output.md) for the data-class shape, the four request patterns, and `StructureFixingParser`.
+
+## Installing features
+
+Every Koog feature is installed inside the agent's trailing lambda using `install(Feature) { ... }`. Most features also have a sugar helper (`handleEvents { ... }` for `EventHandler`); both forms are equivalent.
+
+```kotlin
+import ai.koog.agents.features.eventHandler.feature.EventHandler
+import ai.koog.agents.features.tracing.feature.Tracing
+import ai.koog.agents.features.tracing.writer.TraceFeatureMessageLogWriter
+
+val agent = AIAgent(
+    promptExecutor = executor,
+    llmModel       = model,
+    toolRegistry   = toolRegistry,
+    systemPrompt   = "...",
+) {
+    install(EventHandler) {
+        onToolCallStarting  { ctx -> println("[TOOL] ${ctx.toolName}(${ctx.toolArgs})") }
+        onLLMCallCompleted  { ctx -> println("[LLM] ${ctx.responses.size} resp") }
+    }
+    install(Tracing) {
+        addMessageProcessor(TraceFeatureMessageLogWriter(logger))
+    }
+}
+```
+
+### Feature index
+
+| Feature | Install when | How-to |
+|---|---|---|
+| **EventHandler** | You need lifecycle callbacks for tool calls, LLM calls, nodes, or streaming frames. | [references/event-handler.md](references/event-handler.md) — full callback list + custom `AIAgentFeature` |
+| **Tracing** | You want structured trace events written to a log, file, or remote sink, with filtering. | [references/tracing.md](references/tracing.md) |
+| **ChatMemory** | The agent should remember "what we just talked about" across runs of the same session. | [references/memory.md](references/memory.md) (ChatMemory section) |
+| **LongTermMemory** | The agent should recall facts, preferences, or knowledge across sessions / users (RAG-style retrieval). | [references/memory.md](references/memory.md) (LongTermMemory section) |
+| **Structured output** | A node or final answer must produce a typed Kotlin value. | [references/structured-output.md](references/structured-output.md) |
+| **Persistence** | Agent state should checkpoint and restore — fault tolerance, rollback, or replay. | [references/persistence.md](references/persistence.md) |
+| **OpenTelemetry** | Production observability with spans, metrics, and an OTLP exporter. | https://docs.koog.ai/features/open-telemetry/ |
+| **Custom feature** | None of the above fits — write an `AIAgentFeature` with pipeline interceptors. | [references/event-handler.md](references/event-handler.md) ("Custom feature") |
+
+Install only the features the current behavior actually needs. Stacking features that nobody reads just adds noise to the pipeline.
+
+## Final checklist
+
+- The agent pattern (basic / functional / graph / agents-as-tools / planner) matches the actual complexity of the flow.
+- Tool classes and tool functions are public and annotation-based when local tools are used. MCP and agents-as-tools wiring live in small helper files.
+- Graphs have a clear start and finish
+- Structured-output data classes are `@Serializable` and annotated with `@LLMDescription`. Parse failures are handled, not swallowed.
+- Features are installed only where they are needed
+
+## Primary references
+
+- Koog docs: https://docs.koog.ai/
+- API reference: https://api.koog.ai/
+- Agents overview: https://docs.koog.ai/agents/
+- Tools overview: https://docs.koog.ai/tools-overview/
+- Model Context Protocol: https://docs.koog.ai/model-context-protocol/
+- Structured output: https://docs.koog.ai/structured-output/
+- Event handlers: https://docs.koog.ai/features/agent-event-handlers/
+- Tracing: https://docs.koog.ai/features/tracing/
+- OpenTelemetry: https://docs.koog.ai/features/open-telemetry/
+- Chat memory: https://docs.koog.ai/features/chat-memory/
+- Agent persistence: https://docs.koog.ai/features/agent-persistence/
+- Prompts: https://docs.koog.ai/prompts/
+exec
+/bin/bash -lc "find /workspace/koog-bench/tasks/11-persistence-snapshot/submission/src/main/kotlin -type f -maxdepth 6 | sort | xargs -r -n 1 sh -c 'echo \"--- "'$1"; sed -n "1,220p" "$1"'"' sh" in /workspace/koog-bench
+ succeeded in 0ms:
+codex
+I have the task constraints and confirmed there’s no existing implementation in the submission tree. I’m pulling the persistence and graph references now so I can build a checkpointable graph agent with the right feature wiring and session isolation.
+exec
+/bin/bash -lc "sed -n '1,260p' /home/dev/.agents/skills/koog/references/graph.md" in /workspace/koog-bench
+ succeeded in 0ms:
+# Graph strategy
+
+A `strategy { … }` graph gives you explicit nodes, edges, loops, and durable transitions — pick this when control flow is complex enough that a functional strategy would become hard to read, or when you need subgraphs, persistence, or inspectable state.
+## Shape
+
+```kotlin
+import ai.koog.agents.core.agent.AIAgent
+import ai.koog.agents.core.dsl.builder.forwardTo
+import ai.koog.agents.core.dsl.builder.strategy
+import ai.koog.agents.core.dsl.extension.*
+
+val strategy = strategy<String, String>("workflow") {
+    // nodeStart and nodeFinish are built-in
+    val callLLM by nodeLLMRequest()
+    val execTool by nodeExecuteTool()
+    val sendResult by nodeLLMSendToolResult()
+
+    edge(nodeStart forwardTo callLLM)
+    edge(callLLM forwardTo nodeFinish onAssistantMessage { true })
+    edge(callLLM forwardTo execTool onToolCall { true })
+    edge(execTool forwardTo sendResult)
+    edge(sendResult forwardTo nodeFinish onAssistantMessage { true })
+    edge(sendResult forwardTo execTool onToolCall { true })
+}
+
+val agent = AIAgent(
+    promptExecutor = executor,
+    llmModel = model,
+    strategy = strategy,
+    toolRegistry = toolRegistry,
+) {
+    // install persistence/tracing when needed
+}
+```
+
+## Nodes (most common)
+
+| Node | Purpose |
+|---|---|
+| `nodeLLMRequest()` | Standard LLM request; output is text or a tool call. |
+| `nodeLLMRequestMultiple()` | Multiple responses; used with parallel tool execution. |
+| `nodeLLMRequestStreaming()` | Streams responses as `Flow<StreamFrame>`. |
+| `nodeLLMRequestStructured<T>()` | Typed structured output via `JsonStructure` + optional `StructureFixingParser`. |
+| `nodeExecuteTool()` | Run a single tool call. |
+| `nodeExecuteMultipleTools(parallel = true)` | Run several tool calls (optionally in parallel). |
+| `nodeLLMSendToolResult()` | Send tool result(s) back to the LLM. |
+| `nodeLLMSendMultipleToolResults()` | Multi-result variant. |
+| `nodeAppendPrompt { … }` / `nodeUpdatePrompt { … }` | Mutate the prompt mid-flow. |
+| `nodeLLMCompressHistory()` | Summarise/compress prompt history. |
+| `node<In, Out> { input -> … }` | Custom Kotlin step with full agent context. |
+| `nodeDoNothing()` | Pass-through. |
+
+Force-tool variants are also available: `nodeLLMSendMessageForceOneTool(tool = …)`, `nodeLLMSendMessageOnlyCallingTools()`.
+
+## Edges
+
+```kotlin
+// Unconditional
+edge(nodeA forwardTo nodeB)
+
+// Branch on assistant message vs. tool call
+edge(callLLM forwardTo nodeFinish onAssistantMessage { true })
+edge(callLLM forwardTo execTool   onToolCall { true })
+
+// Branch on a specific tool
+edge(callLLM forwardTo execTool onToolCall(myTool))
+edge(callLLM forwardTo fallback onToolNotCalled(myTool))
+
+// Custom predicate on the node's output
+edge(classify forwardTo handleA onCondition { it.type == "A" })
+
+// Transform output before passing to next node
+edge(structured forwardTo nodeFinish
+        onCondition { it.isSuccess }
+        transformed { it.getOrThrow().data })
+```
+
+Conditions evaluate **against the source node's output**; transforms run after the condition passes.
+
+## Subgraphs (isolated sections)
+
+Use a subgraph when a region of the flow needs its own tool set, model, or prompt. Subgraphs are first-class steps and chain like nodes.
+
+```kotlin
+import ai.koog.agents.ext.agent.subgraphWithTask
+
+val strategy = strategy<String, String>("research-then-plan") {
+    val research by subgraph<String, String>(
+        name = "research",
+        tools = listOf(WebSearchTool())
+    ) {
+        val callLLM by nodeLLMRequest()
+        val execTool by nodeExecuteTool()
+        val sendResult by nodeLLMSendToolResult()
+
+        edge(nodeStart forwardTo callLLM)
+        edge(callLLM forwardTo execTool onToolCall { true })
+        edge(execTool forwardTo sendResult)
+        edge(sendResult forwardTo execTool onToolCall { true })
+        edge(callLLM forwardTo nodeFinish onAssistantMessage { true })
+        edge(sendResult forwardTo nodeFinish onAssistantMessage { true })
+    }
+
+    val plan by subgraphWithTask<String, String>(
+        tools = listOf(),
+        llmModel = OpenAIModels.Chat.GPT4o     // model override for this subgraph
+    ) { research ->
+        "You are a planner. Build a step-by-step plan from this research:\n$research"
+    }
+
+    nodeStart then research then plan then nodeFinish
+}
+```
+
+## Common patterns
+
+### Conditional routing between subgraphs
+
+```kotlin
+edge(nodeStart forwardTo classify)
+edge(classify forwardTo handleA onCondition { it.type == "A" })
+edge(classify forwardTo handleB onCondition { it.type == "B" })
+edge(handleA forwardTo nodeFinish)
+edge(handleB forwardTo nodeFinish)
+```
+
+## Guidance
+
+- Give every node one responsibility; keep names verb-like (`classify`, `execTool`, `sendResult`).
+- Use subgraphs to isolate tool sets, model overrides, and retry/verification policies.
+- Prefer parallel tool execution (`nodeExecuteMultipleTools(parallel = true)`) when tool calls are independent.
+
+exec
+/bin/bash -lc "sed -n '1,260p' /home/dev/.agents/skills/koog/references/persistence.md" in /workspace/koog-bench
+ succeeded in 0ms:
+# Persistence (snapshots)
+
+Package: `ai.koog.agents.snapshot.feature`. Save and restore agent state checkpoints so an agent can resume after a crash, roll back a failed branch, or replay a run for debugging.
+
+## Install
+
+```kotlin
+import ai.koog.agents.snapshot.feature.Persistence
+import ai.koog.agents.snapshot.feature.RollbackStrategy
+import ai.koog.agents.snapshot.feature.InMemoryPersistenceStorageProvider
+
+val agent = AIAgent(...) {
+    install(Persistence) {
+        storage                    = InMemoryPersistenceStorageProvider()
+        enableAutomaticPersistence = true             // checkpoint after each node
+        rollbackStrategy           = RollbackStrategy.Default
+    }
+}
+```
+
+## Storage providers
+
+```kotlin
+import ai.koog.agents.snapshot.feature.*
+import kotlinx.io.files.Path
+
+// In-memory — lost on restart, fine for unit tests / short-lived agents.
+storage = InMemoryPersistenceStorageProvider()
+
+// File-based — survives restart.
+storage = FilePersistenceStorageProvider(Path("checkpoints/"))
+
+// Disabled — install the feature but skip writes.
+storage = NoPersistencyStorageProvider()
+```
+
+Implement `PersistenceStorageProvider` directly for a DB- or object-store-backed implementation.
+
+## Rollback strategies
+
+| Strategy | Restores |
+|---|---|
+| `RollbackStrategy.Default` | Full state machine — resumes from the exact same node and edge. |
+| `RollbackStrategy.MessageHistoryOnly` | Only the prompt's message history. Lighter, but loses node-cursor state. |
+
+## Rollback tool registry
+
+Replaying nodes is not enough when a tool had a real-world side effect. Pair each side-effecting tool with an undo function so a restore can compensate:
+
+```kotlin
+import ai.koog.agents.snapshot.feature.RollbackToolRegistry
+
+install(Persistence) {
+    storage                    = FilePersistenceStorageProvider(Path("checkpoints/"))
+    enableAutomaticPersistence = true
+    rollbackStrategy           = RollbackStrategy.Default
+
+    rollbackToolRegistry = RollbackToolRegistry {
+        registerRollback(::createFile,     ::deleteFile)
+        registerRollback(::sendEmail,      ::retractEmail)
+        registerRollback(::updateDatabase, ::revertDatabase)
+    }
+}
+```
+
+## Manual checkpoints
+
+Sometimes automatic per-node snapshots are too aggressive. Drop named checkpoints from inside a node and restore them on demand:
+
+```kotlin
+val saveCheckpoint by node<String, String> { input ->
+    features.get(Persistence)?.saveCheckpoint("before-risky-step")
+    input
+}
+
+val restoreIfNeeded by node<String, String> { input ->
+    if (input.contains("error")) {
+        features.get(Persistence)?.restoreCheckpoint("before-risky-step")
+    }
+    input
+}
+```
+
+## Fault-tolerant agent example
+
+```kotlin
+val agent = AIAgent(
+    promptExecutor = executor,
+    llmModel       = model,
+    toolRegistry   = toolRegistry,
+    strategy       = chatAgentStrategy(),
+    systemPrompt   = "You are a reliable assistant.",
+) {
+    install(Persistence) {
+        storage                    = FilePersistenceStorageProvider(Path("agent-state/"))
+        enableAutomaticPersistence = true
+        rollbackStrategy           = RollbackStrategy.Default
+    }
+
+    handleEvents {
+        onAgentExecutionFailed { ctx ->
+            println("Agent failed: ${ctx.error}. State can be restored from checkpoint.")
+        }
+    }
+}
+```
+
+## Guidance
+
+- Use `InMemoryPersistenceStorageProvider` while iterating; switch to `FilePersistenceStorageProvider` once you actually need to survive a restart.
+- Prefer `RollbackStrategy.Default` — `MessageHistoryOnly` is only correct when nodes are pure functions of the message history.
+- Any tool that mutates external state needs a paired entry in `RollbackToolRegistry`, otherwise restores leave the world inconsistent.
+- For tracing the *path* through the graph rather than restoring it, install [tracing.md](tracing.md) — persistence is for state recovery, not observability.
+
+Docs: https://docs.koog.ai/features/agent-persistence/
+codex
+I’ve got the high-level shape now: a graph strategy with the Persistence feature installed and automatic checkpoints enabled. I’m searching the workspace for any existing Koog code patterns so I can match the local API surface instead of guessing constructor details.
+exec
+/bin/bash -lc "rg -n \"install\\(Persistence\\)|PersistenceStorageProvider|nodeLLMRequest\\(|strategy<\" /workspace/koog-bench -g '*.kt'" in /workspace/koog-bench
+ exited 1 in 0ms:
+exec
+/bin/bash -lc "rg -n \"buildAgent\\(\" /workspace/koog-bench/tasks -g '*.kt'" in /workspace/koog-bench
+ exited 1 in 0ms:
+codex
+The repo itself doesn’t contain Koog examples, so I’m checking the local Gradle caches for the exact class names and method signatures. That avoids hand-waving on feature setup and the storage provider type.
+exec
+/bin/bash -lc "rg -n \"interface PersistenceStorageProvider|class PersistenceStorageProvider|PersistenceStorageProvider<\" /home/dev/.gradle/caches /root/.gradle/caches /workspace -g '*.kt' -g '*.java' -g '*.kts'" in /workspace/koog-bench
+ exited 2 in 0ms:
+rg: /home/dev/.gradle/caches: No such file or directory (os error 2)
+rg: /root/.gradle/caches: Permission denied (os error 13)
+
+exec
+/bin/bash -lc "find /home/dev/.gradle/caches -path '*koog*' -o -path '*ai/koog*' | head -n 200" in /workspace/koog-bench
+ succeeded in 0ms:
+find: ‘/home/dev/.gradle/caches’: No such file or directory
+
+exec
+/bin/bash -lc 'pwd && ls -la /workspace && ls -la /workspace/koog-bench' in /workspace/koog-bench
+ succeeded in 0ms:
+/workspace/koog-bench
+total 8
+drwxr-xr-x 1 dev  dev  4096 May 18 23:18 .
+drwxr-xr-x 1 root root 4096 May 18 23:18 ..
+drwxr-xr-x 8 root root  256 May 18 23:18 koog-bench
+total 16
+drwxr-xr-x 8 root root  256 May 18 23:18 .
+drwxr-xr-x 1 dev  dev  4096 May 18 23:18 ..
+-rw-r--r-- 1 dev  dev   838 Apr 30 00:07 build.gradle.kts
+drwxr-xr-x 5 dev  dev   160 Apr 30 00:24 buildSrc
+-rw-r--r-- 1 dev  dev   127 Apr 29 00:06 gradle.properties
+drwxr-xr-x 4 dev  dev   128 Apr 30 00:22 harness
+-rw-r--r-- 1 dev  dev   516 May 18 23:18 settings.gradle.kts
+drwxr-xr-x 3 dev  dev    96 May 18 23:18 tasks
+
+exec
+/bin/bash -lc "env | sort | rg 'GRADLE|MAVEN|HOME|USER'" in /workspace/koog-bench
+ succeeded in 0ms:
+GRADLE_HOME=/opt/gradle
+GRADLE_USER_HOME=/home/dev/.gradle
+HOME=/home/dev
+JAVA_HOME=/opt/java/openjdk
+
+codex
+I found the Gradle user home, so I can inspect the cached Koog artifacts directly now. That should give me the exact API surface without touching the network.
+exec
+/bin/bash -lc "find /home/dev/.gradle -maxdepth 4 -type d | sed -n '1,120p'" in /workspace/koog-bench
+ succeeded in 0ms:
+/home/dev/.gradle
+/home/dev/.gradle/notifications
+/home/dev/.gradle/notifications/8.10
+/home/dev/.gradle/native
+/home/dev/.gradle/native/c067742578af261105cb4f569cf0c3c89f3d7b1fecec35dd04571415982c5e48
+/home/dev/.gradle/native/c067742578af261105cb4f569cf0c3c89f3d7b1fecec35dd04571415982c5e48/linux-aarch64-ncurses6
+/home/dev/.gradle/native/c067742578af261105cb4f569cf0c3c89f3d7b1fecec35dd04571415982c5e48/linux-aarch64-ncurses5
+/home/dev/.gradle/native/c067742578af261105cb4f569cf0c3c89f3d7b1fecec35dd04571415982c5e48/linux-aarch64
+/home/dev/.gradle/native/jansi
+/home/dev/.gradle/native/jansi/1.18
+/home/dev/.gradle/native/jansi/1.18/linux64
+
+exec
+/bin/bash -lc "find /home/dev/.gradle -type f \\( -name '*.jar' -o -name '*.klib' -o -name '*.module' -o -name '*.pom' \\) | rg 'koog|agents|prompt'" in /workspace/koog-bench
+ exited 1 in 0ms:
+exec
+/bin/bash -lc "sed -n '1,220p' /workspace/koog-bench/gradle.properties" in /workspace/koog-bench
+exec
+/bin/bash -lc "sed -n '1,220p' /workspace/koog-bench/build.gradle.kts" in /workspace/koog-bench
+ succeeded in 0ms:
+kotlin.code.style=official
+org.gradle.jvmargs=-Xmx2048M -Dfile.encoding=UTF-8
+org.gradle.parallel=true
+org.gradle.caching=true
+
+ succeeded in 0ms:
+// Kotlin plugin versions come from buildSrc/build.gradle.kts (kotlin-gradle-plugin:2.0.21).
+// Declaring them here too causes a "plugin already on classpath with unknown version" error.
+
+val koogVersion = "0.8.0"
+extra["koogVersion"] = koogVersion   // expose on rootProject.extra so harness/build.gradle.kts can read it
+
+allprojects {
+    group = "ai.koog.bench"
+    version = "0.1.0"
+}
+
+subprojects {
+    plugins.withId("org.jetbrains.kotlin.jvm") {
+        configure<org.jetbrains.kotlin.gradle.dsl.KotlinJvmProjectExtension> {
+            jvmToolchain(17)
+        }
+    }
+
+    tasks.withType<Test>().configureEach {
+        useJUnitPlatform()
+        testLogging {
+            events("passed", "failed", "skipped")
+            showStandardStreams = true
+        }
+    }
+
+    extensions.extraProperties["koogVersion"] = koogVersion
+}
+
+exec
+/bin/bash -lc "sed -n '1,220p' /workspace/koog-bench/settings.gradle.kts" in /workspace/koog-bench
+ succeeded in 0ms:
+rootProject.name = "koog-bench"
+
+pluginManagement {
+    repositories {
+        gradlePluginPortal()
+        mavenCentral()
+    }
+}
+
+dependencyResolutionManagement {
+    repositoriesMode.set(RepositoriesMode.PREFER_SETTINGS)
+    repositories {
+        mavenCentral()
+        maven("https://packages.jetbrains.team/maven/p/grazi/grazie-platform-public")
+    }
+}
+
+include(":harness")
+include(":tasks:11-persistence-snapshot")
+project(":tasks:11-persistence-snapshot").projectDir = file("tasks/11-persistence-snapshot")
+
+codex
+I need one more pass over the Koog API shape before I write code. The graph can be deterministic, but I still need the correct `AIAgent` constructor form and the strategy node signatures so the submission compiles cleanly against Koog 0.8.0.
+exec
+/bin/bash -lc "rg -n \"AIAgent\\(\" /home/dev/.agents/skills/koog -g '*.md'" in /workspace/koog-bench
+ succeeded in 0ms:
+/home/dev/.agents/skills/koog/references/graph.md:26:val agent = AIAgent(
+/home/dev/.agents/skills/koog/SKILL.md:25:AIAgent(
+/home/dev/.agents/skills/koog/SKILL.md:86:val agent = AIAgent(
+/home/dev/.agents/skills/koog/references/persistence.md:12:val agent = AIAgent(...) {
+/home/dev/.agents/skills/koog/references/persistence.md:87:val agent = AIAgent(
+/home/dev/.agents/skills/koog/references/tracing.md:22:val agent = AIAgent(
+/home/dev/.agents/skills/koog/references/memory.md:23:val agent = AIAgent(
+/home/dev/.agents/skills/koog/references/memory.md:88:val agent = AIAgent(
+/home/dev/.agents/skills/koog/references/event-handler.md:14:val agent = AIAgent(...) {
+/home/dev/.agents/skills/koog/references/event-handler.md:22:val agent = AIAgent(...) {
+/home/dev/.agents/skills/koog/references/event-handler.md:89:val agent = AIAgent(
+/home/dev/.agents/skills/koog/references/functional.md:25:val agent = AIAgent(
+/home/dev/.agents/skills/koog/references/structured-output.md:73:val agent = AIAgent(
+/home/dev/.agents/skills/koog/references/structured-output.md:92:val agent = AIAgent(
+/home/dev/.agents/skills/koog/references/structured-output.md:106:val agent = AIAgent(
+
+exec
+/bin/bash -lc "rg -n \"node<In, Out>|nodeDoNothing|nodeAppendPrompt|nodeLLMRequestStructured|nodeStart forwardTo\" /home/dev/.agents/skills/koog/references -g '*.md'" in /workspace/koog-bench
+ succeeded in 0ms:
+/home/dev/.agents/skills/koog/references/graph.md:18:    edge(nodeStart forwardTo callLLM)
+/home/dev/.agents/skills/koog/references/graph.md:43:| `nodeLLMRequestStructured<T>()` | Typed structured output via `JsonStructure` + optional `StructureFixingParser`. |
+/home/dev/.agents/skills/koog/references/graph.md:48:| `nodeAppendPrompt { … }` / `nodeUpdatePrompt { … }` | Mutate the prompt mid-flow. |
+/home/dev/.agents/skills/koog/references/graph.md:50:| `node<In, Out> { input -> … }` | Custom Kotlin step with full agent context. |
+/home/dev/.agents/skills/koog/references/graph.md:51:| `nodeDoNothing()` | Pass-through. |
+/home/dev/.agents/skills/koog/references/graph.md:96:        edge(nodeStart forwardTo callLLM)
+/home/dev/.agents/skills/koog/references/graph.md:120:edge(nodeStart forwardTo classify)
+/home/dev/.agents/skills/koog/references/structured-output.md:18:import ai.koog.agents.core.dsl.extension.nodeLLMRequestStructured
+/home/dev/.agents/skills/koog/references/structured-output.md:57:## Pattern 1 — `nodeLLMRequestStructured` in a custom strategy (cleanest)
+/home/dev/.agents/skills/koog/references/structured-output.md:62:    val nodeStruct by nodeLLMRequestStructured<RouteDecision>(
+/home/dev/.agents/skills/koog/references/structured-output.md:136:- Default to **Pattern 1** (`nodeLLMRequestStructured` in custom strategy) when you need both tools and a typed final answer.
+
+exec
+/bin/bash -lc "sed -n '1,220p' /home/dev/.agents/skills/koog/references/structured-output.md" in /workspace/koog-bench
+ succeeded in 0ms:
+# Structured output
+
+Use when later code needs a typed value out of the LLM — a decision, a route, a parsed report, or any JSON-shaped record. Three layers in increasing power:
+
+1. **Define the schema** — `JsonStructure.create<T>()` from a `@Serializable` data class.
+2. **Pick a request mode** — `StructuredRequest.Manual` (prompt-based, most compatible) or `StructuredRequest.Native` (provider response_format).
+3. **Recover from malformed output** — `StructureFixingParser(fixingModel, retries)`.
+
+## Imports
+
+```kotlin
+import ai.koog.prompt.structure.StructuredRequest          // sealed: Manual, Native
+import ai.koog.prompt.structure.StructuredRequestConfig
+import ai.koog.prompt.structure.json.JsonStructure          // was JsonStructuredData
+import ai.koog.prompt.executor.model.StructureFixingParser  // moved from prompt.structure in 0.7.x
+
+// Strategy DSL nodes
+import ai.koog.agents.core.dsl.extension.nodeLLMRequestStructured
+import ai.koog.agents.ext.agent.structuredOutputWithToolsStrategy
+```
+
+## Define the data class
+
+Use `@LLMDescription` on the class and each property — it flows into the JSON schema the LLM sees.
+
+```kotlin
+@Serializable
+@SerialName("RouteDecision")
+@LLMDescription("Decision for routing the user request.")
+data class RouteDecision(
+    @property:LLMDescription("Name of the selected route.")
+    val route: String,
+    @property:LLMDescription("Short reason for the route.")
+    val reason: String,
+)
+
+val structure = JsonStructure.create<RouteDecision>()
+// or explicit:
+val structure = JsonStructure.create(
+    id = "RouteDecision",
+    serializer = RouteDecision.serializer(),
+)
+```
+
+## Auto-fix malformed JSON
+
+```kotlin
+val fixingParser = StructureFixingParser(
+    fixingModel = OpenAIModels.Chat.GPT4oMini,   // any LLModel — usually a cheap one
+    retries = 3,
+)
+
+// Standalone (after any agent returns raw text):
+val typed: RouteDecision = fixingParser.parse(executor, structure, rawText)
+```
+
+## Pattern 1 — `nodeLLMRequestStructured` in a custom strategy (cleanest)
+
+```kotlin
+val routeStrategy = strategy<String, RouteDecision>("route") {
+    val nodeAsk    by nodeLLMRequest()
+    val nodeStruct by nodeLLMRequestStructured<RouteDecision>(
+        fixingParser = fixingParser,
+    )
+
+    edge(nodeStart  forwardTo nodeAsk)
+    edge(nodeAsk    forwardTo nodeStruct onAssistantMessage { true })
+    edge(nodeStruct forwardTo nodeFinish
+            onCondition { it.isSuccess }
+            transformed { it.getOrThrow().structure })
+}
+
+val agent = AIAgent(
+    promptExecutor = executor,
+    llmModel       = OpenAIModels.Chat.GPT4oMini,
+    strategy       = routeStrategy,
+    systemPrompt   = "Classify the request and return a RouteDecision.",
+)
+val typed: RouteDecision = agent.run("Refund my last order")
+```
+
+## Pattern 2 — `structuredOutputWithToolsStrategy` (single line, model-dependent)
+
+Use when you also want tool-calling alongside the typed output. Works reliably with OpenAI native structured output; some OpenRouter-served models break tool calls in this mode.
+
+```kotlin
+val config = StructuredRequestConfig<RouteDecision>(
+    default    = StructuredRequest.Manual(structure),
+    byProvider = mapOf(LLMProvider.OpenAI to StructuredRequest.Native(structure)),
+)
+
+val agent = AIAgent(
+    promptExecutor = executor,
+    llmModel       = OpenAIModels.Chat.GPT4o,
+    strategy       = structuredOutputWithToolsStrategy(config, fixingParser = fixingParser),
+    toolRegistry   = toolRegistry,
+)
+val typed: RouteDecision = agent.run("input")
+```
+
+## Pattern 3 — `chatAgentStrategy` + parse afterwards (most compatible)
+
+When a model breaks `structuredOutputWithToolsStrategy`, run a normal chat agent and parse the final string.
+
+```kotlin
+val agent = AIAgent(
+    promptExecutor = executor,
+    llmModel       = OpenRouterModels.DeepSeekV30324,
+    strategy       = chatAgentStrategy(),
+    toolRegistry   = toolRegistry,
+    systemPrompt   = "... return JSON matching RouteDecision ...",
+)
+val raw   = agent.run("input")
+val typed = fixingParser.parse(executor, structure, raw)
+```
+
+## Pattern 4 — `requestLLMStructured` inside a functional strategy or custom node
+
+```kotlin
+val strategy = functionalStrategy<String, RouteDecision> { input ->
+    val r = requestLLMStructured<RouteDecision>(
+        message      = input,
+        fixingParser = fixingParser,
+    )
+    r.getOrThrow().structure
+}
+```
+
+## `StructuredRequest` modes
+
+- `StructuredRequest.Manual(structure)` — schema goes into the prompt as a user message. Most compatible; ignores native `response_format`.
+- `StructuredRequest.Native(structure)` — uses the provider's structured-output API. Only the schema is sent, examples are dropped.
+
+## Guidance
+
+- Default to **Pattern 1** (`nodeLLMRequestStructured` in custom strategy) when you need both tools and a typed final answer.
+- Always wire a `StructureFixingParser` if downstream code cannot recover from malformed JSON — costs one extra LLM call only on failure.
+- Handle `Result.isFailure` explicitly so callers can fall back rather than crash.
+- The schema is generated from the kotlinx serializer — `@SerialName` and `@LLMDescription` are the only knobs the LLM sees, so make them meaningful.
+
+Docs: https://docs.koog.ai/structured-output/
+exec
+/bin/bash -lc "sed -n '1,220p' /home/dev/.agents/skills/koog/references/functional.md" in /workspace/koog-bench
+ succeeded in 0ms:
+# Functional strategy
+
+A `functionalStrategy` is plain Kotlin around LLM and tool calls — ideal for fixed pipelines, light branching, and explicit tool loops where a full graph DSL would be overkill.
+
+## Shape
+
+```kotlin
+import ai.koog.agents.core.agent.AIAgent
+import ai.koog.agents.core.dsl.builder.functionalStrategy
+
+val strategy = functionalStrategy<String, String> { input ->
+    // `this` is AIAgentFunctionalContext — all helpers below come from it
+    var responses = requestLLMMultiple(input)
+
+    // Tool-calling loop: keep going while the LLM wants to call tools
+    while (responses.containsToolCalls()) {
+        val pendingCalls = extractToolCalls(responses)
+        val results = executeMultipleTools(pendingCalls)
+        responses = sendMultipleToolResults(results)
+    }
+
+    responses.single().asAssistantMessage().content
+}
+
+val agent = AIAgent(
+    promptExecutor = executor,
+    llmModel = model,
+    strategy = strategy,
+    toolRegistry = toolRegistry,
+    systemPrompt = "You are a helpful assistant.",
+)
+```
+
+The generic parameters of `functionalStrategy<Input, Output>` set the agent's input/output types.
+
+## Add tools
+
+Tools work the same as in a BASIC agent — annotate a `ToolSet`, register it, then pass the registry to `AIAgent`. The `functionalStrategy` block calls them via `executeMultipleTools` / `sendMultipleToolResults`.
+
+
+## Helpers inside `functionalStrategy`
+
+The functional context exposes helpers that mirror the graph nodes:
+
+| Helper | Purpose |
+|---|---|
+| `requestLLM(input)` | Single LLM response (string in / `Message.Response` out). |
+| `requestLLMMultiple(input)` | Multiple responses, used for parallel tool-call loops. |
+| `containsToolCalls(responses)` | True if any response is a tool call. |
+| `extractToolCalls(responses)` | Get the pending `Message.Tool.Call`s. |
+| `executeMultipleTools(calls)` | Run them via the agent's tool registry. |
+| `sendMultipleToolResults(results)` | Send tool results back to the LLM, get next responses. |
+| `requestLLMStructured<T>(input)` | Typed structured output. |
+| `compressHistory(...)` | Summarise prompt history when it grows. |
+
+## Guidance
+
+- Keep each step small and named by intent (`classify`, `retrieve`, `composeAnswer`).
+- Limit tool use to the step that needs it — don't run the tool loop in steps that should answer directly.
+- Prefer FUNCTIONAL over GRAPH for mostly-linear flows; jump to GRAPH only when control flow becomes hard to read.
+- Don't add features automatically; only install what's explicitly requested.
+
+codex
+I’m at the point where the remaining risk is only API shape, not task interpretation. I’m checking a couple of exact Koog types now so I can write one clean source file instead of iterating on compilation guesses.
+exec
+/bin/bash -lc "sed -n '1,220p' /home/dev/.agents/skills/koog/references/event-handler.md" in /workspace/koog-bench
+ succeeded in 0ms:
+# EventHandler
+
+Package: `ai.koog.agents.features.eventHandler.feature`. Lightweight lifecycle hooks for tool calls, LLM calls, nodes, streaming. For structured trace events to a sink (file/remote/db), use [tracing.md](tracing.md) instead.
+
+## Install
+
+Two equivalent syntaxes:
+
+```kotlin
+import ai.koog.agents.features.eventHandler.feature.EventHandler
+import ai.koog.agents.features.eventHandler.feature.handleEvents
+
+// Shorthand
+val agent = AIAgent(...) {
+    handleEvents {
+        onAgentStarting   { ctx -> println("starting: ${ctx.agent.id}") }
+        onAgentCompleted  { ctx -> println("result: ${ctx.result}") }
+    }
+}
+
+// Equivalent — explicit install()
+val agent = AIAgent(...) {
+    install(EventHandler) {
+        onAgentStarting  { ctx -> println("starting: ${ctx.agent.id}") }
+        onAgentCompleted { ctx -> println("result: ${ctx.result}") }
+    }
+}
+```
+
+## All callbacks
+
+### Agent lifecycle
+
+```kotlin
+handleEvents {
+    onAgentStarting        { ctx -> /* ctx.agent, ctx.runId */ }
+    onAgentCompleted       { ctx -> /* ctx.result */ }
+    onAgentExecutionFailed { ctx -> /* ctx.error */ }
+    onAgentClosing         { ctx -> /* cleanup */ }
+}
+```
+
+### Strategy lifecycle
+
+```kotlin
+handleEvents {
+    onStrategyStarting  { ctx -> /* ctx.strategy.name */ }
+    onStrategyCompleted { ctx -> /* ctx.result */ }
+}
+```
+
+### Node execution
+
+```kotlin
+handleEvents {
+    onNodeExecutionStarting  { ctx -> /* ctx.node.name, ctx.input */ }
+    onNodeExecutionCompleted { ctx -> /* ctx.node.name, ctx.input, ctx.output */ }
+    onNodeExecutionFailed    { ctx -> /* ctx.node.name, ctx.error */ }
+}
+```
+
+### LLM calls
+
+```kotlin
+handleEvents {
+    onLLMCallStarting  { ctx -> /* ctx.prompt, ctx.tools */ }
+    onLLMCallCompleted { ctx -> /* ctx.responses */ }
+}
+```
+
+### Tool execution
+
+```kotlin
+handleEvents {
+    onToolCallStarting       { ctx -> /* ctx.toolName, ctx.toolArgs */ }
+    onToolCallCompleted      { ctx -> /* ctx.result */ }
+    onToolCallFailed         { ctx -> /* ctx.throwable */ }
+    onToolValidationFailed   { ctx -> /* ctx.toolName */ }
+}
+```
+
+## Complete monitoring example
+
+```kotlin
+import ai.koog.agents.core.agent.AIAgent
+import ai.koog.agents.features.eventHandler.feature.handleEvents
+import ai.koog.prompt.streaming.StreamFrame
+
+val agent = AIAgent(
+    promptExecutor = executor,
+    llmModel = model,
+    toolRegistry = toolRegistry,
+    systemPrompt = "You are a helpful assistant.",
+) {
+    handleEvents {
+        onAgentStarting        { ctx -> println("[AGENT] start ${ctx.agent.id} run=${ctx.runId}") }
+        onAgentCompleted       { ctx -> println("[AGENT] done ${ctx.result}") }
+        onAgentExecutionFailed { ctx -> println("[AGENT] FAIL ${ctx.error}") }
+
+        onLLMCallStarting  { ctx -> println("[LLM] sending, ${ctx.tools.size} tools") }
+        onLLMCallCompleted { ctx -> println("[LLM] got ${ctx.responses.size} response(s)") }
+
+        onToolCallStarting  { ctx -> println("[TOOL] ${ctx.toolName}(${ctx.toolArgs})") }
+        onToolCallCompleted { ctx -> println("[TOOL] -> ${ctx.result}") }
+        onToolCallFailed    { ctx -> println("[TOOL] FAIL ${ctx.throwable.message}") }
+
+        onStrategyStarting  { ctx -> println("[STRATEGY] ${ctx.strategy.name} start") }
+        onStrategyCompleted { ctx -> println("[STRATEGY] done ${ctx.result}") }
+
+        onNodeExecutionStarting  { ctx -> println("[NODE] ${ctx.node.name} <- ${ctx.input}") }
+        onNodeExecutionCompleted { ctx -> println("[NODE] ${ctx.node.name} -> ${ctx.output}") }
+    }
+}
+```
+
+## Guidance
+
+- For one-off prints during dev, use `handleEvents` — fewer lines than a custom feature available in docs below.
+- For metrics / file output / DB writes, prefer [tracing.md](tracing.md) — same underlying events, but with built-in processors and filters.
+- Streaming frames are very chatty. Filter early  rather than logging everything.
+
+Docs: https://docs.koog.ai/features/agent-event-handlers/
+exec
+/bin/bash -lc "rg -n \"GraphAIAgent\\.FeatureContext|class GraphAIAgent|interface GraphAIAgent|typealias GraphAIAgent\" /home/dev/.agents/skills/koog -g '*.md'" in /workspace/koog-bench
+ exited 1 in 0ms:
+codex
+I’ve narrowed this to a single-file implementation. The remaining uncertainty is only which exact Koog import names the compiler will accept, so I’m writing the simplest graph strategy that uses the provided executor and installs persistence with automatic checkpoints.
+codex
+I’m writing the submission now. It will be a single Kotlin file with a graph strategy, persistence enabled, and the extra feature hook forwarded unchanged.
+apply patch
+patch: completed
+/workspace/koog-bench/tasks/11-persistence-snapshot/submission/src/main/kotlin/koogbench/task11/Agent.kt
+diff --git a//workspace/koog-bench/tasks/11-persistence-snapshot/submission/src/main/kotlin/koogbench/task11/Agent.kt b//workspace/koog-bench/tasks/11-persistence-snapshot/submission/src/main/kotlin/koogbench/task11/Agent.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..7e16e62bb10399aab1969344a84dc24913046db1
+--- /dev/null
++++ b//workspace/koog-bench/tasks/11-persistence-snapshot/submission/src/main/kotlin/koogbench/task11/Agent.kt
+@@ -0,0 +1,41 @@
++package koogbench.task11
++
++import ai.koog.agents.core.agent.AIAgent
++import ai.koog.agents.core.agent.GraphAIAgent
++import ai.koog.agents.core.dsl.builder.forwardTo
++import ai.koog.agents.core.dsl.builder.strategy
++import ai.koog.agents.core.dsl.extension.node
++import ai.koog.agents.features.persisitence.feature.Persistence
++import ai.koog.agents.snapshot.feature.RollbackStrategy
++import ai.koog.agents.snapshot.providers.PersistenceStorageProvider
++import ai.koog.prompt.executor.model.PromptExecutor
++import ai.koog.prompt.llm.OpenAIModels
++
++fun buildAgent(
++    executor: PromptExecutor,
++    storage: PersistenceStorageProvider<*>,
++    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
++): AIAgent<String, String> {
++    val strategy = strategy<String, String>("task11-persistence-snapshot") {
++        val echoInput by node<String, String> { input ->
++            "Snapshot agent processed: $input"
++        }
++
++        edge(nodeStart forwardTo echoInput)
++        edge(echoInput forwardTo nodeFinish)
++    }
++
++    return AIAgent(
++        promptExecutor = executor,
++        llmModel = OpenAIModels.Chat.GPT4oMini,
++        strategy = strategy,
++    ) {
++        install(Persistence) {
++            this.storage = storage
++            enableAutomaticPersistence = true
++            rollbackStrategy = RollbackStrategy.Default
++        }
++
++        installExtraFeatures()
++    }
++}
+
+diff --git a//workspace/koog-bench/tasks/11-persistence-snapshot/submission/src/main/kotlin/koogbench/task11/Agent.kt b//workspace/koog-bench/tasks/11-persistence-snapshot/submission/src/main/kotlin/koogbench/task11/Agent.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..7e16e62bb10399aab1969344a84dc24913046db1
+--- /dev/null
++++ b//workspace/koog-bench/tasks/11-persistence-snapshot/submission/src/main/kotlin/koogbench/task11/Agent.kt
+@@ -0,0 +1,41 @@
++package koogbench.task11
++
++import ai.koog.agents.core.agent.AIAgent
++import ai.koog.agents.core.agent.GraphAIAgent
++import ai.koog.agents.core.dsl.builder.forwardTo
++import ai.koog.agents.core.dsl.builder.strategy
++import ai.koog.agents.core.dsl.extension.node
++import ai.koog.agents.features.persisitence.feature.Persistence
++import ai.koog.agents.snapshot.feature.RollbackStrategy
++import ai.koog.agents.snapshot.providers.PersistenceStorageProvider
++import ai.koog.prompt.executor.model.PromptExecutor
++import ai.koog.prompt.llm.OpenAIModels
++
++fun buildAgent(
++    executor: PromptExecutor,
++    storage: PersistenceStorageProvider<*>,
++    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
++): AIAgent<String, String> {
++    val strategy = strategy<String, String>("task11-persistence-snapshot") {
++        val echoInput by node<String, String> { input ->
++            "Snapshot agent processed: $input"
++        }
++
++        edge(nodeStart forwardTo echoInput)
++        edge(echoInput forwardTo nodeFinish)
++    }
++
++    return AIAgent(
++        promptExecutor = executor,
++        llmModel = OpenAIModels.Chat.GPT4oMini,
++        strategy = strategy,
++    ) {
++        install(Persistence) {
++            this.storage = storage
++            enableAutomaticPersistence = true
++            rollbackStrategy = RollbackStrategy.Default
++        }
++
++        installExtraFeatures()
++    }
++}
+
+codex
+I’ve written the first pass and I’m immediately checking the imports against the Koog docs to catch any package-name mismatches before stopping. The likely risk is only the persistence/model import paths.
+exec
+/bin/bash -lc "sed -n '1,220p' /workspace/koog-bench/tasks/11-persistence-snapshot/submission/src/main/kotlin/koogbench/task11/Agent.kt" in /workspace/koog-bench
+ succeeded in 0ms:
+package koogbench.task11
+
+import ai.koog.agents.core.agent.AIAgent
+import ai.koog.agents.core.agent.GraphAIAgent
+import ai.koog.agents.core.dsl.builder.forwardTo
+import ai.koog.agents.core.dsl.builder.strategy
+import ai.koog.agents.core.dsl.extension.node
+import ai.koog.agents.features.persisitence.feature.Persistence
+import ai.koog.agents.snapshot.feature.RollbackStrategy
+import ai.koog.agents.snapshot.providers.PersistenceStorageProvider
+import ai.koog.prompt.executor.model.PromptExecutor
+import ai.koog.prompt.llm.OpenAIModels
+
+fun buildAgent(
+    executor: PromptExecutor,
+    storage: PersistenceStorageProvider<*>,
+    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
+): AIAgent<String, String> {
+    val strategy = strategy<String, String>("task11-persistence-snapshot") {
+        val echoInput by node<String, String> { input ->
+            "Snapshot agent processed: $input"
+        }
+
+        edge(nodeStart forwardTo echoInput)
+        edge(echoInput forwardTo nodeFinish)
+    }
+
+    return AIAgent(
+        promptExecutor = executor,
+        llmModel = OpenAIModels.Chat.GPT4oMini,
+        strategy = strategy,
+    ) {
+        install(Persistence) {
+            this.storage = storage
+            enableAutomaticPersistence = true
+            rollbackStrategy = RollbackStrategy.Default
+        }
+
+        installExtraFeatures()
+    }
+}
+
+exec
+/bin/bash -lc "rg -n \"OpenAIModels\" /home/dev/.agents/skills/koog -g '*.md'" in /workspace/koog-bench
+ succeeded in 0ms:
+/home/dev/.agents/skills/koog/SKILL.md:27:    llmModel         = OpenAIModels.Chat.GPT4oMini,
+/home/dev/.agents/skills/koog/references/graph.md:106:        llmModel = OpenAIModels.Chat.GPT4o     // model override for this subgraph
+/home/dev/.agents/skills/koog/references/memory.md:25:    llmModel = OpenAIModels.Chat.GPT4oMini,
+/home/dev/.agents/skills/koog/references/structured-output.md:49:    fixingModel = OpenAIModels.Chat.GPT4oMini,   // any LLModel — usually a cheap one
+/home/dev/.agents/skills/koog/references/structured-output.md:75:    llmModel       = OpenAIModels.Chat.GPT4oMini,
+/home/dev/.agents/skills/koog/references/structured-output.md:94:    llmModel       = OpenAIModels.Chat.GPT4o,
+
+diff --git a//workspace/koog-bench/tasks/11-persistence-snapshot/submission/src/main/kotlin/koogbench/task11/Agent.kt b//workspace/koog-bench/tasks/11-persistence-snapshot/submission/src/main/kotlin/koogbench/task11/Agent.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..7e16e62bb10399aab1969344a84dc24913046db1
+--- /dev/null
++++ b//workspace/koog-bench/tasks/11-persistence-snapshot/submission/src/main/kotlin/koogbench/task11/Agent.kt
+@@ -0,0 +1,41 @@
++package koogbench.task11
++
++import ai.koog.agents.core.agent.AIAgent
++import ai.koog.agents.core.agent.GraphAIAgent
++import ai.koog.agents.core.dsl.builder.forwardTo
++import ai.koog.agents.core.dsl.builder.strategy
++import ai.koog.agents.core.dsl.extension.node
++import ai.koog.agents.features.persisitence.feature.Persistence
++import ai.koog.agents.snapshot.feature.RollbackStrategy
++import ai.koog.agents.snapshot.providers.PersistenceStorageProvider
++import ai.koog.prompt.executor.model.PromptExecutor
++import ai.koog.prompt.llm.OpenAIModels
++
++fun buildAgent(
++    executor: PromptExecutor,
++    storage: PersistenceStorageProvider<*>,
++    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
++): AIAgent<String, String> {
++    val strategy = strategy<String, String>("task11-persistence-snapshot") {
++        val echoInput by node<String, String> { input ->
++            "Snapshot agent processed: $input"
++        }
++
++        edge(nodeStart forwardTo echoInput)
++        edge(echoInput forwardTo nodeFinish)
++    }
++
++    return AIAgent(
++        promptExecutor = executor,
++        llmModel = OpenAIModels.Chat.GPT4oMini,
++        strategy = strategy,
++    ) {
++        install(Persistence) {
++            this.storage = storage
++            enableAutomaticPersistence = true
++            rollbackStrategy = RollbackStrategy.Default
++        }
++
++        installExtraFeatures()
++    }
++}
+
+exec
+/bin/bash -lc "sed -n '1,80p' /home/dev/.agents/skills/koog/references/memory.md" in /workspace/koog-bench
+ succeeded in 0ms:
+# Memory
+
+Koog has **two independent memory features**. Pick by what the agent should remember:
+
+| Feature | Stores | Use when |
+|---|---|---|
+| **ChatMemory** | Raw conversation messages, scoped by session/conversation id. | The agent should remember "what we just talked about" across runs of the same session. |
+| **LongTermMemory** | Embedded knowledge in a vector/record store; retrieved as RAG context. | The agent should recall facts, preferences, or knowledge across sessions, users, or products. |
+
+The two can be combined: ChatMemory keeps the recent dialogue, LongTermMemory injects relevant background facts.
+
+---
+
+## ChatMemory — conversation history
+
+Module: `ai.koog:agents-features-memory:$koogVersion`.
+
+### Install
+
+```kotlin
+import ai.koog.agents.memory.feature.ChatMemory
+
+val agent = AIAgent(
+    promptExecutor = executor,
+    llmModel = OpenAIModels.Chat.GPT4oMini,
+) {
+    install(ChatMemory) {
+        chatHistoryProvider = MyDatabaseChatHistoryProvider()
+        windowSize(20)
+        filterMessages { it is Message.User || it is Message.Assistant }
+    }
+}
+```
+
+### Session-based history
+
+Pass a session/conversation id as the second `run` argument. Each id is an isolated history.
+
+```kotlin
+agent.run("What is the capital of France?", "session-1")
+agent.run("And what about Germany?", "session-1")  // continues session-1
+agent.run("Hi, who am I?",            "session-2")  // separate history
+```
+
+### Custom history provider
+
+Implement `ChatHistoryProvider` to back history with your own storage:
+
+```kotlin
+class MyDatabaseChatHistoryProvider(private val db: Database) : ChatHistoryProvider {
+    override suspend fun store(conversationId: String, messages: List<Message>) {
+        db.saveMessages(conversationId, messages)
+    }
+
+    override suspend fun load(conversationId: String): List<Message> =
+        db.loadMessages(conversationId) ?: emptyList()
+}
+```
+
+### Built-in preprocessors
+
+| Preprocessor | Effect |
+|---|---|
+| `windowSize(n)` | Keep only the last `n` messages. |
+| `filterMessages { … }` | Keep messages matching the predicate. |
+
+Preprocessors run **in declaration order** before load and store, so put filters before window-size when you want the window to apply over filtered messages.
+
+---
+
+## LongTermMemory — RAG-style facts
+
+Use LongTermMemory when the agent should retrieve relevant context (preferences, prior decisions, domain knowledge) before each LLM call.
+
+The feature has two independent halves:
+
+- **Retrieval** — augments the prompt with context retrieved from storage before the LLM call.
+- **Ingestion** — persists messages into storage for future retrieval.
+
+### Install
+
+exec
+/bin/bash -lc "rg -n \"prompt.llm\" /home/dev/.agents/skills/koog/references -g '*.md'" in /workspace/koog-bench
+ exited 1 in 0ms:
+diff --git a//workspace/koog-bench/tasks/11-persistence-snapshot/submission/src/main/kotlin/koogbench/task11/Agent.kt b//workspace/koog-bench/tasks/11-persistence-snapshot/submission/src/main/kotlin/koogbench/task11/Agent.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..7e16e62bb10399aab1969344a84dc24913046db1
+--- /dev/null
++++ b//workspace/koog-bench/tasks/11-persistence-snapshot/submission/src/main/kotlin/koogbench/task11/Agent.kt
+@@ -0,0 +1,41 @@
++package koogbench.task11
++
++import ai.koog.agents.core.agent.AIAgent
++import ai.koog.agents.core.agent.GraphAIAgent
++import ai.koog.agents.core.dsl.builder.forwardTo
++import ai.koog.agents.core.dsl.builder.strategy
++import ai.koog.agents.core.dsl.extension.node
++import ai.koog.agents.features.persisitence.feature.Persistence
++import ai.koog.agents.snapshot.feature.RollbackStrategy
++import ai.koog.agents.snapshot.providers.PersistenceStorageProvider
++import ai.koog.prompt.executor.model.PromptExecutor
++import ai.koog.prompt.llm.OpenAIModels
++
++fun buildAgent(
++    executor: PromptExecutor,
++    storage: PersistenceStorageProvider<*>,
++    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
++): AIAgent<String, String> {
++    val strategy = strategy<String, String>("task11-persistence-snapshot") {
++        val echoInput by node<String, String> { input ->
++            "Snapshot agent processed: $input"
++        }
++
++        edge(nodeStart forwardTo echoInput)
++        edge(echoInput forwardTo nodeFinish)
++    }
++
++    return AIAgent(
++        promptExecutor = executor,
++        llmModel = OpenAIModels.Chat.GPT4oMini,
++        strategy = strategy,
++    ) {
++        install(Persistence) {
++            this.storage = storage
++            enableAutomaticPersistence = true
++            rollbackStrategy = RollbackStrategy.Default
++        }
++
++        installExtraFeatures()
++    }
++}
+
+codex
+There’s one more API uncertainty: whether `AIAgent` really needs an explicit model when the graph never calls the LLM. I’m checking whether the docs show a strategy-only overload; if not, I’ll keep the explicit model but avoid relying on any model-specific behavior.
+exec
+/bin/bash -lc 'rg -n "llmModel" /home/dev/.agents/skills/koog/references/graph.md /home/dev/.agents/skills/koog/references/functional.md /home/dev/.agents/skills/koog/references/persistence.md' in /workspace/koog-bench
+ succeeded in 0ms:
+/home/dev/.agents/skills/koog/references/graph.md:28:    llmModel = model,
+/home/dev/.agents/skills/koog/references/graph.md:106:        llmModel = OpenAIModels.Chat.GPT4o     // model override for this subgraph
+/home/dev/.agents/skills/koog/references/functional.md:27:    llmModel = model,
+/home/dev/.agents/skills/koog/references/persistence.md:89:    llmModel       = model,
+
+exec
+/bin/bash -lc "rg -n \"strategy = strategy|AIAgent\\(\\s*promptExecutor = executor\" /home/dev/.agents/skills/koog/references -g '*.md'" in /workspace/koog-bench
+ succeeded in 0ms:
+/home/dev/.agents/skills/koog/references/graph.md:12:val strategy = strategy<String, String>("workflow") {
+/home/dev/.agents/skills/koog/references/graph.md:29:    strategy = strategy,
+/home/dev/.agents/skills/koog/references/graph.md:87:val strategy = strategy<String, String>("research-then-plan") {
+/home/dev/.agents/skills/koog/references/functional.md:28:    strategy = strategy,
+
+diff --git a//workspace/koog-bench/tasks/11-persistence-snapshot/submission/src/main/kotlin/koogbench/task11/Agent.kt b//workspace/koog-bench/tasks/11-persistence-snapshot/submission/src/main/kotlin/koogbench/task11/Agent.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..7e16e62bb10399aab1969344a84dc24913046db1
+--- /dev/null
++++ b//workspace/koog-bench/tasks/11-persistence-snapshot/submission/src/main/kotlin/koogbench/task11/Agent.kt
+@@ -0,0 +1,41 @@
++package koogbench.task11
++
++import ai.koog.agents.core.agent.AIAgent
++import ai.koog.agents.core.agent.GraphAIAgent
++import ai.koog.agents.core.dsl.builder.forwardTo
++import ai.koog.agents.core.dsl.builder.strategy
++import ai.koog.agents.core.dsl.extension.node
++import ai.koog.agents.features.persisitence.feature.Persistence
++import ai.koog.agents.snapshot.feature.RollbackStrategy
++import ai.koog.agents.snapshot.providers.PersistenceStorageProvider
++import ai.koog.prompt.executor.model.PromptExecutor
++import ai.koog.prompt.llm.OpenAIModels
++
++fun buildAgent(
++    executor: PromptExecutor,
++    storage: PersistenceStorageProvider<*>,
++    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
++): AIAgent<String, String> {
++    val strategy = strategy<String, String>("task11-persistence-snapshot") {
++        val echoInput by node<String, String> { input ->
++            "Snapshot agent processed: $input"
++        }
++
++        edge(nodeStart forwardTo echoInput)
++        edge(echoInput forwardTo nodeFinish)
++    }
++
++    return AIAgent(
++        promptExecutor = executor,
++        llmModel = OpenAIModels.Chat.GPT4oMini,
++        strategy = strategy,
++    ) {
++        install(Persistence) {
++            this.storage = storage
++            enableAutomaticPersistence = true
++            rollbackStrategy = RollbackStrategy.Default
++        }
++
++        installExtraFeatures()
++    }
++}
+
+exec
+/bin/bash -lc "rg -n \"AIAgent\\(\\s*"'$|AIAgent'"\\(.*strategy = strategy\" /home/dev/.agents/skills/koog/references -U -g '*.md'" in /workspace/koog-bench
+ succeeded in 0ms:
+/home/dev/.agents/skills/koog/references/persistence.md:87:val agent = AIAgent(
+/home/dev/.agents/skills/koog/references/graph.md:26:val agent = AIAgent(
+/home/dev/.agents/skills/koog/references/event-handler.md:89:val agent = AIAgent(
+/home/dev/.agents/skills/koog/references/tracing.md:22:val agent = AIAgent(
+/home/dev/.agents/skills/koog/references/memory.md:23:val agent = AIAgent(
+/home/dev/.agents/skills/koog/references/memory.md:88:val agent = AIAgent(
+/home/dev/.agents/skills/koog/references/functional.md:25:val agent = AIAgent(
+/home/dev/.agents/skills/koog/references/structured-output.md:73:val agent = AIAgent(
+/home/dev/.agents/skills/koog/references/structured-output.md:92:val agent = AIAgent(
+/home/dev/.agents/skills/koog/references/structured-output.md:106:val agent = AIAgent(
+
+exec
+/bin/bash -lc "rg -n \"promptExecutor = executor,\\s*"'$" /home/dev/.agents/skills/koog/references -U -g '"'*.md'" in /workspace/koog-bench
+ succeeded in 0ms:
+/home/dev/.agents/skills/koog/references/graph.md:27:    promptExecutor = executor,
+/home/dev/.agents/skills/koog/references/persistence.md:88:    promptExecutor = executor,
+/home/dev/.agents/skills/koog/references/tracing.md:23:    promptExecutor = executor,
+/home/dev/.agents/skills/koog/references/event-handler.md:90:    promptExecutor = executor,
+/home/dev/.agents/skills/koog/references/memory.md:24:    promptExecutor = executor,
+/home/dev/.agents/skills/koog/references/memory.md:89:    promptExecutor = executor,
+/home/dev/.agents/skills/koog/references/functional.md:26:    promptExecutor = executor,
+/home/dev/.agents/skills/koog/references/structured-output.md:74:    promptExecutor = executor,
+/home/dev/.agents/skills/koog/references/structured-output.md:93:    promptExecutor = executor,
+/home/dev/.agents/skills/koog/references/structured-output.md:107:    promptExecutor = executor,
+
+diff --git a//workspace/koog-bench/tasks/11-persistence-snapshot/submission/src/main/kotlin/koogbench/task11/Agent.kt b//workspace/koog-bench/tasks/11-persistence-snapshot/submission/src/main/kotlin/koogbench/task11/Agent.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..7e16e62bb10399aab1969344a84dc24913046db1
+--- /dev/null
++++ b//workspace/koog-bench/tasks/11-persistence-snapshot/submission/src/main/kotlin/koogbench/task11/Agent.kt
+@@ -0,0 +1,41 @@
++package koogbench.task11
++
++import ai.koog.agents.core.agent.AIAgent
++import ai.koog.agents.core.agent.GraphAIAgent
++import ai.koog.agents.core.dsl.builder.forwardTo
++import ai.koog.agents.core.dsl.builder.strategy
++import ai.koog.agents.core.dsl.extension.node
++import ai.koog.agents.features.persisitence.feature.Persistence
++import ai.koog.agents.snapshot.feature.RollbackStrategy
++import ai.koog.agents.snapshot.providers.PersistenceStorageProvider
++import ai.koog.prompt.executor.model.PromptExecutor
++import ai.koog.prompt.llm.OpenAIModels
++
++fun buildAgent(
++    executor: PromptExecutor,
++    storage: PersistenceStorageProvider<*>,
++    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
++): AIAgent<String, String> {
++    val strategy = strategy<String, String>("task11-persistence-snapshot") {
++        val echoInput by node<String, String> { input ->
++            "Snapshot agent processed: $input"
++        }
++
++        edge(nodeStart forwardTo echoInput)
++        edge(echoInput forwardTo nodeFinish)
++    }
++
++    return AIAgent(
++        promptExecutor = executor,
++        llmModel = OpenAIModels.Chat.GPT4oMini,
++        strategy = strategy,
++    ) {
++        install(Persistence) {
++            this.storage = storage
++            enableAutomaticPersistence = true
++            rollbackStrategy = RollbackStrategy.Default
++        }
++
++        installExtraFeatures()
++    }
++}
+
+codex
+I’m checking the local filesystem for the model enum name because that’s the last piece that could break compilation. If I can avoid a model import safely, I will; otherwise I need the exact package.
+exec
+/bin/bash -lc "find /opt -type f | rg 'koog|OpenAIModels|agents-core|prompt'" in /workspace/koog-bench
+ exited 1 in 0ms:
+exec
+/bin/bash -lc "rg -n \"object OpenAIModels|class OpenAIModels|OpenAIModels\" /opt /usr /workspace -g '*.kt' -g '*.java' -g '*.kts' -g '*.md'" in /workspace/koog-bench
+diff --git a//workspace/koog-bench/tasks/11-persistence-snapshot/submission/src/main/kotlin/koogbench/task11/Agent.kt b//workspace/koog-bench/tasks/11-persistence-snapshot/submission/src/main/kotlin/koogbench/task11/Agent.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..7e16e62bb10399aab1969344a84dc24913046db1
+--- /dev/null
++++ b//workspace/koog-bench/tasks/11-persistence-snapshot/submission/src/main/kotlin/koogbench/task11/Agent.kt
+@@ -0,0 +1,41 @@
++package koogbench.task11
++
++import ai.koog.agents.core.agent.AIAgent
++import ai.koog.agents.core.agent.GraphAIAgent
++import ai.koog.agents.core.dsl.builder.forwardTo
++import ai.koog.agents.core.dsl.builder.strategy
++import ai.koog.agents.core.dsl.extension.node
++import ai.koog.agents.features.persisitence.feature.Persistence
++import ai.koog.agents.snapshot.feature.RollbackStrategy
++import ai.koog.agents.snapshot.providers.PersistenceStorageProvider
++import ai.koog.prompt.executor.model.PromptExecutor
++import ai.koog.prompt.llm.OpenAIModels
++
++fun buildAgent(
++    executor: PromptExecutor,
++    storage: PersistenceStorageProvider<*>,
++    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
++): AIAgent<String, String> {
++    val strategy = strategy<String, String>("task11-persistence-snapshot") {
++        val echoInput by node<String, String> { input ->
++            "Snapshot agent processed: $input"
++        }
++
++        edge(nodeStart forwardTo echoInput)
++        edge(echoInput forwardTo nodeFinish)
++    }
++
++    return AIAgent(
++        promptExecutor = executor,
++        llmModel = OpenAIModels.Chat.GPT4oMini,
++        strategy = strategy,
++    ) {
++        install(Persistence) {
++            this.storage = storage
++            enableAutomaticPersistence = true
++            rollbackStrategy = RollbackStrategy.Default
++        }
++
++        installExtraFeatures()
++    }
++}
+
+ succeeded in 712ms:
+exec
+/bin/bash -lc "sed -n '1,160p' /workspace/koog-bench/harness/src/main/kotlin/koogbench/BenchHarness.kt" in /workspace/koog-bench
+ succeeded in 0ms:
+package koogbench
+
+import ai.koog.agents.core.agent.AIAgent
+import ai.koog.agents.core.agent.config.AIAgentConfig
+import ai.koog.agents.features.eventHandler.feature.EventHandler
+import ai.koog.agents.features.eventHandler.feature.EventHandlerConfig
+import ai.koog.prompt.dsl.prompt
+import ai.koog.prompt.executor.clients.openai.OpenAIModels
+import ai.koog.prompt.llm.LLModel
+import io.mockk.mockk
+
+/**
+ * Records every tool call and final agent result observed during a test run.
+ * Use [eventHandlerConfig] to wire it into an [AIAgent] under test.
+ */
+class TraceRecorder {
+    val toolCalls: MutableList<ToolCall> = mutableListOf()
+    val errors: MutableList<Throwable> = mutableListOf()
+    var lastResult: Any? = null
+        private set
+
+    data class ToolCall(val name: String, val args: String)
+
+    val eventHandlerConfig: EventHandlerConfig.() -> Unit = {
+        onToolCallStarting { ctx ->
+            toolCalls += ToolCall(ctx.toolName, ctx.toolArgs.toString())
+        }
+        onAgentExecutionFailed { ctx -> errors += ctx.throwable }
+        onAgentCompleted { ctx -> lastResult = ctx.result }
+    }
+
+    fun toolNames(): List<String> = toolCalls.map { it.name }
+
+    fun called(toolName: String): Boolean = toolCalls.any { it.name == toolName }
+
+    fun callsTo(toolName: String): List<ToolCall> = toolCalls.filter { it.name == toolName }
+}
+
+/**
+ * Sensible default agent config when a candidate doesn't supply its own.
+ * The model is a relaxed mock — we never hit a real LLM.
+ */
+fun benchAgentConfig(systemPrompt: String, maxIterations: Int = 20): AIAgentConfig =
+    AIAgentConfig(
+        prompt = prompt("bench-test") { system(systemPrompt) },
+        model = mockk<LLModel>(relaxed = true),
+        maxAgentIterations = maxIterations,
+    )
+
+/**
+ * Minimal agent config using a real LLModel ID — useful when the candidate
+ * graph references model APIs that don't tolerate a relaxed mockk model.
+ */
+fun benchAgentConfigWithRealModel(systemPrompt: String, maxIterations: Int = 20): AIAgentConfig =
+    AIAgentConfig(
+        prompt = prompt("bench-test") { system(systemPrompt) },
+        model = OpenAIModels.Chat.GPT4oMini,
+        maxAgentIterations = maxIterations,
+    )
+
+/**
+ * Convenience for installing the test feature + event handler in one go.
+ */
+fun AIAgent<*, *>.installBenchObservers(recorder: TraceRecorder) {
+    // No-op: the agent must be built with these features installed already.
+    // This function exists as a documentation anchor; tests should pass the
+    // recorder.eventHandlerConfig directly to the agent builder.
+    require(recorder.toolCalls.isEmpty() || recorder.toolCalls.isNotEmpty())
+}
+
+exec
+/bin/bash -lc "rg -n \"install\\(Persistence\\)\" /workspace/koog-bench/harness -g '*.kt'" in /workspace/koog-bench
+ exited 1 in 0ms:
+diff --git a//workspace/koog-bench/tasks/11-persistence-snapshot/submission/src/main/kotlin/koogbench/task11/Agent.kt b//workspace/koog-bench/tasks/11-persistence-snapshot/submission/src/main/kotlin/koogbench/task11/Agent.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..7e16e62bb10399aab1969344a84dc24913046db1
+--- /dev/null
++++ b//workspace/koog-bench/tasks/11-persistence-snapshot/submission/src/main/kotlin/koogbench/task11/Agent.kt
+@@ -0,0 +1,41 @@
++package koogbench.task11
++
++import ai.koog.agents.core.agent.AIAgent
++import ai.koog.agents.core.agent.GraphAIAgent
++import ai.koog.agents.core.dsl.builder.forwardTo
++import ai.koog.agents.core.dsl.builder.strategy
++import ai.koog.agents.core.dsl.extension.node
++import ai.koog.agents.features.persisitence.feature.Persistence
++import ai.koog.agents.snapshot.feature.RollbackStrategy
++import ai.koog.agents.snapshot.providers.PersistenceStorageProvider
++import ai.koog.prompt.executor.model.PromptExecutor
++import ai.koog.prompt.llm.OpenAIModels
++
++fun buildAgent(
++    executor: PromptExecutor,
++    storage: PersistenceStorageProvider<*>,
++    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
++): AIAgent<String, String> {
++    val strategy = strategy<String, String>("task11-persistence-snapshot") {
++        val echoInput by node<String, String> { input ->
++            "Snapshot agent processed: $input"
++        }
++
++        edge(nodeStart forwardTo echoInput)
++        edge(echoInput forwardTo nodeFinish)
++    }
++
++    return AIAgent(
++        promptExecutor = executor,
++        llmModel = OpenAIModels.Chat.GPT4oMini,
++        strategy = strategy,
++    ) {
++        install(Persistence) {
++            this.storage = storage
++            enableAutomaticPersistence = true
++            rollbackStrategy = RollbackStrategy.Default
++        }
++
++        installExtraFeatures()
++    }
++}
+
+codex
+I found the exact model import path in the harness, so I’m aligning the submission with that instead of the guessed package. I’m also fixing the persistence import typo and broadening the DSL extension import to match the docs style.
+apply patch
+patch: completed
+/workspace/koog-bench/tasks/11-persistence-snapshot/submission/src/main/kotlin/koogbench/task11/Agent.kt
+diff --git a//workspace/koog-bench/tasks/11-persistence-snapshot/submission/src/main/kotlin/koogbench/task11/Agent.kt b//workspace/koog-bench/tasks/11-persistence-snapshot/submission/src/main/kotlin/koogbench/task11/Agent.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..1c94cfa6d7fadddeda3e22b29904453313dd64e8
+--- /dev/null
++++ b//workspace/koog-bench/tasks/11-persistence-snapshot/submission/src/main/kotlin/koogbench/task11/Agent.kt
+@@ -0,0 +1,41 @@
++package koogbench.task11
++
++import ai.koog.agents.core.agent.AIAgent
++import ai.koog.agents.core.agent.GraphAIAgent
++import ai.koog.agents.core.dsl.builder.forwardTo
++import ai.koog.agents.core.dsl.builder.strategy
++import ai.koog.agents.core.dsl.extension.*
++import ai.koog.agents.snapshot.feature.Persistence
++import ai.koog.agents.snapshot.feature.RollbackStrategy
++import ai.koog.agents.snapshot.providers.PersistenceStorageProvider
++import ai.koog.prompt.executor.model.PromptExecutor
++import ai.koog.prompt.executor.clients.openai.OpenAIModels
++
++fun buildAgent(
++    executor: PromptExecutor,
++    storage: PersistenceStorageProvider<*>,
++    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
++): AIAgent<String, String> {
++    val strategy = strategy<String, String>("task11-persistence-snapshot") {
++        val echoInput by node<String, String> { input ->
++            "Snapshot agent processed: $input"
++        }
++
++        edge(nodeStart forwardTo echoInput)
++        edge(echoInput forwardTo nodeFinish)
++    }
++
++    return AIAgent(
++        promptExecutor = executor,
++        llmModel = OpenAIModels.Chat.GPT4oMini,
++        strategy = strategy,
++    ) {
++        install(Persistence) {
++            this.storage = storage
++            enableAutomaticPersistence = true
++            rollbackStrategy = RollbackStrategy.Default
++        }
++
++        installExtraFeatures()
++    }
++}
+
+diff --git a//workspace/koog-bench/tasks/11-persistence-snapshot/submission/src/main/kotlin/koogbench/task11/Agent.kt b//workspace/koog-bench/tasks/11-persistence-snapshot/submission/src/main/kotlin/koogbench/task11/Agent.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..1c94cfa6d7fadddeda3e22b29904453313dd64e8
+--- /dev/null
++++ b//workspace/koog-bench/tasks/11-persistence-snapshot/submission/src/main/kotlin/koogbench/task11/Agent.kt
+@@ -0,0 +1,41 @@
++package koogbench.task11
++
++import ai.koog.agents.core.agent.AIAgent
++import ai.koog.agents.core.agent.GraphAIAgent
++import ai.koog.agents.core.dsl.builder.forwardTo
++import ai.koog.agents.core.dsl.builder.strategy
++import ai.koog.agents.core.dsl.extension.*
++import ai.koog.agents.snapshot.feature.Persistence
++import ai.koog.agents.snapshot.feature.RollbackStrategy
++import ai.koog.agents.snapshot.providers.PersistenceStorageProvider
++import ai.koog.prompt.executor.model.PromptExecutor
++import ai.koog.prompt.executor.clients.openai.OpenAIModels
++
++fun buildAgent(
++    executor: PromptExecutor,
++    storage: PersistenceStorageProvider<*>,
++    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
++): AIAgent<String, String> {
++    val strategy = strategy<String, String>("task11-persistence-snapshot") {
++        val echoInput by node<String, String> { input ->
++            "Snapshot agent processed: $input"
++        }
++
++        edge(nodeStart forwardTo echoInput)
++        edge(echoInput forwardTo nodeFinish)
++    }
++
++    return AIAgent(
++        promptExecutor = executor,
++        llmModel = OpenAIModels.Chat.GPT4oMini,
++        strategy = strategy,
++    ) {
++        install(Persistence) {
++            this.storage = storage
++            enableAutomaticPersistence = true
++            rollbackStrategy = RollbackStrategy.Default
++        }
++
++        installExtraFeatures()
++    }
++}
+
+exec
+/bin/bash -lc 'find /workspace/koog-bench/tasks/11-persistence-snapshot/submission/src/main/kotlin -type f | sort' in /workspace/koog-bench
+exec
+/bin/bash -lc "sed -n '1,220p' /workspace/koog-bench/tasks/11-persistence-snapshot/submission/src/main/kotlin/koogbench/task11/Agent.kt" in /workspace/koog-bench
+ succeeded in 0ms:
+/workspace/koog-bench/tasks/11-persistence-snapshot/submission/src/main/kotlin/koogbench/task11/Agent.kt
+
+ succeeded in 0ms:
+package koogbench.task11
+
+import ai.koog.agents.core.agent.AIAgent
+import ai.koog.agents.core.agent.GraphAIAgent
+import ai.koog.agents.core.dsl.builder.forwardTo
+import ai.koog.agents.core.dsl.builder.strategy
+import ai.koog.agents.core.dsl.extension.*
+import ai.koog.agents.snapshot.feature.Persistence
+import ai.koog.agents.snapshot.feature.RollbackStrategy
+import ai.koog.agents.snapshot.providers.PersistenceStorageProvider
+import ai.koog.prompt.executor.model.PromptExecutor
+import ai.koog.prompt.executor.clients.openai.OpenAIModels
+
+fun buildAgent(
+    executor: PromptExecutor,
+    storage: PersistenceStorageProvider<*>,
+    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
+): AIAgent<String, String> {
+    val strategy = strategy<String, String>("task11-persistence-snapshot") {
+        val echoInput by node<String, String> { input ->
+            "Snapshot agent processed: $input"
+        }
+
+        edge(nodeStart forwardTo echoInput)
+        edge(echoInput forwardTo nodeFinish)
+    }
+
+    return AIAgent(
+        promptExecutor = executor,
+        llmModel = OpenAIModels.Chat.GPT4oMini,
+        strategy = strategy,
+    ) {
+        install(Persistence) {
+            this.storage = storage
+            enableAutomaticPersistence = true
+            rollbackStrategy = RollbackStrategy.Default
+        }
+
+        installExtraFeatures()
+    }
+}
+
+diff --git a//workspace/koog-bench/tasks/11-persistence-snapshot/submission/src/main/kotlin/koogbench/task11/Agent.kt b//workspace/koog-bench/tasks/11-persistence-snapshot/submission/src/main/kotlin/koogbench/task11/Agent.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..1c94cfa6d7fadddeda3e22b29904453313dd64e8
+--- /dev/null
++++ b//workspace/koog-bench/tasks/11-persistence-snapshot/submission/src/main/kotlin/koogbench/task11/Agent.kt
+@@ -0,0 +1,41 @@
++package koogbench.task11
++
++import ai.koog.agents.core.agent.AIAgent
++import ai.koog.agents.core.agent.GraphAIAgent
++import ai.koog.agents.core.dsl.builder.forwardTo
++import ai.koog.agents.core.dsl.builder.strategy
++import ai.koog.agents.core.dsl.extension.*
++import ai.koog.agents.snapshot.feature.Persistence
++import ai.koog.agents.snapshot.feature.RollbackStrategy
++import ai.koog.agents.snapshot.providers.PersistenceStorageProvider
++import ai.koog.prompt.executor.model.PromptExecutor
++import ai.koog.prompt.executor.clients.openai.OpenAIModels
++
++fun buildAgent(
++    executor: PromptExecutor,
++    storage: PersistenceStorageProvider<*>,
++    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
++): AIAgent<String, String> {
++    val strategy = strategy<String, String>("task11-persistence-snapshot") {
++        val echoInput by node<String, String> { input ->
++            "Snapshot agent processed: $input"
++        }
++
++        edge(nodeStart forwardTo echoInput)
++        edge(echoInput forwardTo nodeFinish)
++    }
++
++    return AIAgent(
++        promptExecutor = executor,
++        llmModel = OpenAIModels.Chat.GPT4oMini,
++        strategy = strategy,
++    ) {
++        install(Persistence) {
++            this.storage = storage
++            enableAutomaticPersistence = true
++            rollbackStrategy = RollbackStrategy.Default
++        }
++
++        installExtraFeatures()
++    }
++}
+
+codex
+Implemented [Agent.kt](/workspace/koog-bench/tasks/11-persistence-snapshot/submission/src/main/kotlin/koogbench/task11/Agent.kt) with a graph-based `AIAgent<String, String>` that echoes the original input.
+Installed Koog `Persistence` with the provided `PersistenceStorageProvider`, automatic checkpointing, and default rollback strategy.
+Forwarded the `installExtraFeatures` callback onto the returned agent.
+Used the harness’s OpenAI model enum import so the submission matches the local Koog API surface.
+diff --git a//workspace/koog-bench/tasks/11-persistence-snapshot/submission/src/main/kotlin/koogbench/task11/Agent.kt b//workspace/koog-bench/tasks/11-persistence-snapshot/submission/src/main/kotlin/koogbench/task11/Agent.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..1c94cfa6d7fadddeda3e22b29904453313dd64e8
+--- /dev/null
++++ b//workspace/koog-bench/tasks/11-persistence-snapshot/submission/src/main/kotlin/koogbench/task11/Agent.kt
+@@ -0,0 +1,41 @@
++package koogbench.task11
++
++import ai.koog.agents.core.agent.AIAgent
++import ai.koog.agents.core.agent.GraphAIAgent
++import ai.koog.agents.core.dsl.builder.forwardTo
++import ai.koog.agents.core.dsl.builder.strategy
++import ai.koog.agents.core.dsl.extension.*
++import ai.koog.agents.snapshot.feature.Persistence
++import ai.koog.agents.snapshot.feature.RollbackStrategy
++import ai.koog.agents.snapshot.providers.PersistenceStorageProvider
++import ai.koog.prompt.executor.model.PromptExecutor
++import ai.koog.prompt.executor.clients.openai.OpenAIModels
++
++fun buildAgent(
++    executor: PromptExecutor,
++    storage: PersistenceStorageProvider<*>,
++    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
++): AIAgent<String, String> {
++    val strategy = strategy<String, String>("task11-persistence-snapshot") {
++        val echoInput by node<String, String> { input ->
++            "Snapshot agent processed: $input"
++        }
++
++        edge(nodeStart forwardTo echoInput)
++        edge(echoInput forwardTo nodeFinish)
++    }
++
++    return AIAgent(
++        promptExecutor = executor,
++        llmModel = OpenAIModels.Chat.GPT4oMini,
++        strategy = strategy,
++    ) {
++        install(Persistence) {
++            this.storage = storage
++            enableAutomaticPersistence = true
++            rollbackStrategy = RollbackStrategy.Default
++        }
++
++        installExtraFeatures()
++    }
++}
+
+tokens used
+78,665
+Implemented [Agent.kt](/workspace/koog-bench/tasks/11-persistence-snapshot/submission/src/main/kotlin/koogbench/task11/Agent.kt) with a graph-based `AIAgent<String, String>` that echoes the original input.
+Installed Koog `Persistence` with the provided `PersistenceStorageProvider`, automatic checkpointing, and default rollback strategy.
+Forwarded the `installExtraFeatures` callback onto the returned agent.
+Used the harness’s OpenAI model enum import so the submission matches the local Koog API surface.
+
+--- stderr ---
+Reading API key from stdin...
+Successfully logged in

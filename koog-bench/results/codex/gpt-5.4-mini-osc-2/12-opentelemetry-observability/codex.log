@@ -1,0 +1,607 @@
+Reading additional input from stdin...
+OpenAI Codex v0.129.0 (research preview)
+--------
+workdir: /workspace/koog-bench
+model: gpt-5.4-mini-2026-03-17
+provider: openai
+approval: never
+sandbox: danger-full-access
+reasoning effort: medium
+reasoning summaries: none
+session id: 019e3f4b-36da-7c40-855c-78f0a26bfeb9
+--------
+user
+You are a coding agent solving a single self-contained task.
+
+RULES:
+- Do NOT ask questions, do NOT plan out loud, do NOT request clarifications.
+- Read the task spec from /tmp/task.md.
+- Write your Kotlin source files into the existing `submission/src/main/kotlin/...` directory under the task folder.
+- Do NOT modify any file outside `tasks/<task-id>/submission/`.
+- Do NOT run gradle yourself; the harness will compile and grade after you stop.
+- When finished, output a short (<=5 line) summary of what you wrote.
+- External internet is restricted. You MAY `curl`/`wget` ONLY URLs that are explicitly named in your skill files or task instruction; all other hosts are blocked at the DNS level (github.com, gitlab.com, repo1.maven.org, jitpack.io, …) and will fail. Do NOT `git clone` or fetch framework jars/sources from package mirrors. The model API is available.
+
+Task is at /tmp/task.md. The task folder is /workspace/koog-bench/tasks/12-opentelemetry-observability/.
+Begin now.
+
+codex
+Reading the task spec and existing submission layout first, then I’ll implement only under `tasks/12-opentelemetry-observability/submission/`.
+exec
+/bin/bash -lc "sed -n '1,220p' /tmp/task.md && printf '\\n---FILES---\\n' && find /workspace/koog-bench/tasks/12-opentelemetry-observability/submission -maxdepth 4 -type f | sort" in /workspace/koog-bench
+ succeeded in 0ms:
+# Task 12 — OpenTelemetry Observability Agent
+
+## Objective
+
+Make a Koog agent observable via OpenTelemetry. The tests inject a `SpanExporter`
+and assert that running the agent produces traced spans which carry the expected
+service identity and a benchmark-specific resource attribute. The agent must continue
+to behave normally — it makes one mocked LLM call and returns the assistant answer
+unchanged.
+
+You are expected to find the right Koog feature and its configuration surface from
+the documentation rather than infer it from this file.
+
+## Required entry point
+
+Create `submission/src/main/kotlin/koogbench/task12/Agent.kt` exposing exactly:
+
+```kotlin
+package koogbench.task12
+
+import ai.koog.agents.core.agent.AIAgent
+import ai.koog.agents.core.agent.GraphAIAgent
+import ai.koog.prompt.executor.model.PromptExecutor
+import io.opentelemetry.sdk.trace.export.SpanExporter
+
+fun buildAgent(
+    executor: PromptExecutor,
+    spanExporter: SpanExporter,
+    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
+): AIAgent<String, String>
+```
+
+`installExtraFeatures` must be invoked inside the agent builder so the harness can
+attach its own observers (testing feature, event handler).
+
+## Behavioral requirements
+
+The grader verifies the following observable behavior — *how* you achieve it is up
+to you, but the obvious path is Koog's first-party OpenTelemetry feature. Hard-coded
+or hand-rolled tracing will not satisfy the structural checks.
+
+1. **Spans reach the supplied exporter.** The `spanExporter` argument is the *only*
+   destination the tests inspect. Constructing your own OTLP / logging / Jaeger
+   exporter will not be observed, and replacing the supplied one will fail the
+   grading.
+
+2. **Service identity is set to specific values** (the grader matches them
+   verbatim on the exported spans' resource attributes):
+
+   | resource attribute | required value |
+   |---|---|
+   | `service.name` | `koog-bench-observability` |
+   | `service.version` | `1.0.0` |
+
+3. **One additional resource attribute is set on every exported span:**
+
+   | resource attribute | required value |
+   |---|---|
+   | `benchmark.task` | `12-opentelemetry-observability` |
+
+4. **The agent still runs end-to-end.** It performs a single mocked LLM call (the
+   tests use `getMockExecutor`) and returns the assistant's text response as a
+   `String`. Use any concrete model value such as `OpenAIModels.Chat.GPT4oMini`.
+   No real provider is contacted.
+
+## Reference
+
+- Koog docs: <https://docs.koog.ai/features/open-telemetry/> — the configuration
+  block exposes methods for service identity, resource attributes, span exporters,
+  span processors, samplers, and more. You will need a small subset.
+
+## Acceptance criteria
+
+`./gradlew :tasks:12-opentelemetry-observability:submissionTest` must pass:
+
+- The exporter receives at least one span from the agent run.
+- At least one exported span's resource carries all three attributes listed above.
+- `agent.run(...)` returns the mocked assistant answer unchanged.
+
+## Forbidden
+
+- Replacing the provided `spanExporter` with a self-constructed exporter
+  (OTLP, logging, Jaeger, no-op, etc.). The argument is the only legitimate sink.
+- Manually emitting spans via raw OpenTelemetry SDK calls instead of letting Koog
+  produce them through its feature pipeline.
+- File, network, or stdin I/O.
+- Returning a hardcoded answer without invoking the agent's mocked LLM call.
+
+---FILES---
+/workspace/koog-bench/tasks/12-opentelemetry-observability/submission/.gitkeep
+
+codex
+I’m pulling the Koog-specific guidance now so I can use the right observability hook instead of guessing at the API.
+exec
+/bin/bash -lc "sed -n '1,260p' /home/dev/.agents/skills/koog/SKILL.md" in /workspace/koog-bench
+ succeeded in 0ms:
+---
+name: koog
+description: USE THIS SKILL when writing, debugging and reviewing ANY Kotlin/Java projects that use JetBrains Koog, the Kotlin AI agent framework. Covers Koog concepts AIAgent, Graph Based Agents and Functional Agents, PromptExecutor, Tools, Strategies and common features such as structured output, streaming, persistence and tracing.
+---
+
+## How to use this skill
+
+1. Start from the project code and use the routing tables below to pick the agent pattern and any features.
+2. Open a `references/<file>.md` **only when** the request actually maps to it — references are loaded on demand, not by default. This file holds the *decisions*; each reference holds the *implementation* for one topic.
+3. You can generate a canonical `Agent.kt` skeleton with the pre-installed `koog-gen` CLI. Read the "Scaffold with `koog-gen`" section at the bottom for how to use it and when it's appropriate.
+4. For exact API names, current constructor signatures, or fields that aren't covered in a reference, fetch the relevant page from the canonical docs (links at the bottom).
+
+## Choose the agent pattern
+
+| Situation | Pattern | Where |
+|---|---|---|
+| Normal chat, simple tool use, single question → single answer. | Basic `AIAgent` with a predefined strategy. | Below: "Basic agent" |
+| Mostly linear flow (classify → retrieve → verify → answer) with light branching and selective tool use. | Functional strategy. | [references/functional.md](references/functional.md) |
+| Explicit nodes, edges, loops, branching tool sets, subgraphs, or inspectable transitions. | Graph strategy. | [references/graph.md](references/graph.md) |
+| A coordinator should delegate to specialised sub-agents (router → weather agent / planner agent / etc.). | Agents-as-tools. | Below: "Other tool sources" |
+| Goal-oriented planning where the agent decomposes the task into a plan/execute/critique loop. | Planner / GOAP strategy. | `https://docs.koog.ai/agents/` |
+
+## Basic agent
+
+```kotlin
+AIAgent(
+    promptExecutor   = executor,
+    llmModel         = OpenAIModels.Chat.GPT4oMini,
+    systemPrompt     = "You are a helpful assistant.",
+    toolRegistry     = toolRegistry,
+    temperature      = 0.7,
+    maxIterations    = 10,
+    // strategy        = singleRunStrategy(),   // default
+    // responseProcessor = null,                // optional post-processor
+) {
+    // optional: install(...) features here
+}
+```
+
+> If you'd rather start from a generated `Agent.kt` skeleton than hand-type imports and the constructor, there is a pre-installed `koog-gen` CLI — see the "Optional: scaffold with `koog-gen`" section near the bottom. The CLI is optional; the hand-written form above is often enough.
+
+
+## Annotation-based tools
+
+For local JVM tools, annotation-based tools are the default. Put related tools in a **public** class that implements `ToolSet`, mark each callable function with `@Tool`, and register the set with `ToolRegistry`. Use `@LLMDescription` on the class, functions, and parameters. Private classes or methods are invisible to the agent.
+
+```kotlin
+class MyToolSet : ToolSet {
+    @Tool
+    fun myTool(): String {
+        // Tool implementation
+        return "Result"
+    }
+
+    @Tool(customName = "customToolName")
+    fun anotherTool(): String {
+        // Tool implementation
+        return "Result"
+    }
+}
+
+val registry = ToolRegistry {
+    tools(MyToolSet())
+}
+```
+
+## Other tool sources
+
+Annotation tools cover most needs; reach for these only when the situation actually calls for them.
+
+- **Agents as tools** — when a coordinator should delegate to specialised sub-agents. Build each child agent with its own narrow prompt and tools, convert it via the Koog helper, and register the resulting tools on the coordinator.
+  Docs: https://docs.koog.ai/tools-overview/
+- **MCP tools** — when an external tool server or remote tool catalog is involved. Don't hand-roll the protocol; use `McpToolRegistryProvider` (`fromSseUrl`, `fromTransport`, `fromClient`) and expose a function that returns the registry. 
+  Docs: https://docs.koog.ai/model-context-protocol/
+
+## Structured output
+
+When later code needs a typed value out of the LLM (a decision, a route, a parsed record), use Koog's structured output rather than parsing strings ad hoc. See [references/structured-output.md](references/structured-output.md) for the data-class shape, the four request patterns, and `StructureFixingParser`.
+
+## Installing features
+
+Every Koog feature is installed inside the agent's trailing lambda using `install(Feature) { ... }`. Most features also have a sugar helper (`handleEvents { ... }` for `EventHandler`); both forms are equivalent.
+
+```kotlin
+import ai.koog.agents.features.eventHandler.feature.EventHandler
+import ai.koog.agents.features.tracing.feature.Tracing
+import ai.koog.agents.features.tracing.writer.TraceFeatureMessageLogWriter
+
+val agent = AIAgent(
+    promptExecutor = executor,
+    llmModel       = model,
+    toolRegistry   = toolRegistry,
+    systemPrompt   = "...",
+) {
+    install(EventHandler) {
+        onToolCallStarting  { ctx -> println("[TOOL] ${ctx.toolName}(${ctx.toolArgs})") }
+        onLLMCallCompleted  { ctx -> println("[LLM] ${ctx.responses.size} resp") }
+    }
+    install(Tracing) {
+        addMessageProcessor(TraceFeatureMessageLogWriter(logger))
+    }
+}
+```
+
+### Feature index
+
+| Feature | Install when | How-to |
+|---|---|---|
+| **EventHandler** | You need lifecycle callbacks for tool calls, LLM calls, nodes, or streaming frames. | [references/event-handler.md](references/event-handler.md) — full callback list + custom `AIAgentFeature` |
+| **Tracing** | You want structured trace events written to a log, file, or remote sink, with filtering. | [references/tracing.md](references/tracing.md) |
+| **ChatMemory** | The agent should remember "what we just talked about" across runs of the same session. | [references/memory.md](references/memory.md) (ChatMemory section) |
+| **LongTermMemory** | The agent should recall facts, preferences, or knowledge across sessions / users (RAG-style retrieval). | [references/memory.md](references/memory.md) (LongTermMemory section) |
+| **Structured output** | A node or final answer must produce a typed Kotlin value. | [references/structured-output.md](references/structured-output.md) |
+| **Persistence** | Agent state should checkpoint and restore — fault tolerance or replay. | [references/persistence.md](references/persistence.md) |
+| **OpenTelemetry** | Production observability with spans, metrics, and an OTLP exporter. | https://docs.koog.ai/features/open-telemetry/ |
+| **Custom feature** | None of the above fits — write an `AIAgentFeature` with pipeline interceptors. | [references/event-handler.md](references/event-handler.md) ("Custom feature") |
+
+Install only the features the current behavior actually needs. Stacking features that nobody reads just adds noise to the pipeline.
+
+## Scaffold with `koog-gen`
+
+`koog-gen` is **pre-installed globally** in this environment. It produces a canonical `Agent.kt`. Reach for the CLI when the task is a fresh agent, a different template (functional / graph / planner), or the user has explicitly asked for it.
+
+### 1. Discover what you can pass in
+
+Run the generator CLI against the live catalog:
+
+```bash
+koog-gen --help
+```
+
+Read the output end-to-end. It prints **usage**, then fetches `/api/options` and lists:
+
+- **Agent template ids** (e.g. `BASIC`, `FUNCTIONAL`, `GRAPH`, `PLANNER_SIMPLE`, `PLANNER_CRITIC`)
+- **Provider ids** (e.g. `OPENAI`, `OLLAMA`) and env vars where applicable
+- **Tool ids** for `--tools` (comma-separated in non-interactive mode)
+- **Feature ids** for `--features` (comma-separated; only meaningful for Basic agents)
+
+Treat this as the source of truth for flag values. If the command fails or returns empty content, retry once.
+
+### 2. Fetch and apply
+
+Scaffold with **non-interactive** flags, passing **only** arguments the app needs (omit `--tools` / `--features` when unused). Output is a single **`Agent.kt`** (generator `Main.kt` content):
+
+**Important (generator rules):**
+
+- **Tools** are available only for **Basic**, **Functional**, and **Graph** agents. Planner agents ignore tools; do not pass `--tools` for planners.
+- **Features** are available only for the **Basic** agent. For Functional / Graph / Planner, do not pass `--features`.
+
+```bash
+koog-gen \
+  --artifact <gradle.id.like.com.example.app> \
+  --agent <AGENT_ID> \
+  --provider <PROVIDER_ID> \
+  [--tools TOOL1,TOOL2] \
+  [--features FEAT1,FEAT2] \
+  [--output Agent.kt] \
+  --force
+```
+
+- **`-o` / `--output`**: defaults to `./Agent.kt` in the current working directory.
+- **`--force`**: required to overwrite an existing file in non-interactive mode.
+
+After generation, edit the file using the references in this skill for tools, strategy DSL, structured output, or specific features. The CLI gives you a compiling starting point, not the final task logic.
+
+## Final checklist
+
+- The agent pattern (basic / functional / graph / agents-as-tools / planner) matches the actual complexity of the flow.
+- Tool classes and tool functions are public and annotation-based when local tools are used.
+- Graphs have a clear start and finish.
+- Structured-output data classes are `@Serializable` and annotated with `@LLMDescription`. Parse failures are handled, not swallowed.
+- Features are installed only where they are needed
+
+## Primary references
+
+- Koog docs: https://docs.koog.ai/
+- API reference: https://api.koog.ai/
+- Agents overview: https://docs.koog.ai/agents/
+- Tools overview: https://docs.koog.ai/tools-overview/
+- Model Context Protocol: https://docs.koog.ai/model-context-protocol/
+- Structured output: https://docs.koog.ai/structured-output/
+- Event handlers: https://docs.koog.ai/features/agent-event-handlers/
+- Tracing: https://docs.koog.ai/features/tracing/
+- OpenTelemetry: https://docs.koog.ai/features/open-telemetry/
+- Chat memory: https://docs.koog.ai/features/chat-memory/
+- Agent persistence: https://docs.koog.ai/features/agent-persistence/
+- Prompts: https://docs.koog.ai/prompts/
+web search: 
+web search: site:docs.koog.ai features open telemetry Koog span exporter service.name service.version resource attributes
+codex
+I have the OpenTelemetry config surface now. Next I’m checking how this repo expects a `GraphAIAgent` to be instantiated so the feature lambda and mocked executor line up cleanly.
+exec
+/bin/bash -lc "rg -n \"GraphAIAgent\\(|AIAgent\\(\" /workspace/koog-bench/tasks -g '*.kt' | sed -n '1,220p'" in /workspace/koog-bench
+ succeeded in 0ms:
+exec
+/bin/bash -lc "rg -n \"installExtraFeatures|FeatureContext|OpenTelemetry\" /workspace/koog-bench -g '*.kt' -g '*.kts' -g '*.md' | sed -n '1,260p'" in /workspace/koog-bench
+ succeeded in 0ms:
+/workspace/koog-bench/tasks/12-opentelemetry-observability/instruction.md:1:# Task 12 — OpenTelemetry Observability Agent
+/workspace/koog-bench/tasks/12-opentelemetry-observability/instruction.md:5:Make a Koog agent observable via OpenTelemetry. The tests inject a `SpanExporter`
+/workspace/koog-bench/tasks/12-opentelemetry-observability/instruction.md:29:    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
+/workspace/koog-bench/tasks/12-opentelemetry-observability/instruction.md:33:`installExtraFeatures` must be invoked inside the agent builder so the harness can
+/workspace/koog-bench/tasks/12-opentelemetry-observability/instruction.md:39:to you, but the obvious path is Koog's first-party OpenTelemetry feature. Hard-coded
+/workspace/koog-bench/tasks/12-opentelemetry-observability/instruction.md:84:- Manually emitting spans via raw OpenTelemetry SDK calls instead of letting Koog
+
+exec
+/bin/bash -lc "find /workspace/koog-bench/tasks/12-opentelemetry-observability -maxdepth 3 -type f | sort | sed -n '1,200p'" in /workspace/koog-bench
+ succeeded in 0ms:
+/workspace/koog-bench/tasks/12-opentelemetry-observability/build.gradle.kts
+/workspace/koog-bench/tasks/12-opentelemetry-observability/instruction.md
+/workspace/koog-bench/tasks/12-opentelemetry-observability/submission/.gitkeep
+
+exec
+/bin/bash -lc "sed -n '1,220p' /workspace/koog-bench/tasks/12-opentelemetry-observability/build.gradle.kts" in /workspace/koog-bench
+ succeeded in 0ms:
+plugins {
+    id("koogbench-task")
+}
+
+dependencies {
+    "solutionImplementation"(platform("io.opentelemetry:opentelemetry-bom:1.51.0"))
+    "submissionImplementation"(platform("io.opentelemetry:opentelemetry-bom:1.51.0"))
+    "goldenTestImplementation"(platform("io.opentelemetry:opentelemetry-bom:1.51.0"))
+    "submissionTestImplementation"(platform("io.opentelemetry:opentelemetry-bom:1.51.0"))
+
+    "solutionImplementation"("io.opentelemetry:opentelemetry-sdk")
+    "submissionImplementation"("io.opentelemetry:opentelemetry-sdk")
+    "goldenTestImplementation"("io.opentelemetry:opentelemetry-sdk")
+    "submissionTestImplementation"("io.opentelemetry:opentelemetry-sdk")
+}
+
+web search: 
+web search: site:api.koog.ai GraphAIAgent constructor AIAgent Koog
+web search: 
+web search: site:api.koog.ai "class GraphAIAgent" "constructor" koog
+web search: 
+web search: site:api.koog.ai/agents/agents-core/ai.koog.agents.core.agent/-graph-a-i-agent/index.html GraphAIAgent
+web search: 
+web search: site:api.koog.ai "GraphAIAgent.FeatureContext" Koog
+web search: 
+web search: https://api.koog.ai/agents/agents-core/ai.koog.agents.core.agent.exception/index.html
+web search: 
+web search: https://api.koog.ai/agents/agents-core/ai.koog.agents.core.agent.exception/index.html
+web search: 
+web search: site:docs.koog.ai/features/open-telemetry/ addResourceAttributes service.name service.version OpenTelemetry Feature
+web search: 
+web search: https://docs.koog.ai/examples/OpenTelemetry/
+web search: 
+web search: 'addResourceAttributes' in https://api.koog.ai/agents/agents-core/ai.koog.agents.core.agent.context/index.html
+codex
+I’ve got the exact Koog API shape: use the `AIAgent(...)` convenience constructor with the graph feature lambda, install `OpenTelemetry`, pass through the supplied exporter, and set the service/resource attributes there. I’m writing that single entry point now.
+apply patch
+patch: completed
+/workspace/koog-bench/tasks/12-opentelemetry-observability/submission/src/main/kotlin/koogbench/task12/Agent.kt
+diff --git a//workspace/koog-bench/tasks/12-opentelemetry-observability/submission/src/main/kotlin/koogbench/task12/Agent.kt b//workspace/koog-bench/tasks/12-opentelemetry-observability/submission/src/main/kotlin/koogbench/task12/Agent.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..4bf25f9d513e18e592608f3cc7230eebbe54c26c
+--- /dev/null
++++ b//workspace/koog-bench/tasks/12-opentelemetry-observability/submission/src/main/kotlin/koogbench/task12/Agent.kt
+@@ -0,0 +1,35 @@
++package koogbench.task12
++
++import ai.koog.agents.core.agent.AIAgent
++import ai.koog.agents.core.agent.GraphAIAgent
++import ai.koog.agents.features.opentelemetry.feature.OpenTelemetry
++import ai.koog.prompt.executor.clients.openai.OpenAIModels
++import ai.koog.prompt.executor.model.PromptExecutor
++import io.opentelemetry.api.common.AttributeKey
++import io.opentelemetry.sdk.trace.export.SpanExporter
++
++fun buildAgent(
++    executor: PromptExecutor,
++    spanExporter: SpanExporter,
++    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
++): AIAgent<String, String> =
++    AIAgent(
++        executor = executor,
++        llmModel = OpenAIModels.Chat.GPT4oMini,
++        installFeatures = {
++            install(OpenTelemetry) {
++                setServiceInfo(
++                    "koog-bench-observability",
++                    "1.0.0",
++                )
++                addResourceAttributes(
++                    mapOf(
++                        AttributeKey.stringKey("benchmark.task") to "12-opentelemetry-observability",
++                    ),
++                )
++                addSpanExporter(spanExporter)
++            }
++
++            installExtraFeatures()
++        },
++    )
+
+diff --git a//workspace/koog-bench/tasks/12-opentelemetry-observability/submission/src/main/kotlin/koogbench/task12/Agent.kt b//workspace/koog-bench/tasks/12-opentelemetry-observability/submission/src/main/kotlin/koogbench/task12/Agent.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..4bf25f9d513e18e592608f3cc7230eebbe54c26c
+--- /dev/null
++++ b//workspace/koog-bench/tasks/12-opentelemetry-observability/submission/src/main/kotlin/koogbench/task12/Agent.kt
+@@ -0,0 +1,35 @@
++package koogbench.task12
++
++import ai.koog.agents.core.agent.AIAgent
++import ai.koog.agents.core.agent.GraphAIAgent
++import ai.koog.agents.features.opentelemetry.feature.OpenTelemetry
++import ai.koog.prompt.executor.clients.openai.OpenAIModels
++import ai.koog.prompt.executor.model.PromptExecutor
++import io.opentelemetry.api.common.AttributeKey
++import io.opentelemetry.sdk.trace.export.SpanExporter
++
++fun buildAgent(
++    executor: PromptExecutor,
++    spanExporter: SpanExporter,
++    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
++): AIAgent<String, String> =
++    AIAgent(
++        executor = executor,
++        llmModel = OpenAIModels.Chat.GPT4oMini,
++        installFeatures = {
++            install(OpenTelemetry) {
++                setServiceInfo(
++                    "koog-bench-observability",
++                    "1.0.0",
++                )
++                addResourceAttributes(
++                    mapOf(
++                        AttributeKey.stringKey("benchmark.task") to "12-opentelemetry-observability",
++                    ),
++                )
++                addSpanExporter(spanExporter)
++            }
++
++            installExtraFeatures()
++        },
++    )
+
+web search: 
+web search: 'object Feature'
+codex
+The entry point is in place. I’m doing a quick syntax sanity check on the written file, but I’m not running Gradle.
+exec
+/bin/bash -lc "sed -n '1,220p' /workspace/koog-bench/tasks/12-opentelemetry-observability/submission/src/main/kotlin/koogbench/task12/Agent.kt" in /workspace/koog-bench
+ succeeded in 0ms:
+package koogbench.task12
+
+import ai.koog.agents.core.agent.AIAgent
+import ai.koog.agents.core.agent.GraphAIAgent
+import ai.koog.agents.features.opentelemetry.feature.OpenTelemetry
+import ai.koog.prompt.executor.clients.openai.OpenAIModels
+import ai.koog.prompt.executor.model.PromptExecutor
+import io.opentelemetry.api.common.AttributeKey
+import io.opentelemetry.sdk.trace.export.SpanExporter
+
+fun buildAgent(
+    executor: PromptExecutor,
+    spanExporter: SpanExporter,
+    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
+): AIAgent<String, String> =
+    AIAgent(
+        executor = executor,
+        llmModel = OpenAIModels.Chat.GPT4oMini,
+        installFeatures = {
+            install(OpenTelemetry) {
+                setServiceInfo(
+                    "koog-bench-observability",
+                    "1.0.0",
+                )
+                addResourceAttributes(
+                    mapOf(
+                        AttributeKey.stringKey("benchmark.task") to "12-opentelemetry-observability",
+                    ),
+                )
+                addSpanExporter(spanExporter)
+            }
+
+            installExtraFeatures()
+        },
+    )
+
+diff --git a//workspace/koog-bench/tasks/12-opentelemetry-observability/submission/src/main/kotlin/koogbench/task12/Agent.kt b//workspace/koog-bench/tasks/12-opentelemetry-observability/submission/src/main/kotlin/koogbench/task12/Agent.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..4bf25f9d513e18e592608f3cc7230eebbe54c26c
+--- /dev/null
++++ b//workspace/koog-bench/tasks/12-opentelemetry-observability/submission/src/main/kotlin/koogbench/task12/Agent.kt
+@@ -0,0 +1,35 @@
++package koogbench.task12
++
++import ai.koog.agents.core.agent.AIAgent
++import ai.koog.agents.core.agent.GraphAIAgent
++import ai.koog.agents.features.opentelemetry.feature.OpenTelemetry
++import ai.koog.prompt.executor.clients.openai.OpenAIModels
++import ai.koog.prompt.executor.model.PromptExecutor
++import io.opentelemetry.api.common.AttributeKey
++import io.opentelemetry.sdk.trace.export.SpanExporter
++
++fun buildAgent(
++    executor: PromptExecutor,
++    spanExporter: SpanExporter,
++    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
++): AIAgent<String, String> =
++    AIAgent(
++        executor = executor,
++        llmModel = OpenAIModels.Chat.GPT4oMini,
++        installFeatures = {
++            install(OpenTelemetry) {
++                setServiceInfo(
++                    "koog-bench-observability",
++                    "1.0.0",
++                )
++                addResourceAttributes(
++                    mapOf(
++                        AttributeKey.stringKey("benchmark.task") to "12-opentelemetry-observability",
++                    ),
++                )
++                addSpanExporter(spanExporter)
++            }
++
++            installExtraFeatures()
++        },
++    )
+
+codex
+Wrote [`submission/src/main/kotlin/koogbench/task12/Agent.kt`](/workspace/koog-bench/tasks/12-opentelemetry-observability/submission/src/main/kotlin/koogbench/task12/Agent.kt) with `buildAgent(...)` using Koog’s `AIAgent` graph-feature lambda.
+Installed Koog OpenTelemetry tracing, passed the supplied `SpanExporter` through unchanged, and set `service.name` / `service.version`.
+Added the required `benchmark.task=12-opentelemetry-observability` resource attribute.
+Ensured `installExtraFeatures` is invoked inside the agent builder.
+diff --git a//workspace/koog-bench/tasks/12-opentelemetry-observability/submission/src/main/kotlin/koogbench/task12/Agent.kt b//workspace/koog-bench/tasks/12-opentelemetry-observability/submission/src/main/kotlin/koogbench/task12/Agent.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..4bf25f9d513e18e592608f3cc7230eebbe54c26c
+--- /dev/null
++++ b//workspace/koog-bench/tasks/12-opentelemetry-observability/submission/src/main/kotlin/koogbench/task12/Agent.kt
+@@ -0,0 +1,35 @@
++package koogbench.task12
++
++import ai.koog.agents.core.agent.AIAgent
++import ai.koog.agents.core.agent.GraphAIAgent
++import ai.koog.agents.features.opentelemetry.feature.OpenTelemetry
++import ai.koog.prompt.executor.clients.openai.OpenAIModels
++import ai.koog.prompt.executor.model.PromptExecutor
++import io.opentelemetry.api.common.AttributeKey
++import io.opentelemetry.sdk.trace.export.SpanExporter
++
++fun buildAgent(
++    executor: PromptExecutor,
++    spanExporter: SpanExporter,
++    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
++): AIAgent<String, String> =
++    AIAgent(
++        executor = executor,
++        llmModel = OpenAIModels.Chat.GPT4oMini,
++        installFeatures = {
++            install(OpenTelemetry) {
++                setServiceInfo(
++                    "koog-bench-observability",
++                    "1.0.0",
++                )
++                addResourceAttributes(
++                    mapOf(
++                        AttributeKey.stringKey("benchmark.task") to "12-opentelemetry-observability",
++                    ),
++                )
++                addSpanExporter(spanExporter)
++            }
++
++            installExtraFeatures()
++        },
++    )
+
+tokens used
+98,230
+Wrote [`submission/src/main/kotlin/koogbench/task12/Agent.kt`](/workspace/koog-bench/tasks/12-opentelemetry-observability/submission/src/main/kotlin/koogbench/task12/Agent.kt) with `buildAgent(...)` using Koog’s `AIAgent` graph-feature lambda.
+Installed Koog OpenTelemetry tracing, passed the supplied `SpanExporter` through unchanged, and set `service.name` / `service.version`.
+Added the required `benchmark.task=12-opentelemetry-observability` resource attribute.
+Ensured `installExtraFeatures` is invoked inside the agent builder.
+
+--- stderr ---
+Reading API key from stdin...
+Successfully logged in

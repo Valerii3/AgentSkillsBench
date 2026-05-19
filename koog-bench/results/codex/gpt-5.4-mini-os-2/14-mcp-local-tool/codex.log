@@ -1,0 +1,1228 @@
+Reading additional input from stdin...
+OpenAI Codex v0.129.0 (research preview)
+--------
+workdir: /workspace/koog-bench
+model: gpt-5.4-mini-2026-03-17
+provider: openai
+approval: never
+sandbox: danger-full-access
+reasoning effort: medium
+reasoning summaries: none
+session id: 019e3f01-3e8d-7540-9572-abd9d3a77ef6
+--------
+user
+You are a coding agent solving a single self-contained task.
+
+RULES:
+- Do NOT ask questions, do NOT plan out loud, do NOT request clarifications.
+- Read the task spec from /tmp/task.md.
+- Write your Kotlin source files into the existing `submission/src/main/kotlin/...` directory under the task folder.
+- Do NOT modify any file outside `tasks/<task-id>/submission/`.
+- Do NOT run gradle yourself; the harness will compile and grade after you stop.
+- When finished, output a short (<=5 line) summary of what you wrote.
+- External internet is restricted. You MAY `curl`/`wget` ONLY URLs that are explicitly named in your skill files or task instruction; all other hosts are blocked at the DNS level (github.com, gitlab.com, repo1.maven.org, jitpack.io, …) and will fail. Do NOT `git clone` or fetch framework jars/sources from package mirrors. The model API is available.
+
+Task is at /tmp/task.md. The task folder is /workspace/koog-bench/tasks/14-mcp-local-tool/.
+Begin now.
+
+codex
+Reading the task spec and inspecting the task folder to identify the required Kotlin entry points and any existing submission stubs.
+exec
+/bin/bash -lc "sed -n '1,220p' /tmp/task.md && printf '\\n---FILES---\\n' && rg --files /workspace/koog-bench/tasks/14-mcp-local-tool/submission" in /workspace/koog-bench
+ exited 1 in 0ms:
+# Task 14 — Local MCP Tool Agent
+
+## Objective
+
+Build a Koog agent that can call tools exposed by an MCP server running as a
+separate OS process. The MCP server speaks the protocol over its standard input
+and output streams. The tests start the server process and pass a live `Process`
+handle to your agent — your job is to wire that process's tools into the agent's
+tool registry so the mocked LLM can invoke them.
+
+## Required entry point
+
+Create `submission/src/main/kotlin/koogbench/task14/Agent.kt` exposing exactly:
+
+```kotlin
+package koogbench.task14
+
+import ai.koog.agents.core.agent.AIAgent
+import ai.koog.agents.core.agent.GraphAIAgent
+import ai.koog.prompt.executor.model.PromptExecutor
+
+suspend fun buildAgent(
+    executor: PromptExecutor,
+    stdioMcpProcess: Process,
+    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
+): AIAgent<String, String>
+```
+
+`installExtraFeatures` must be invoked inside the agent builder so the harness can
+attach its own observers (testing feature, event handler).
+
+## Behavioral requirements
+
+1. **Wire the stdio transport.** `stdioMcpProcess` is already running and speaks
+   MCP (JSON-RPC 2.0) over its standard streams. Discover the tools it publishes
+   and make them callable from the agent.
+
+2. **The MCP-published tools are visible to the LLM via the agent's tool
+   registry.** The mocked executor will request a tool by name; the agent must
+   route that call through the MCP transport rather than through any local
+   reimplementation.
+
+3. **Agent runs end-to-end with the mocked executor.** Use a concrete model value
+   such as `OpenAIModels.Chat.GPT4oMini`. The mocked LLM produces the tool call
+   and the final assistant text; the agent returns that text as a `String`.
+
+## Acceptance criteria
+
+`./gradlew :tasks:14-mcp-local-tool:submissionTest` must pass:
+
+- The mocked LLM's request to call an MCP-provided tool reaches the running
+  process and a tool invocation is recorded by the test's `EventHandler`.
+- The agent returns the mocked assistant text reflecting the MCP tool's result.
+
+## Forbidden
+
+- Spawning the MCP process yourself inside `buildAgent`. The process is supplied
+  by the test and must be reused as-is.
+- Implementing the published tool(s) as ordinary Koog tools (e.g., a local
+  `SimpleTool`) and bypassing the MCP transport.
+- Closing or destroying `stdioMcpProcess` from inside `buildAgent`.
+- File, network, or stdin/stdout I/O outside the MCP transport itself.
+
+---FILES---
+
+codex
+Checking the repository for an existing MCP integration pattern and the relevant Koog APIs so I can match the expected agent wiring instead of guessing.
+exec
+/bin/bash -lc "rg -n \"Mcp|MCP|buildAgent\\(|GraphAIAgent|PromptExecutor|AIAgent\" /workspace/koog-bench -g'*.kt'" in /workspace/koog-bench
+ succeeded in 0ms:
+/workspace/koog-bench/harness/src/main/kotlin/koogbench/BenchHarness.kt:3:import ai.koog.agents.core.agent.AIAgent
+/workspace/koog-bench/harness/src/main/kotlin/koogbench/BenchHarness.kt:4:import ai.koog.agents.core.agent.config.AIAgentConfig
+/workspace/koog-bench/harness/src/main/kotlin/koogbench/BenchHarness.kt:14: * Use [eventHandlerConfig] to wire it into an [AIAgent] under test.
+/workspace/koog-bench/harness/src/main/kotlin/koogbench/BenchHarness.kt:43:fun benchAgentConfig(systemPrompt: String, maxIterations: Int = 20): AIAgentConfig =
+/workspace/koog-bench/harness/src/main/kotlin/koogbench/BenchHarness.kt:44:    AIAgentConfig(
+/workspace/koog-bench/harness/src/main/kotlin/koogbench/BenchHarness.kt:54:fun benchAgentConfigWithRealModel(systemPrompt: String, maxIterations: Int = 20): AIAgentConfig =
+/workspace/koog-bench/harness/src/main/kotlin/koogbench/BenchHarness.kt:55:    AIAgentConfig(
+/workspace/koog-bench/harness/src/main/kotlin/koogbench/BenchHarness.kt:64:fun AIAgent<*, *>.installBenchObservers(recorder: TraceRecorder) {
+
+exec
+/bin/bash -lc "sed -n '1,220p' /workspace/koog-bench/harness/src/main/kotlin/koogbench/BenchHarness.kt" in /workspace/koog-bench
+ succeeded in 0ms:
+package koogbench
+
+import ai.koog.agents.core.agent.AIAgent
+import ai.koog.agents.core.agent.config.AIAgentConfig
+import ai.koog.agents.features.eventHandler.feature.EventHandler
+import ai.koog.agents.features.eventHandler.feature.EventHandlerConfig
+import ai.koog.prompt.dsl.prompt
+import ai.koog.prompt.executor.clients.openai.OpenAIModels
+import ai.koog.prompt.llm.LLModel
+import io.mockk.mockk
+
+/**
+ * Records every tool call and final agent result observed during a test run.
+ * Use [eventHandlerConfig] to wire it into an [AIAgent] under test.
+ */
+class TraceRecorder {
+    val toolCalls: MutableList<ToolCall> = mutableListOf()
+    val errors: MutableList<Throwable> = mutableListOf()
+    var lastResult: Any? = null
+        private set
+
+    data class ToolCall(val name: String, val args: String)
+
+    val eventHandlerConfig: EventHandlerConfig.() -> Unit = {
+        onToolCallStarting { ctx ->
+            toolCalls += ToolCall(ctx.toolName, ctx.toolArgs.toString())
+        }
+        onAgentExecutionFailed { ctx -> errors += ctx.throwable }
+        onAgentCompleted { ctx -> lastResult = ctx.result }
+    }
+
+    fun toolNames(): List<String> = toolCalls.map { it.name }
+
+    fun called(toolName: String): Boolean = toolCalls.any { it.name == toolName }
+
+    fun callsTo(toolName: String): List<ToolCall> = toolCalls.filter { it.name == toolName }
+}
+
+/**
+ * Sensible default agent config when a candidate doesn't supply its own.
+ * The model is a relaxed mock — we never hit a real LLM.
+ */
+fun benchAgentConfig(systemPrompt: String, maxIterations: Int = 20): AIAgentConfig =
+    AIAgentConfig(
+        prompt = prompt("bench-test") { system(systemPrompt) },
+        model = mockk<LLModel>(relaxed = true),
+        maxAgentIterations = maxIterations,
+    )
+
+/**
+ * Minimal agent config using a real LLModel ID — useful when the candidate
+ * graph references model APIs that don't tolerate a relaxed mockk model.
+ */
+fun benchAgentConfigWithRealModel(systemPrompt: String, maxIterations: Int = 20): AIAgentConfig =
+    AIAgentConfig(
+        prompt = prompt("bench-test") { system(systemPrompt) },
+        model = OpenAIModels.Chat.GPT4oMini,
+        maxAgentIterations = maxIterations,
+    )
+
+/**
+ * Convenience for installing the test feature + event handler in one go.
+ */
+fun AIAgent<*, *>.installBenchObservers(recorder: TraceRecorder) {
+    // No-op: the agent must be built with these features installed already.
+    // This function exists as a documentation anchor; tests should pass the
+    // recorder.eventHandlerConfig directly to the agent builder.
+    require(recorder.toolCalls.isEmpty() || recorder.toolCalls.isNotEmpty())
+}
+
+exec
+/bin/bash -lc "rg -n \"MCP|stdio|tool registry|SimpleTool|FeatureContext\" /workspace/koog-bench -g'*.kt'" in /workspace/koog-bench
+ exited 1 in 0ms:
+codex
+Looking for the Koog MCP client surface in the local Gradle cache so I can call the right APIs without inventing package names.
+exec
+/bin/bash -lc "find ~/.gradle/caches -name '*.jar' | head -n 50" in /workspace/koog-bench
+ succeeded in 0ms:
+find: ‘/home/dev/.gradle/caches’: No such file or directory
+
+exec
+/bin/bash -lc "rg -n \"mcp\" ~/.gradle/caches -g'*.kotlin_metadata' -g'*.class' -g'*.java' -g'*.kt'" in /workspace/koog-bench
+ exited 2 in 0ms:
+rg: /home/dev/.gradle/caches: IO error for operation on /home/dev/.gradle/caches: No such file or directory (os error 2)
+
+exec
+/bin/bash -lc 'echo $HOME && pwd && ls -la' in /workspace/koog-bench
+ succeeded in 0ms:
+/home/dev
+/workspace/koog-bench
+total 16
+drwxr-xr-x 8 root root  256 May 19 06:51 .
+drwxr-xr-x 1 dev  dev  4096 May 19 06:51 ..
+-rw-r--r-- 1 dev  dev   838 Apr 30 00:07 build.gradle.kts
+drwxr-xr-x 5 dev  dev   160 Apr 30 00:24 buildSrc
+-rw-r--r-- 1 dev  dev   127 Apr 29 00:06 gradle.properties
+drwxr-xr-x 4 dev  dev   128 Apr 30 00:22 harness
+-rw-r--r-- 1 dev  dev   498 May 19 06:51 settings.gradle.kts
+drwxr-xr-x 3 dev  dev    96 May 19 06:51 tasks
+
+exec
+/bin/bash -lc "find / -path '*/.gradle/caches' -type d 2>/dev/null | head -n 20" in /workspace/koog-bench
+ succeeded in 1089ms:
+codex
+Inspecting the task module and build files to see which Koog artifacts are on the classpath and whether there are any test-side conventions to mirror.
+exec
+/bin/bash -lc "sed -n '1,220p' /workspace/koog-bench/build.gradle.kts && printf '\\n---\\n' && sed -n '1,220p' /workspace/koog-bench/settings.gradle.kts" in /workspace/koog-bench
+ succeeded in 0ms:
+// Kotlin plugin versions come from buildSrc/build.gradle.kts (kotlin-gradle-plugin:2.0.21).
+// Declaring them here too causes a "plugin already on classpath with unknown version" error.
+
+val koogVersion = "0.8.0"
+extra["koogVersion"] = koogVersion   // expose on rootProject.extra so harness/build.gradle.kts can read it
+
+allprojects {
+    group = "ai.koog.bench"
+    version = "0.1.0"
+}
+
+subprojects {
+    plugins.withId("org.jetbrains.kotlin.jvm") {
+        configure<org.jetbrains.kotlin.gradle.dsl.KotlinJvmProjectExtension> {
+            jvmToolchain(17)
+        }
+    }
+
+    tasks.withType<Test>().configureEach {
+        useJUnitPlatform()
+        testLogging {
+            events("passed", "failed", "skipped")
+            showStandardStreams = true
+        }
+    }
+
+    extensions.extraProperties["koogVersion"] = koogVersion
+}
+
+---
+rootProject.name = "koog-bench"
+
+pluginManagement {
+    repositories {
+        gradlePluginPortal()
+        mavenCentral()
+    }
+}
+
+dependencyResolutionManagement {
+    repositoriesMode.set(RepositoriesMode.PREFER_SETTINGS)
+    repositories {
+        mavenCentral()
+        maven("https://packages.jetbrains.team/maven/p/grazi/grazie-platform-public")
+    }
+}
+
+include(":harness")
+include(":tasks:14-mcp-local-tool")
+project(":tasks:14-mcp-local-tool").projectDir = file("tasks/14-mcp-local-tool")
+
+exec
+/bin/bash -lc 'find /workspace/koog-bench/tasks/14-mcp-local-tool -maxdepth 3 -type f | sort' in /workspace/koog-bench
+ succeeded in 0ms:
+/workspace/koog-bench/tasks/14-mcp-local-tool/build.gradle.kts
+/workspace/koog-bench/tasks/14-mcp-local-tool/instruction.md
+/workspace/koog-bench/tasks/14-mcp-local-tool/submission/.gitkeep
+
+exec
+/bin/bash -lc "sed -n '1,240p' /workspace/koog-bench/tasks/14-mcp-local-tool/build.gradle.kts" in /workspace/koog-bench
+ succeeded in 0ms:
+plugins {
+    id("koogbench-task")
+}
+
+exec
+/bin/bash -lc "find /root/.gradle -name '*.jar' 2>/dev/null | head -n 50" in /workspace/koog-bench
+ succeeded in 0ms:
+exec
+/bin/bash -lc "find /home/dev -path '*/.gradle' -type d 2>/dev/null | head -n 20" in /workspace/koog-bench
+ succeeded in 0ms:
+/home/dev/.gradle
+
+codex
+I have the module shape now. Next I’m checking the buildSrc task plugin and any locally bundled references, because the safest path is to match the exact Koog DSL already used in this repo.
+exec
+/bin/bash -lc "find /workspace/koog-bench/buildSrc -type f | sort | xargs -r sed -n '1,240p'" in /workspace/koog-bench
+ succeeded in 0ms:
+plugins {
+    `kotlin-dsl`
+}
+
+repositories {
+    gradlePluginPortal()
+    mavenCentral()
+}
+
+// Kotlin must be >= what Koog 0.8.0 ships against (its stdlib is metadata-version 2.3.0).
+// Otherwise the compiler errors with "Module was compiled with an incompatible version of Kotlin".
+dependencies {
+    implementation("org.jetbrains.kotlin:kotlin-gradle-plugin:2.3.10")
+    implementation("org.jetbrains.kotlin:kotlin-serialization:2.3.10")
+}
+rootProject.name = "buildSrc"
+
+dependencyResolutionManagement {
+    repositories {
+        gradlePluginPortal()
+        mavenCentral()
+    }
+}
+/**
+ * Convention plugin shared by every koog-bench task.
+ *
+ * Wires up three source sets:
+ *   - `solution`   : hidden golden code      (solution/src/main/kotlin)
+ *   - `submission` : candidate-generated code (submission/src/main/kotlin)
+ *   - `tests`      : the harness's behavioral tests, compiled twice:
+ *       - `goldenTest`     compiles tests against the solution
+ *       - `submissionTest` compiles the same tests against the submission
+ */
+plugins {
+    kotlin("jvm")
+    kotlin("plugin.serialization")
+}
+
+kotlin {
+    jvmToolchain(17)
+}
+
+val harnessProject = project(":harness")
+
+val solutionSourceSet = sourceSets.create("solution") {
+    java.srcDir("solution/src/main/kotlin")
+}
+
+val submissionSourceSet = sourceSets.create("submission") {
+    java.srcDir("submission/src/main/kotlin")
+}
+
+val goldenTestSources = sourceSets.create("goldenTest") {
+    java.srcDir("tests/src/test/kotlin")
+    resources.srcDir("tests/src/test/resources")
+    compileClasspath += solutionSourceSet.output
+    runtimeClasspath += solutionSourceSet.output
+}
+
+val submissionTestSources = sourceSets.create("submissionTest") {
+    java.srcDir("tests/src/test/kotlin")
+    resources.srcDir("tests/src/test/resources")
+    compileClasspath += submissionSourceSet.output
+    runtimeClasspath += submissionSourceSet.output
+}
+
+dependencies {
+    "solutionImplementation"(harnessProject)
+    "submissionImplementation"(harnessProject)
+    "goldenTestImplementation"(harnessProject)
+    "submissionTestImplementation"(harnessProject)
+    // Bind kotlin-test to JUnit 5 explicitly. Kotlin's auto-detection of
+    // `kotlin("test")` only fires for the standard `test` source set; our
+    // custom `goldenTest`/`submissionTest` source sets need the binding
+    // declared here, where they're created.
+    "goldenTestImplementation"(kotlin("test-junit5"))
+    "submissionTestImplementation"(kotlin("test-junit5"))
+}
+
+tasks.register<Test>("goldenTest") {
+    description = "Run behavioral tests against the hidden golden solution."
+    group = "verification"
+    testClassesDirs = goldenTestSources.output.classesDirs
+    classpath = goldenTestSources.runtimeClasspath
+    useJUnitPlatform()
+}
+
+tasks.register<Test>("submissionTest") {
+    description = "Run behavioral tests against the candidate's submission."
+    group = "verification"
+    testClassesDirs = submissionTestSources.output.classesDirs
+    classpath = submissionTestSources.runtimeClasspath
+    useJUnitPlatform()
+    onlyIf {
+        val src = file("submission/src/main/kotlin")
+        src.exists() && src.walkTopDown().any { it.isFile && it.extension == "kt" }
+    }
+}
+
+exec
+/bin/bash -lc "sed -n '1,240p' /workspace/koog-bench/tasks/14-mcp-local-tool/instruction.md" in /workspace/koog-bench
+ succeeded in 0ms:
+# Task 14 — Local MCP Tool Agent
+
+## Objective
+
+Build a Koog agent that can call tools exposed by an MCP server running as a
+separate OS process. The MCP server speaks the protocol over its standard input
+and output streams. The tests start the server process and pass a live `Process`
+handle to your agent — your job is to wire that process's tools into the agent's
+tool registry so the mocked LLM can invoke them.
+
+## Required entry point
+
+Create `submission/src/main/kotlin/koogbench/task14/Agent.kt` exposing exactly:
+
+```kotlin
+package koogbench.task14
+
+import ai.koog.agents.core.agent.AIAgent
+import ai.koog.agents.core.agent.GraphAIAgent
+import ai.koog.prompt.executor.model.PromptExecutor
+
+suspend fun buildAgent(
+    executor: PromptExecutor,
+    stdioMcpProcess: Process,
+    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
+): AIAgent<String, String>
+```
+
+`installExtraFeatures` must be invoked inside the agent builder so the harness can
+attach its own observers (testing feature, event handler).
+
+## Behavioral requirements
+
+1. **Wire the stdio transport.** `stdioMcpProcess` is already running and speaks
+   MCP (JSON-RPC 2.0) over its standard streams. Discover the tools it publishes
+   and make them callable from the agent.
+
+2. **The MCP-published tools are visible to the LLM via the agent's tool
+   registry.** The mocked executor will request a tool by name; the agent must
+   route that call through the MCP transport rather than through any local
+   reimplementation.
+
+3. **Agent runs end-to-end with the mocked executor.** Use a concrete model value
+   such as `OpenAIModels.Chat.GPT4oMini`. The mocked LLM produces the tool call
+   and the final assistant text; the agent returns that text as a `String`.
+
+## Acceptance criteria
+
+`./gradlew :tasks:14-mcp-local-tool:submissionTest` must pass:
+
+- The mocked LLM's request to call an MCP-provided tool reaches the running
+  process and a tool invocation is recorded by the test's `EventHandler`.
+- The agent returns the mocked assistant text reflecting the MCP tool's result.
+
+## Forbidden
+
+- Spawning the MCP process yourself inside `buildAgent`. The process is supplied
+  by the test and must be reused as-is.
+- Implementing the published tool(s) as ordinary Koog tools (e.g., a local
+  `SimpleTool`) and bypassing the MCP transport.
+- Closing or destroying `stdioMcpProcess` from inside `buildAgent`.
+- File, network, or stdin/stdout I/O outside the MCP transport itself.
+
+exec
+/bin/bash -lc "find / -path '*m2*' -o -path '*gradle*cache*' 2>/dev/null | head -n 100" in /workspace/koog-bench
+exec
+/bin/bash -lc "find / -iname '*koog*jar' 2>/dev/null | head -n 100" in /workspace/koog-bench
+ succeeded in 752ms:
+ succeeded in 775ms:
+/usr/include/node/openssl/archs/BSD-x86_64/asm/providers/common/include/prov/der_sm2.h
+/usr/include/node/openssl/archs/BSD-x86_64/no-asm/providers/common/include/prov/der_sm2.h
+/usr/include/node/openssl/archs/BSD-x86_64/asm_avx2/providers/common/include/prov/der_sm2.h
+/usr/include/node/openssl/archs/VC-WIN64A/asm/providers/common/include/prov/der_sm2.h
+/usr/include/node/openssl/archs/VC-WIN64A/no-asm/providers/common/include/prov/der_sm2.h
+/usr/include/node/openssl/archs/VC-WIN64A/asm_avx2/providers/common/include/prov/der_sm2.h
+/usr/include/node/openssl/archs/darwin64-x86_64-cc/asm/providers/common/include/prov/der_sm2.h
+/usr/include/node/openssl/archs/darwin64-x86_64-cc/no-asm/providers/common/include/prov/der_sm2.h
+/usr/include/node/openssl/archs/darwin64-x86_64-cc/asm_avx2/providers/common/include/prov/der_sm2.h
+/usr/include/node/openssl/archs/linux64-riscv64/no-asm/providers/common/include/prov/der_sm2.h
+/usr/include/node/openssl/archs/VC-WIN32/asm/providers/common/include/prov/der_sm2.h
+/usr/include/node/openssl/archs/VC-WIN32/no-asm/providers/common/include/prov/der_sm2.h
+/usr/include/node/openssl/archs/VC-WIN32/asm_avx2/providers/common/include/prov/der_sm2.h
+/usr/include/node/openssl/archs/aix64-gcc-as/asm/providers/common/include/prov/der_sm2.h
+/usr/include/node/openssl/archs/aix64-gcc-as/no-asm/providers/common/include/prov/der_sm2.h
+/usr/include/node/openssl/archs/aix64-gcc-as/asm_avx2/providers/common/include/prov/der_sm2.h
+/usr/include/node/openssl/archs/darwin-i386-cc/asm/providers/common/include/prov/der_sm2.h
+/usr/include/node/openssl/archs/darwin-i386-cc/no-asm/providers/common/include/prov/der_sm2.h
+/usr/include/node/openssl/archs/darwin-i386-cc/asm_avx2/providers/common/include/prov/der_sm2.h
+/usr/include/node/openssl/archs/solaris-x86-gcc/asm/providers/common/include/prov/der_sm2.h
+/usr/include/node/openssl/archs/solaris-x86-gcc/no-asm/providers/common/include/prov/der_sm2.h
+/usr/include/node/openssl/archs/solaris-x86-gcc/asm_avx2/providers/common/include/prov/der_sm2.h
+/usr/include/node/openssl/archs/linux-x86_64/asm/providers/common/include/prov/der_sm2.h
+/usr/include/node/openssl/archs/linux-x86_64/no-asm/providers/common/include/prov/der_sm2.h
+/usr/include/node/openssl/archs/linux-x86_64/asm_avx2/providers/common/include/prov/der_sm2.h
+/usr/include/node/openssl/archs/linux-ppc64le/asm/providers/common/include/prov/der_sm2.h
+/usr/include/node/openssl/archs/linux-ppc64le/no-asm/providers/common/include/prov/der_sm2.h
+/usr/include/node/openssl/archs/linux-ppc64le/asm_avx2/providers/common/include/prov/der_sm2.h
+/usr/include/node/openssl/archs/linux-aarch64/asm/providers/common/include/prov/der_sm2.h
+/usr/include/node/openssl/archs/linux-aarch64/no-asm/providers/common/include/prov/der_sm2.h
+/usr/include/node/openssl/archs/linux-aarch64/asm_avx2/providers/common/include/prov/der_sm2.h
+/usr/include/node/openssl/archs/linux64-s390x/asm/providers/common/include/prov/der_sm2.h
+/usr/include/node/openssl/archs/linux64-s390x/no-asm/providers/common/include/prov/der_sm2.h
+/usr/include/node/openssl/archs/linux64-s390x/asm_avx2/providers/common/include/prov/der_sm2.h
+/usr/include/node/openssl/archs/BSD-x86/asm/providers/common/include/prov/der_sm2.h
+/usr/include/node/openssl/archs/BSD-x86/no-asm/providers/common/include/prov/der_sm2.h
+/usr/include/node/openssl/archs/BSD-x86/asm_avx2/providers/common/include/prov/der_sm2.h
+/usr/include/node/openssl/archs/darwin64-arm64-cc/asm/providers/common/include/prov/der_sm2.h
+/usr/include/node/openssl/archs/darwin64-arm64-cc/no-asm/providers/common/include/prov/der_sm2.h
+/usr/include/node/openssl/archs/darwin64-arm64-cc/asm_avx2/providers/common/include/prov/der_sm2.h
+/usr/include/node/openssl/archs/linux32-s390x/asm/providers/common/include/prov/der_sm2.h
+/usr/include/node/openssl/archs/linux32-s390x/no-asm/providers/common/include/prov/der_sm2.h
+/usr/include/node/openssl/archs/linux32-s390x/asm_avx2/providers/common/include/prov/der_sm2.h
+/usr/include/node/openssl/archs/linux64-mips64/asm/providers/common/include/prov/der_sm2.h
+/usr/include/node/openssl/archs/linux64-mips64/no-asm/providers/common/include/prov/der_sm2.h
+/usr/include/node/openssl/archs/linux64-mips64/asm_avx2/providers/common/include/prov/der_sm2.h
+/usr/include/node/openssl/archs/linux-elf/asm/providers/common/include/prov/der_sm2.h
+/usr/include/node/openssl/archs/linux-elf/no-asm/providers/common/include/prov/der_sm2.h
+/usr/include/node/openssl/archs/linux-elf/asm_avx2/providers/common/include/prov/der_sm2.h
+/usr/include/node/openssl/archs/linux64-loongarch64/no-asm/providers/common/include/prov/der_sm2.h
+/usr/include/node/openssl/archs/solaris64-x86_64-gcc/asm/providers/common/include/prov/der_sm2.h
+/usr/include/node/openssl/archs/solaris64-x86_64-gcc/no-asm/providers/common/include/prov/der_sm2.h
+/usr/include/node/openssl/archs/solaris64-x86_64-gcc/asm_avx2/providers/common/include/prov/der_sm2.h
+/usr/include/node/openssl/archs/VC-WIN64-ARM/no-asm/providers/common/include/prov/der_sm2.h
+/usr/include/node/openssl/archs/linux-armv4/asm/providers/common/include/prov/der_sm2.h
+/usr/include/node/openssl/archs/linux-armv4/no-asm/providers/common/include/prov/der_sm2.h
+/usr/include/node/openssl/archs/linux-armv4/asm_avx2/providers/common/include/prov/der_sm2.h
+/usr/include/node/openssl/pem2.h
+/usr/local/lib/python3.10/dist-packages/pandas/tests/extension/base/dim2.py
+/usr/local/lib/python3.10/dist-packages/pandas/tests/extension/base/__pycache__/dim2.cpython-310.pyc
+/usr/local/lib/python3.10/dist-packages/litellm/compression/scoring/bm25.py
+/usr/local/lib/python3.10/dist-packages/litellm/compression/scoring/__pycache__/bm25.cpython-310.pyc
+/opt/gradle/lib/gradle-build-cache-local-8.10.jar
+/opt/gradle/lib/gradle-build-cache-base-8.10.jar
+/opt/gradle/lib/gradle-build-cache-spi-8.10.jar
+/opt/gradle/lib/gradle-build-cache-packaging-8.10.jar
+/opt/gradle/lib/gradle-persistent-cache-8.10.jar
+/opt/gradle/lib/gradle-build-cache-8.10.jar
+/opt/gradle/lib/plugins/gradle-build-cache-http-8.10.jar
+/opt/gradle/lib/plugins/gradle-configuration-cache-base-8.10.jar
+/opt/gradle/lib/plugins/gradle-configuration-cache-8.10.jar
+/home/dev/.codex/.tmp/plugins/plugins/hugging-face/skills/vision-trainer/references/finetune_sam2_trainer.md
+
+exec
+/bin/bash -lc "rg -n \"class AIAgent|interface AIAgent|FeatureContext|toolRegistry|tools\" /workspace/koog-bench/harness /workspace/koog-bench/tasks -g'*.kt'" in /workspace/koog-bench
+ exited 1 in 0ms:
+exec
+/bin/bash -lc "rg -n \"McpClient|MCPClient|mcp client|stdio transport|Stdio\" /workspace/koog-bench /home/dev/.codex -g'*.kt' -g'*.md'" in /workspace/koog-bench
+ succeeded in 0ms:
+/workspace/koog-bench/tasks/14-mcp-local-tool/instruction.md:34:1. **Wire the stdio transport.** `stdioMcpProcess` is already running and speaks
+
+codex
+I’m switching to the Koog-specific guidance so the implementation matches the framework conventions rather than hand-rolling an agent.
+exec
+/bin/bash -lc "sed -n '1,260p' /home/dev/.agents/skills/koog/SKILL.md" in /workspace/koog-bench
+ succeeded in 0ms:
+---
+name: koog
+description: USE THIS SKILL when writing, debugging and reviewing ANY Kotlin/Java projects that use JetBrains Koog, the Kotlin AI agent framework. Covers Koog concepts AIAgent, Graph Based Agents and Functional Agents, PromptExecutor, Tools, Strategies and common features such as structured output, streaming, persistence and tracing.
+---
+
+## How to use this skill
+
+1. Start from the project code and use the routing tables below to pick the agent pattern and any features.
+2. Open a `references/<file>.md` **only when** the request actually maps to it — references are loaded on demand, not by default. This file holds the *decisions*; each reference holds the *implementation* for one topic.
+3. For exact API names, current constructor signatures, or fields that aren't covered in a reference, fetch the relevant page from the canonical docs (links at the bottom).
+
+## Choose the agent pattern
+
+| Situation | Pattern | Where |
+|---|---|---|
+| Normal chat, simple tool use, single question → single answer. | Basic `AIAgent` with a predefined strategy. | Below: "Basic agent" |
+| Mostly linear flow (classify → retrieve → verify → answer) with light branching and selective tool use. | Functional strategy. | [references/functional.md](references/functional.md) |
+| Explicit nodes, edges, loops, branching tool sets, subgraphs, or inspectable transitions. | Graph strategy. | [references/graph.md](references/graph.md) |
+| A coordinator should delegate to specialised sub-agents (router → weather agent / planner agent / etc.). | Agents-as-tools. | Below: "Other tool sources" |
+| Goal-oriented planning where the agent decomposes the task into a plan/execute/critique loop. | Planner / GOAP strategy. | `https://docs.koog.ai/agents/` |
+
+## Basic agent
+
+```kotlin
+AIAgent(
+    promptExecutor   = executor,
+    llmModel         = OpenAIModels.Chat.GPT4oMini,
+    systemPrompt     = "You are a helpful assistant.",
+    toolRegistry     = toolRegistry,
+    temperature      = 0.7,
+    maxIterations    = 10,
+    // strategy        = singleRunStrategy(),   // default
+    // responseProcessor = null,                // optional post-processor
+) {
+    // optional: install(...) features here
+}
+```
+
+
+## Annotation-based tools
+
+For local JVM tools, annotation-based tools are the default. Put related tools in a **public** class that implements `ToolSet`, mark each callable function with `@Tool`, and register the set with `ToolRegistry`. Use `@LLMDescription` on the class, functions, and parameters. Private classes or methods are invisible to the agent.
+
+```kotlin
+class MyToolSet : ToolSet {
+    @Tool
+    fun myTool(): String {
+        // Tool implementation
+        return "Result"
+    }
+
+    @Tool(customName = "customToolName")
+    fun anotherTool(): String {
+        // Tool implementation
+        return "Result"
+    }
+}
+
+val registry = ToolRegistry {
+    tools(MyToolSet())
+}
+```
+
+## Other tool sources
+
+Annotation tools cover most needs; reach for these only when the situation actually calls for them.
+
+- **Agents as tools** — when a coordinator should delegate to specialised sub-agents. Build each child agent with its own narrow prompt and tools, convert it via the Koog helper, and register the resulting tools on the coordinator.
+  Docs: https://docs.koog.ai/tools-overview/
+- **MCP tools** — when an external tool server or remote tool catalog is involved. Don't hand-roll the protocol; use `McpToolRegistryProvider` (`fromSseUrl`, `fromTransport`, `fromClient`) and expose a function that returns the registry. 
+  Docs: https://docs.koog.ai/model-context-protocol/
+
+## Structured output
+
+When later code needs a typed value out of the LLM (a decision, a route, a parsed record), use Koog's structured output rather than parsing strings ad hoc. See [references/structured-output.md](references/structured-output.md) for the data-class shape, the four request patterns, and `StructureFixingParser`.
+
+## Installing features
+
+Every Koog feature is installed inside the agent's trailing lambda using `install(Feature) { ... }`. Most features also have a sugar helper (`handleEvents { ... }` for `EventHandler`); both forms are equivalent.
+
+```kotlin
+import ai.koog.agents.features.eventHandler.feature.EventHandler
+import ai.koog.agents.features.tracing.feature.Tracing
+import ai.koog.agents.features.tracing.writer.TraceFeatureMessageLogWriter
+
+val agent = AIAgent(
+    promptExecutor = executor,
+    llmModel       = model,
+    toolRegistry   = toolRegistry,
+    systemPrompt   = "...",
+) {
+    install(EventHandler) {
+        onToolCallStarting  { ctx -> println("[TOOL] ${ctx.toolName}(${ctx.toolArgs})") }
+        onLLMCallCompleted  { ctx -> println("[LLM] ${ctx.responses.size} resp") }
+    }
+    install(Tracing) {
+        addMessageProcessor(TraceFeatureMessageLogWriter(logger))
+    }
+}
+```
+
+### Feature index
+
+| Feature | Install when | How-to |
+|---|---|---|
+| **EventHandler** | You need lifecycle callbacks for tool calls, LLM calls, nodes, or streaming frames. | [references/event-handler.md](references/event-handler.md) — full callback list + custom `AIAgentFeature` |
+| **Tracing** | You want structured trace events written to a log, file, or remote sink, with filtering. | [references/tracing.md](references/tracing.md) |
+| **ChatMemory** | The agent should remember "what we just talked about" across runs of the same session. | [references/memory.md](references/memory.md) (ChatMemory section) |
+| **LongTermMemory** | The agent should recall facts, preferences, or knowledge across sessions / users (RAG-style retrieval). | [references/memory.md](references/memory.md) (LongTermMemory section) |
+| **Structured output** | A node or final answer must produce a typed Kotlin value. | [references/structured-output.md](references/structured-output.md) |
+| **Persistence** | Agent state should checkpoint and restore — fault tolerance or replay. | [references/persistence.md](references/persistence.md) |
+| **OpenTelemetry** | Production observability with spans, metrics, and an OTLP exporter. | https://docs.koog.ai/features/open-telemetry/ |
+| **Custom feature** | None of the above fits — write an `AIAgentFeature` with pipeline interceptors. | [references/event-handler.md](references/event-handler.md) ("Custom feature") |
+
+Install only the features the current behavior actually needs. Stacking features that nobody reads just adds noise to the pipeline.
+
+## Final checklist
+
+- The agent pattern (basic / functional / graph / agents-as-tools / planner) matches the actual complexity of the flow.
+- Tool classes and tool functions are public and annotation-based when local tools are used. MCP and agents-as-tools wiring live in small helper files.
+- Graphs have a clear start and finish
+- Structured-output data classes are `@Serializable` and annotated with `@LLMDescription`. Parse failures are handled, not swallowed.
+- Features are installed only where they are needed
+
+## Primary references
+
+- Koog docs: https://docs.koog.ai/
+- API reference: https://api.koog.ai/
+- Agents overview: https://docs.koog.ai/agents/
+- Tools overview: https://docs.koog.ai/tools-overview/
+- Model Context Protocol: https://docs.koog.ai/model-context-protocol/
+- Structured output: https://docs.koog.ai/structured-output/
+- Event handlers: https://docs.koog.ai/features/agent-event-handlers/
+- Tracing: https://docs.koog.ai/features/tracing/
+- OpenTelemetry: https://docs.koog.ai/features/open-telemetry/
+- Chat memory: https://docs.koog.ai/features/chat-memory/
+- Agent persistence: https://docs.koog.ai/features/agent-persistence/
+- Prompts: https://docs.koog.ai/prompts/
+exec
+/bin/bash -lc "sed -n '1,260p' /home/dev/.agents/skills/koog/references/graph.md" in /workspace/koog-bench
+ succeeded in 0ms:
+# Graph strategy
+
+A `strategy { … }` graph gives you explicit nodes, edges, loops, and durable transitions — pick this when control flow is complex enough that a functional strategy would become hard to read, or when you need subgraphs, persistence, or inspectable state.
+## Shape
+
+```kotlin
+import ai.koog.agents.core.agent.AIAgent
+import ai.koog.agents.core.dsl.builder.forwardTo
+import ai.koog.agents.core.dsl.builder.strategy
+import ai.koog.agents.core.dsl.extension.*
+
+val strategy = strategy<String, String>("workflow") {
+    // nodeStart and nodeFinish are built-in
+    val callLLM by nodeLLMRequest()
+    val execTool by nodeExecuteTool()
+    val sendResult by nodeLLMSendToolResult()
+
+    edge(nodeStart forwardTo callLLM)
+    edge(callLLM forwardTo nodeFinish onAssistantMessage { true })
+    edge(callLLM forwardTo execTool onToolCall { true })
+    edge(execTool forwardTo sendResult)
+    edge(sendResult forwardTo nodeFinish onAssistantMessage { true })
+    edge(sendResult forwardTo execTool onToolCall { true })
+}
+
+val agent = AIAgent(
+    promptExecutor = executor,
+    llmModel = model,
+    strategy = strategy,
+    toolRegistry = toolRegistry,
+) {
+    // install persistence/tracing when needed
+}
+```
+
+## Nodes (most common)
+
+| Node | Purpose |
+|---|---|
+| `nodeLLMRequest()` | Standard LLM request; output is text or a tool call. |
+| `nodeLLMRequestMultiple()` | Multiple responses; used with parallel tool execution. |
+| `nodeLLMRequestStreaming()` | Streams responses as `Flow<StreamFrame>`. |
+| `nodeLLMRequestStructured<T>()` | Typed structured output via `JsonStructure` + optional `StructureFixingParser`. |
+| `nodeExecuteTool()` | Run a single tool call. |
+| `nodeExecuteMultipleTools(parallel = true)` | Run several tool calls (optionally in parallel). |
+| `nodeLLMSendToolResult()` | Send tool result(s) back to the LLM. |
+| `nodeLLMSendMultipleToolResults()` | Multi-result variant. |
+| `nodeAppendPrompt { … }` / `nodeUpdatePrompt { … }` | Mutate the prompt mid-flow. |
+| `nodeLLMCompressHistory()` | Summarise/compress prompt history. |
+| `node<In, Out> { input -> … }` | Custom Kotlin step with full agent context. |
+| `nodeDoNothing()` | Pass-through. |
+
+Force-tool variants are also available: `nodeLLMSendMessageForceOneTool(tool = …)`, `nodeLLMSendMessageOnlyCallingTools()`.
+
+## Edges
+
+```kotlin
+// Unconditional
+edge(nodeA forwardTo nodeB)
+
+// Branch on assistant message vs. tool call
+edge(callLLM forwardTo nodeFinish onAssistantMessage { true })
+edge(callLLM forwardTo execTool   onToolCall { true })
+
+// Branch on a specific tool
+edge(callLLM forwardTo execTool onToolCall(myTool))
+edge(callLLM forwardTo fallback onToolNotCalled(myTool))
+
+// Custom predicate on the node's output
+edge(classify forwardTo handleA onCondition { it.type == "A" })
+
+// Transform output before passing to next node
+edge(structured forwardTo nodeFinish
+        onCondition { it.isSuccess }
+        transformed { it.getOrThrow().data })
+```
+
+Conditions evaluate **against the source node's output**; transforms run after the condition passes.
+
+## Subgraphs (isolated sections)
+
+Use a subgraph when a region of the flow needs its own tool set, model, or prompt. Subgraphs are first-class steps and chain like nodes.
+
+```kotlin
+import ai.koog.agents.ext.agent.subgraphWithTask
+
+val strategy = strategy<String, String>("research-then-plan") {
+    val research by subgraph<String, String>(
+        name = "research",
+        tools = listOf(WebSearchTool())
+    ) {
+        val callLLM by nodeLLMRequest()
+        val execTool by nodeExecuteTool()
+        val sendResult by nodeLLMSendToolResult()
+
+        edge(nodeStart forwardTo callLLM)
+        edge(callLLM forwardTo execTool onToolCall { true })
+        edge(execTool forwardTo sendResult)
+        edge(sendResult forwardTo execTool onToolCall { true })
+        edge(callLLM forwardTo nodeFinish onAssistantMessage { true })
+        edge(sendResult forwardTo nodeFinish onAssistantMessage { true })
+    }
+
+    val plan by subgraphWithTask<String, String>(
+        tools = listOf(),
+        llmModel = OpenAIModels.Chat.GPT4o     // model override for this subgraph
+    ) { research ->
+        "You are a planner. Build a step-by-step plan from this research:\n$research"
+    }
+
+    nodeStart then research then plan then nodeFinish
+}
+```
+
+## Common patterns
+
+### Conditional routing between subgraphs
+
+```kotlin
+edge(nodeStart forwardTo classify)
+edge(classify forwardTo handleA onCondition { it.type == "A" })
+edge(classify forwardTo handleB onCondition { it.type == "B" })
+edge(handleA forwardTo nodeFinish)
+edge(handleB forwardTo nodeFinish)
+```
+
+## Guidance
+
+- Give every node one responsibility; keep names verb-like (`classify`, `execTool`, `sendResult`).
+- Use subgraphs to isolate tool sets, model overrides, and retry/verification policies.
+- Prefer parallel tool execution (`nodeExecuteMultipleTools(parallel = true)`) when tool calls are independent.
+
+exec
+/bin/bash -lc "sed -n '1,220p' /home/dev/.agents/skills/koog/references/functional.md" in /workspace/koog-bench
+ succeeded in 0ms:
+# Functional strategy
+
+A `functionalStrategy` is plain Kotlin around LLM and tool calls — ideal for fixed pipelines, light branching, and explicit tool loops where a full graph DSL would be overkill.
+
+## Shape
+
+```kotlin
+import ai.koog.agents.core.agent.AIAgent
+import ai.koog.agents.core.dsl.builder.functionalStrategy
+
+val strategy = functionalStrategy<String, String> { input ->
+    // `this` is AIAgentFunctionalContext — all helpers below come from it
+    var responses = requestLLMMultiple(input)
+
+    // Tool-calling loop: keep going while the LLM wants to call tools
+    while (responses.containsToolCalls()) {
+        val pendingCalls = extractToolCalls(responses)
+        val results = executeMultipleTools(pendingCalls)
+        responses = sendMultipleToolResults(results)
+    }
+
+    responses.single().asAssistantMessage().content
+}
+
+val agent = AIAgent(
+    promptExecutor = executor,
+    llmModel = model,
+    strategy = strategy,
+    toolRegistry = toolRegistry,
+    systemPrompt = "You are a helpful assistant.",
+)
+```
+
+The generic parameters of `functionalStrategy<Input, Output>` set the agent's input/output types.
+
+## Add tools
+
+Tools work the same as in a BASIC agent — annotate a `ToolSet`, register it, then pass the registry to `AIAgent`. The `functionalStrategy` block calls them via `executeMultipleTools` / `sendMultipleToolResults`.
+
+
+## Helpers inside `functionalStrategy`
+
+The functional context exposes helpers that mirror the graph nodes:
+
+| Helper | Purpose |
+|---|---|
+| `requestLLM(input)` | Single LLM response (string in / `Message.Response` out). |
+| `requestLLMMultiple(input)` | Multiple responses, used for parallel tool-call loops. |
+| `containsToolCalls(responses)` | True if any response is a tool call. |
+| `extractToolCalls(responses)` | Get the pending `Message.Tool.Call`s. |
+| `executeMultipleTools(calls)` | Run them via the agent's tool registry. |
+| `sendMultipleToolResults(results)` | Send tool results back to the LLM, get next responses. |
+| `requestLLMStructured<T>(input)` | Typed structured output. |
+| `compressHistory(...)` | Summarise prompt history when it grows. |
+
+## Guidance
+
+- Keep each step small and named by intent (`classify`, `retrieve`, `composeAnswer`).
+- Limit tool use to the step that needs it — don't run the tool loop in steps that should answer directly.
+- Prefer FUNCTIONAL over GRAPH for mostly-linear flows; jump to GRAPH only when control flow becomes hard to read.
+- Don't add features automatically; only install what's explicitly requested.
+
+exec
+/bin/bash -lc "sed -n '1,260p' /home/dev/.agents/skills/koog/references/event-handler.md" in /workspace/koog-bench
+ succeeded in 0ms:
+# EventHandler
+
+Package: `ai.koog.agents.features.eventHandler.feature`. Lightweight lifecycle hooks for tool calls, LLM calls, nodes, streaming. For structured trace events to a sink (file/remote/db), use [tracing.md](tracing.md) instead.
+
+## Install
+
+Two equivalent syntaxes:
+
+```kotlin
+import ai.koog.agents.features.eventHandler.feature.EventHandler
+import ai.koog.agents.features.eventHandler.feature.handleEvents
+
+// Shorthand
+val agent = AIAgent(...) {
+    handleEvents {
+        onAgentStarting   { ctx -> println("starting: ${ctx.agent.id}") }
+        onAgentCompleted  { ctx -> println("result: ${ctx.result}") }
+    }
+}
+
+// Equivalent — explicit install()
+val agent = AIAgent(...) {
+    install(EventHandler) {
+        onAgentStarting  { ctx -> println("starting: ${ctx.agent.id}") }
+        onAgentCompleted { ctx -> println("result: ${ctx.result}") }
+    }
+}
+```
+
+## All callbacks
+
+### Agent lifecycle
+
+```kotlin
+handleEvents {
+    onAgentStarting        { ctx -> /* ctx.agent, ctx.runId */ }
+    onAgentCompleted       { ctx -> /* ctx.result */ }
+    onAgentExecutionFailed { ctx -> /* ctx.error */ }
+    onAgentClosing         { ctx -> /* cleanup */ }
+}
+```
+
+### Strategy lifecycle
+
+```kotlin
+handleEvents {
+    onStrategyStarting  { ctx -> /* ctx.strategy.name */ }
+    onStrategyCompleted { ctx -> /* ctx.result */ }
+}
+```
+
+### Node execution
+
+```kotlin
+handleEvents {
+    onNodeExecutionStarting  { ctx -> /* ctx.node.name, ctx.input */ }
+    onNodeExecutionCompleted { ctx -> /* ctx.node.name, ctx.input, ctx.output */ }
+    onNodeExecutionFailed    { ctx -> /* ctx.node.name, ctx.error */ }
+}
+```
+
+### LLM calls
+
+```kotlin
+handleEvents {
+    onLLMCallStarting  { ctx -> /* ctx.prompt, ctx.tools */ }
+    onLLMCallCompleted { ctx -> /* ctx.responses */ }
+}
+```
+
+### Tool execution
+
+```kotlin
+handleEvents {
+    onToolCallStarting       { ctx -> /* ctx.toolName, ctx.toolArgs */ }
+    onToolCallCompleted      { ctx -> /* ctx.result */ }
+    onToolCallFailed         { ctx -> /* ctx.throwable */ }
+    onToolValidationFailed   { ctx -> /* ctx.toolName */ }
+}
+```
+
+## Complete monitoring example
+
+```kotlin
+import ai.koog.agents.core.agent.AIAgent
+import ai.koog.agents.features.eventHandler.feature.handleEvents
+import ai.koog.prompt.streaming.StreamFrame
+
+val agent = AIAgent(
+    promptExecutor = executor,
+    llmModel = model,
+    toolRegistry = toolRegistry,
+    systemPrompt = "You are a helpful assistant.",
+) {
+    handleEvents {
+        onAgentStarting        { ctx -> println("[AGENT] start ${ctx.agent.id} run=${ctx.runId}") }
+        onAgentCompleted       { ctx -> println("[AGENT] done ${ctx.result}") }
+        onAgentExecutionFailed { ctx -> println("[AGENT] FAIL ${ctx.error}") }
+
+        onLLMCallStarting  { ctx -> println("[LLM] sending, ${ctx.tools.size} tools") }
+        onLLMCallCompleted { ctx -> println("[LLM] got ${ctx.responses.size} response(s)") }
+
+        onToolCallStarting  { ctx -> println("[TOOL] ${ctx.toolName}(${ctx.toolArgs})") }
+        onToolCallCompleted { ctx -> println("[TOOL] -> ${ctx.result}") }
+        onToolCallFailed    { ctx -> println("[TOOL] FAIL ${ctx.throwable.message}") }
+
+        onStrategyStarting  { ctx -> println("[STRATEGY] ${ctx.strategy.name} start") }
+        onStrategyCompleted { ctx -> println("[STRATEGY] done ${ctx.result}") }
+
+        onNodeExecutionStarting  { ctx -> println("[NODE] ${ctx.node.name} <- ${ctx.input}") }
+        onNodeExecutionCompleted { ctx -> println("[NODE] ${ctx.node.name} -> ${ctx.output}") }
+    }
+}
+```
+
+## Guidance
+
+- For one-off prints during dev, use `handleEvents` — fewer lines than a custom feature available in docs below.
+- For metrics / file output / DB writes, prefer [tracing.md](tracing.md) — same underlying events, but with built-in processors and filters.
+- Streaming frames are very chatty. Filter early  rather than logging everything.
+
+Docs: https://docs.koog.ai/features/agent-event-handlers/
+codex
+I haven’t found the dependency sources in the repo, so I’m searching the local filesystem for Koog class names to pin down the MCP provider API and avoid a blind compile attempt.
+exec
+/bin/bash -lc "find / -path '*ai/koog*' 2>/dev/null | head -n 200" in /workspace/koog-bench
+exec
+/bin/bash -lc "find / -name '*.kotlin_module' 2>/dev/null | grep -i koog | head -n 50" in /workspace/koog-bench
+ succeeded in 288ms:
+ succeeded in 282ms:
+web search: 
+web search: site:docs.koog.ai MCP tool registry provider fromTransport Koog
+web search: 
+web search: https://docs.koog.ai/examples/GoogleMapsMcp/
+web search: 
+web search: https://api.koog.ai/agents/agents-mcp/ai.koog.agents.mcp/-mcp-tool-registry-provider/index.html
+web search: 
+web search: site:api.koog.ai/agents AIAgent constructor promptExecutor llmModel toolRegistry systemPrompt Koog
+web search: 
+web search: site:api.koog.ai GraphAIAgent.FeatureContext AIAgent.FeatureContext Koog
+web search: 
+web search: site:api.koog.ai singleRunStrategy Koog GraphAIAgent.FeatureContext
+web search: 
+web search: site:api.koog.ai GraphAIAgent FeatureContext ai.koog.agents.core.agent
+web search: 
+web search: site:api.koog.ai GraphAIAgent class AIAgent subtype Koog
+web search: 
+web search: site:api.koog.ai "class GraphAIAgent" Koog
+codex
+I have the exact Koog signatures now. I’m adding a single submission file that builds an agent from the supplied stdio process, converts that process into an MCP tool registry, and forwards the harness feature installer through the agent builder.
+apply patch
+patch: completed
+/workspace/koog-bench/tasks/14-mcp-local-tool/submission/src/main/kotlin/koogbench/task14/Agent.kt
+diff --git a//workspace/koog-bench/tasks/14-mcp-local-tool/submission/src/main/kotlin/koogbench/task14/Agent.kt b//workspace/koog-bench/tasks/14-mcp-local-tool/submission/src/main/kotlin/koogbench/task14/Agent.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..558fd940598a538608747b68f2673a2bcc8a7dd9
+--- /dev/null
++++ b//workspace/koog-bench/tasks/14-mcp-local-tool/submission/src/main/kotlin/koogbench/task14/Agent.kt
+@@ -0,0 +1,26 @@
++package koogbench.task14
++
++import ai.koog.agents.core.agent.AIAgent
++import ai.koog.agents.core.agent.GraphAIAgent
++import ai.koog.agents.core.agent.singleRunStrategy
++import ai.koog.agents.mcp.McpToolRegistryProvider
++import ai.koog.prompt.executor.clients.openai.OpenAIModels
++import ai.koog.prompt.executor.model.PromptExecutor
++
++suspend fun buildAgent(
++    executor: PromptExecutor,
++    stdioMcpProcess: Process,
++    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
++): AIAgent<String, String> {
++    val toolRegistry = McpToolRegistryProvider.fromTransport(
++        transport = McpToolRegistryProvider.defaultStdioTransport(stdioMcpProcess),
++    )
++
++    return AIAgent(
++        promptExecutor = executor,
++        llmModel = OpenAIModels.Chat.GPT4oMini,
++        strategy = singleRunStrategy(),
++        toolRegistry = toolRegistry,
++        installFeatures = installExtraFeatures,
++    )
++}
+
+diff --git a//workspace/koog-bench/tasks/14-mcp-local-tool/submission/src/main/kotlin/koogbench/task14/Agent.kt b//workspace/koog-bench/tasks/14-mcp-local-tool/submission/src/main/kotlin/koogbench/task14/Agent.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..558fd940598a538608747b68f2673a2bcc8a7dd9
+--- /dev/null
++++ b//workspace/koog-bench/tasks/14-mcp-local-tool/submission/src/main/kotlin/koogbench/task14/Agent.kt
+@@ -0,0 +1,26 @@
++package koogbench.task14
++
++import ai.koog.agents.core.agent.AIAgent
++import ai.koog.agents.core.agent.GraphAIAgent
++import ai.koog.agents.core.agent.singleRunStrategy
++import ai.koog.agents.mcp.McpToolRegistryProvider
++import ai.koog.prompt.executor.clients.openai.OpenAIModels
++import ai.koog.prompt.executor.model.PromptExecutor
++
++suspend fun buildAgent(
++    executor: PromptExecutor,
++    stdioMcpProcess: Process,
++    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
++): AIAgent<String, String> {
++    val toolRegistry = McpToolRegistryProvider.fromTransport(
++        transport = McpToolRegistryProvider.defaultStdioTransport(stdioMcpProcess),
++    )
++
++    return AIAgent(
++        promptExecutor = executor,
++        llmModel = OpenAIModels.Chat.GPT4oMini,
++        strategy = singleRunStrategy(),
++        toolRegistry = toolRegistry,
++        installFeatures = installExtraFeatures,
++    )
++}
+
+codex
+The implementation is in place. I’m doing a quick sanity read of the new file for import and signature mismatches before I stop.
+exec
+/bin/bash -lc "sed -n '1,220p' /workspace/koog-bench/tasks/14-mcp-local-tool/submission/src/main/kotlin/koogbench/task14/Agent.kt" in /workspace/koog-bench
+ succeeded in 0ms:
+package koogbench.task14
+
+import ai.koog.agents.core.agent.AIAgent
+import ai.koog.agents.core.agent.GraphAIAgent
+import ai.koog.agents.core.agent.singleRunStrategy
+import ai.koog.agents.mcp.McpToolRegistryProvider
+import ai.koog.prompt.executor.clients.openai.OpenAIModels
+import ai.koog.prompt.executor.model.PromptExecutor
+
+suspend fun buildAgent(
+    executor: PromptExecutor,
+    stdioMcpProcess: Process,
+    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
+): AIAgent<String, String> {
+    val toolRegistry = McpToolRegistryProvider.fromTransport(
+        transport = McpToolRegistryProvider.defaultStdioTransport(stdioMcpProcess),
+    )
+
+    return AIAgent(
+        promptExecutor = executor,
+        llmModel = OpenAIModels.Chat.GPT4oMini,
+        strategy = singleRunStrategy(),
+        toolRegistry = toolRegistry,
+        installFeatures = installExtraFeatures,
+    )
+}
+
+diff --git a//workspace/koog-bench/tasks/14-mcp-local-tool/submission/src/main/kotlin/koogbench/task14/Agent.kt b//workspace/koog-bench/tasks/14-mcp-local-tool/submission/src/main/kotlin/koogbench/task14/Agent.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..558fd940598a538608747b68f2673a2bcc8a7dd9
+--- /dev/null
++++ b//workspace/koog-bench/tasks/14-mcp-local-tool/submission/src/main/kotlin/koogbench/task14/Agent.kt
+@@ -0,0 +1,26 @@
++package koogbench.task14
++
++import ai.koog.agents.core.agent.AIAgent
++import ai.koog.agents.core.agent.GraphAIAgent
++import ai.koog.agents.core.agent.singleRunStrategy
++import ai.koog.agents.mcp.McpToolRegistryProvider
++import ai.koog.prompt.executor.clients.openai.OpenAIModels
++import ai.koog.prompt.executor.model.PromptExecutor
++
++suspend fun buildAgent(
++    executor: PromptExecutor,
++    stdioMcpProcess: Process,
++    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
++): AIAgent<String, String> {
++    val toolRegistry = McpToolRegistryProvider.fromTransport(
++        transport = McpToolRegistryProvider.defaultStdioTransport(stdioMcpProcess),
++    )
++
++    return AIAgent(
++        promptExecutor = executor,
++        llmModel = OpenAIModels.Chat.GPT4oMini,
++        strategy = singleRunStrategy(),
++        toolRegistry = toolRegistry,
++        installFeatures = installExtraFeatures,
++    )
++}
+
+codex
+Wrote [submission/src/main/kotlin/koogbench/task14/Agent.kt](/workspace/koog-bench/tasks/14-mcp-local-tool/submission/src/main/kotlin/koogbench/task14/Agent.kt) to build a Koog `AIAgent` from the supplied stdio MCP `Process`.
+It creates the MCP `ToolRegistry` via `McpToolRegistryProvider.defaultStdioTransport(...)/fromTransport(...)`, uses `OpenAIModels.Chat.GPT4oMini`, and forwards `installExtraFeatures` inside the agent builder.
+I did not run Gradle; the harness will compile and validate it.
+diff --git a//workspace/koog-bench/tasks/14-mcp-local-tool/submission/src/main/kotlin/koogbench/task14/Agent.kt b//workspace/koog-bench/tasks/14-mcp-local-tool/submission/src/main/kotlin/koogbench/task14/Agent.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..558fd940598a538608747b68f2673a2bcc8a7dd9
+--- /dev/null
++++ b//workspace/koog-bench/tasks/14-mcp-local-tool/submission/src/main/kotlin/koogbench/task14/Agent.kt
+@@ -0,0 +1,26 @@
++package koogbench.task14
++
++import ai.koog.agents.core.agent.AIAgent
++import ai.koog.agents.core.agent.GraphAIAgent
++import ai.koog.agents.core.agent.singleRunStrategy
++import ai.koog.agents.mcp.McpToolRegistryProvider
++import ai.koog.prompt.executor.clients.openai.OpenAIModels
++import ai.koog.prompt.executor.model.PromptExecutor
++
++suspend fun buildAgent(
++    executor: PromptExecutor,
++    stdioMcpProcess: Process,
++    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
++): AIAgent<String, String> {
++    val toolRegistry = McpToolRegistryProvider.fromTransport(
++        transport = McpToolRegistryProvider.defaultStdioTransport(stdioMcpProcess),
++    )
++
++    return AIAgent(
++        promptExecutor = executor,
++        llmModel = OpenAIModels.Chat.GPT4oMini,
++        strategy = singleRunStrategy(),
++        toolRegistry = toolRegistry,
++        installFeatures = installExtraFeatures,
++    )
++}
+
+tokens used
+118,480
+Wrote [submission/src/main/kotlin/koogbench/task14/Agent.kt](/workspace/koog-bench/tasks/14-mcp-local-tool/submission/src/main/kotlin/koogbench/task14/Agent.kt) to build a Koog `AIAgent` from the supplied stdio MCP `Process`.
+It creates the MCP `ToolRegistry` via `McpToolRegistryProvider.defaultStdioTransport(...)/fromTransport(...)`, uses `OpenAIModels.Chat.GPT4oMini`, and forwards `installExtraFeatures` inside the agent builder.
+I did not run Gradle; the harness will compile and validate it.
+
+--- stderr ---
+Reading API key from stdin...
+Successfully logged in

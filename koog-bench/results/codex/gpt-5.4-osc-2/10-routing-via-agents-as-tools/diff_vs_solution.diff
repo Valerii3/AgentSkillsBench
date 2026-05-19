@@ -1,0 +1,131 @@
+diff -ruN --label solution/10-routing-via-agents-as-tools --label submission/10-routing-via-agents-as-tools /Users/Valerii.Ovchinnikov/Documents/repo/Thesis/AgentSkillsBench/koog-bench/tasks/10-routing-via-agents-as-tools/solution/src/main/kotlin/koogbench/task10/Agent.kt /Users/Valerii.Ovchinnikov/Documents/repo/Thesis/AgentSkillsBench/koog-bench/tasks/10-routing-via-agents-as-tools/submission/src/main/kotlin/koogbench/task10/Agent.kt
+--- solution/10-routing-via-agents-as-tools
++++ submission/10-routing-via-agents-as-tools
+@@ -4,65 +4,89 @@
+ import ai.koog.agents.core.agent.AIAgentService
+ import ai.koog.agents.core.agent.GraphAIAgent
+ import ai.koog.agents.core.agent.createAgentTool
+-import ai.koog.agents.core.tools.SimpleTool
+ import ai.koog.agents.core.tools.ToolRegistry
+-import ai.koog.agents.core.tools.annotations.LLMDescription
+ import ai.koog.prompt.executor.clients.openai.OpenAIModels
+ import ai.koog.prompt.executor.model.PromptExecutor
+-import kotlinx.serialization.Serializable
++import ai.koog.serialization.typeToken
+ 
+-private object DoTransferTool :
+-    SimpleTool<DoTransferTool.Args>(Args.serializer(), name = "doTransfer", description = "stub") {
+-    @Serializable data class Args(@property:LLMDescription("p") val purpose: String = "")
+-    override suspend fun execute(args: Args): String = "Transfer executed"
+-}
+-
+-private object DoAnalyticsTool :
+-    SimpleTool<DoAnalyticsTool.Args>(Args.serializer(), name = "doAnalytics", description = "stub") {
+-    @Serializable data class Args(@property:LLMDescription("q") val query: String = "")
+-    override suspend fun execute(args: Args): String = "Analytics executed"
+-}
+-
+ fun buildAgent(
+     executor: PromptExecutor,
+     installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
+ ): AIAgent<String, String> {
+-    val transferAgentService = AIAgentService<String, String>(
++    val transferAgentService = AIAgentService(
+         promptExecutor = executor,
+         llmModel = OpenAIModels.Chat.GPT4oMini,
+-        systemPrompt = "You handle banking transfers.",
+-        temperature = 0.0,
+-        toolRegistry = ToolRegistry { tool(DoTransferTool) },
++        systemPrompt = """
++            You handle banking money-transfer requests.
++            The user input is a raw request to send or transfer money.
++            Reply with one short natural-language response.
++            If the request includes a recipient, destination, or amount, mention them.
++            If key transfer details are missing, briefly say what is missing.
++            Do not analyze spending habits or transaction history.
++        """.trimIndent(),
++        maxIterations = 6,
+     )
+ 
+-    val analysisAgentService = AIAgentService<String, String>(
++    val analyticsAgentService = AIAgentService(
+         promptExecutor = executor,
+         llmModel = OpenAIModels.Chat.GPT4oMini,
+-        systemPrompt = "You analyze user transactions.",
+-        temperature = 0.0,
+-        toolRegistry = ToolRegistry { tool(DoAnalyticsTool) },
++        systemPrompt = """
++            You handle banking transaction-analysis requests.
++            The user input is a raw request about spending patterns, transaction summaries,
++            suspicious activity, budgeting, categories, merchants, trends, or history.
++            Reply with one short natural-language response.
++            If the request lacks enough context, briefly state what analysis would be useful.
++            Do not present the task as a transfer or payment execution.
++        """.trimIndent(),
++        maxIterations = 6,
+     )
+ 
++    val transferMoneyTool = transferAgentService.createAgentTool(
++        agentName = "transferMoney",
++        agentDescription = "Handles requests to send, move, or transfer money between people or accounts.",
++        inputDescription = "A user's money transfer request.",
++        inputType = typeToken<String>(),
++        outputType = typeToken<String>(),
++    )
++
++    val analyzeTransactionsTool = analyticsAgentService.createAgentTool(
++        agentName = "analyzeTransactions",
++        agentDescription = "Handles requests to analyze transaction history, spending, trends, or suspicious activity.",
++        inputDescription = "A user's transaction analysis request.",
++        inputType = typeToken<String>(),
++        outputType = typeToken<String>(),
++    )
++
+     return AIAgent(
+         promptExecutor = executor,
+         llmModel = OpenAIModels.Chat.GPT4oMini,
++        systemPrompt = """
++            You are a banking router.
++            Your job is to choose exactly one specialized tool for each user request.
++
++            Use `transferMoney` for requests about:
++            - sending money
++            - paying someone
++            - wiring funds
++            - moving money between accounts
++            - transfers, ACH, Zelle, Venmo-like transfer intents
++
++            Use `analyzeTransactions` for requests about:
++            - spending summaries
++            - transaction history
++            - budgets or categories
++            - suspicious or unusual activity
++            - trends, merchants, totals, or analytics
++
++            Always call exactly one tool before answering.
++            Never answer from your own knowledge when a tool can handle the request.
++            After the tool returns, produce a short natural-language response based on that result.
++        """.trimIndent(),
+         toolRegistry = ToolRegistry {
+-            tool(
+-                transferAgentService.createAgentTool<String, String>(
+-                    agentName = "transferMoney",
+-                    agentDescription = "Transfers money for the user",
+-                    inputDescription = "Transfer request",
+-                ),
+-            )
+-            tool(
+-                analysisAgentService.createAgentTool<String, String>(
+-                    agentName = "analyzeTransactions",
+-                    agentDescription = "Analyzes user transactions",
+-                    inputDescription = "Analytics request",
+-                ),
+-            )
++            tool(transferMoneyTool)
++            tool(analyzeTransactionsTool)
+         },
+-        systemPrompt = "Pick the right sub-agent for the user's banking request.",
++        maxIterations = 8,
+     ) {
+         installExtraFeatures()
+     }

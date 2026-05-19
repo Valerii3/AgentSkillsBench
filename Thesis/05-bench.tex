@@ -1,0 +1,575 @@
+\section{AgentSkillsBench: Methodology and Evaluation Pipeline}
+\label{section:bench}
+
+This section describes the design and implementation of AgentSkillsBench, the
+benchmark and evaluation harness developed for this thesis. We first motivate
+why an off-the-shelf benchmark was not sufficient and list the design goals
+that follow from that gap. We then describe how individual tasks are
+structured, how we authored the dataset, how the harness is implemented, how
+skills are injected into the agent, how grading is made deterministic without
+calling a real language model, and finally what artifacts each run produces.
+
+\subsection{Why a custom evaluation pipeline}
+\label{sec:bench-motivation}
+
+\Cref{section:background} surveyed the main existing benchmarks for coding
+agents. HumanEval~\cite{TODO} grades isolated function generation;
+SWE-bench~\cite{TODO} grades repository-level engineering on natural
+GitHub issues; SkillsBench~\cite{TODO} and SWE-Skills-Bench~\cite{TODO}
+measure whether agent skills help across diverse task types. None of
+them targets \emph{framework-specific} agent code with paired
+with-skill / without-skill conditions, which is the question this
+thesis asks.
+
+We therefore built AgentSkillsBench as a dedicated harness with three
+properties.
+
+\begin{enumerate}
+    \item \textbf{Framework-specific runnable code.} Each task requires
+        Kotlin, Java, or Python code that compiles and runs against a
+        real framework's runtime. Grading exercises the candidate's
+        submission through the framework's own machinery (Koog's agent
+        loop, Spring~AI's \texttt{ChatClient}, LangGraph's compiled
+        graph) rather than inspecting a text output.
+    \item \textbf{Paired skill conditions.} The same task, with the
+        same agent, can be run both with and without a particular skill
+        installed, so any score difference is attributable to the skill
+        rather than to a model or task change.
+    \item \textbf{Closed-book setup.} An agent run without a skill must
+        not be able to recover the skill's content by cloning the
+        framework's source repository or downloading its compiled
+        artifacts from a package mirror. Without this restriction, the
+        with-skill versus without-skill comparison is contaminated by
+        network access asymmetries that have nothing to do with the
+        skill itself.
+\end{enumerate}
+
+The remainder of this section describes how each of these properties is
+implemented.
+
+\subsection{Design goals}
+\label{sec:bench-goals}
+
+The harness has five design goals, each of which corresponds to a concrete
+mechanism described later in this section.
+
+\begin{itemize}
+    \item \textbf{Two-phase execution.} Each task is evaluated in two
+        phases that use separate Docker containers. The agent phase
+        runs in a container mounted on a sanitised workspace; the
+        grader phase runs in a fresh container mounted on the full
+        task tree. The agent container has the language-model API key
+        forwarded and (when applicable) a skill folder bind-mounted;
+        the grader container has neither, since grading does not call
+        the model or read the skill.
+    \item \textbf{No grading leakage in the agent workspace.} The
+        workspace given to the agent contains the framework's build
+        scaffold (root build files, \texttt{buildSrc/}, the
+        \texttt{harness/} module with shared test helpers), the current
+        task's instruction file and build configuration, and an empty
+        \texttt{submission/} directory. It excludes the current task's
+        \texttt{tests/} and \texttt{solution/}, all sibling task
+        directories, stale build artefacts from previous runs, and any
+        task metadata files used only for grading.
+    \item \textbf{Deterministic scoring.} Grading uses deterministic
+        checks --- compile-only invocations, file pattern matches, and
+        framework-specific behavioural tests
+        (\Cref{sec:bench-grading}). Cross-run variance is attributable
+        only to the candidate's generation, never to the grader.
+    \item \textbf{Partial credit.} A rubric file decomposes each task
+        into weighted checks. Failing one check costs only its points,
+        not the whole task.
+    \item \textbf{Configurable skill and network setup.} A skill, when
+        requested, is bind-mounted read-only into the agent container
+        at the path each coding-agent CLI scans on startup
+        (\texttt{/home/dev/.claude/skills/<name>/} for Claude Code;
+        \texttt{/home/dev/.agents/skills/<name>/} for Codex). The agent
+        container's egress can be restricted by writing a blocklist of
+        code-hosting and package-mirror hostnames into
+        \texttt{/etc/hosts}, so the agent cannot reach external sources
+        of the framework's code during the run. Both mechanisms are
+        described in detail in \Cref{sec:bench-skills} and
+        \Cref{sec:bench-isolation}.
+\end{itemize}
+
+\subsection{Task structure}
+\label{sec:bench-task-structure}
+
+Every task in AgentSkillsBench is a directory whose layout is identical
+across the three frameworks we evaluate (Koog, Spring~AI, LangGraph):
+
+\begin{itemize}
+    \item \texttt{instruction.md} --- the only file the agent reads
+        (mandatory).
+    \item \texttt{instruction\_new.md} --- an optional alternative variant
+        used with the \texttt{-{}-new-instruction} flag, supporting
+        instruction-level ablations.
+    \item \texttt{rubric.yaml} --- the weighted check list used to grade
+        the submission (mandatory).
+    \item \texttt{solution/} (Koog, Spring~AI) or \texttt{solution.py}
+        (LangGraph) --- a hidden golden reference. Never shown to the
+        agent, used only to sanity-check the harness.
+    \item \texttt{tests/} --- the hidden test suite invoked by the rubric.
+    \item \texttt{submission/} --- where the candidate's code is written.
+    \item A framework-specific build configuration file:
+        \texttt{build.gradle.kts}, \texttt{pom.xml}, or
+        \texttt{requirements.txt}.
+\end{itemize}
+
+\subsubsection{Required entry-point contract}
+
+Every \texttt{instruction.md} pins the exact signature of the function the
+candidate must expose. For example, the Koog \texttt{01-payment-status}
+task requires:
+
+\begin{listing}[H]
+\begin{minted}[fontsize=\small, breaklines]{kotlin}
+fun buildAgent(
+    executor: PromptExecutor,
+    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
+): AIAgent<String, String>
+\end{minted}
+\caption{Required entry-point contract for Koog tasks.}
+\label{lst:bench-entrypoint}
+\end{listing}
+
+The \texttt{executor} parameter is the key non-negotiable: it is what the
+hidden test harness uses to inject a mocked language model
+(\Cref{sec:bench-grading}). The \texttt{installExtraFeatures} callback
+lets the harness install its own event handler into the agent. Spring~AI
+and LangGraph tasks have analogous contracts.
+
+\subsubsection{Rubric format}
+
+The rubric is a small declarative DSL with three check kinds. Listing
+\ref{lst:bench-rubric} shows the rubric used to grade the Koog payment-status
+task.
+
+\begin{listing}[H]
+\begin{minted}[fontsize=\small, breaklines]{yaml}
+total_points: 10
+checks:
+  - id: compiles
+    points: 2
+    kind: gradle
+    command: ":tasks:01-payment-status:compileSubmissionKotlin"
+  - id: tool_registered
+    points: 2
+    kind: structural
+    grep_pattern: "ToolRegistry"
+    grep_dir: "tasks/01-payment-status/submission/src"
+  - id: happy_path_known_id
+    points: 4
+    kind: gradle
+    command: ":tasks:01-payment-status:submissionTest --tests *known_id*"
+  - id: edge_case_unknown_id
+    points: 2
+    kind: gradle
+    command: ":tasks:01-payment-status:submissionTest --tests *unknown_id*"
+\end{minted}
+\caption{Rubric for Koog task \texttt{01-payment-status}.}
+\label{lst:bench-rubric}
+\end{listing}
+
+The three kinds are:
+
+\begin{itemize}
+    \item \textbf{\texttt{structural}.} A ripgrep pattern executed inside
+        the submission directory. The cheapest check: catches hallucinated
+        APIs (such as a submission that never imports \texttt{ToolRegistry})
+        without invoking the build tool. This kind is shared across
+        frameworks.
+    \item \textbf{\texttt{gradle} / \texttt{maven} / \texttt{pytest}.}
+        A build-tool invocation passed through to the framework's adapter.
+        Each adapter handles exactly one of these kinds.
+\end{itemize}
+
+Each check carries a \texttt{points} value. The task score is the sum of
+points from passing checks; failing one check costs only its weight.
+
+\subsection{Dataset construction}
+\label{sec:bench-dataset}
+
+We constructed three task datasets, one per framework, by hand. The
+authoring workflow for each task was:
+
+\begin{enumerate}
+    \item Choose a framework feature combination (e.g.\ a single tool, a
+        graph-based routing strategy, or persistence with chat memory).
+    \item Write the golden \texttt{solution/} first, using the framework's
+        canonical API.
+    \item Write \texttt{tests/} that exercise the golden through the
+        framework's runtime. Confirm they pass.
+    \item Define the agent contract (e.g.\ \Cref{lst:bench-entrypoint}) and
+        refactor the golden so that a mocked executor can be injected
+        cleanly. This is the step that determines whether deterministic
+        grading is even possible.
+    \item Write \texttt{instruction.md} so the contract is unambiguous
+        without leaking implementation details.
+    \item Score the golden through the harness. The golden must pass at
+        100\%; otherwise the rubric or the tests are inconsistent.
+    \item Run a no-skill baseline. If the baseline scores above
+        approximately 80\%, the task is too easy and is reworked or
+        dropped. If the baseline fails even the compile check, the
+        instruction is unclear and is rewritten. The acceptance band
+        leaves room for the skill to produce a measurable lift.
+\end{enumerate}
+
+A task was rejected from the dataset if any of the following applied:
+(a) grading required a real LLM call we could not mock; (b) the natural
+verifier was an LLM-as-judge; (c) the task degenerated into pure prompt
+engineering once the tools were stubbed.
+
+\subsubsection{Coverage}
+
+The Koog dataset contains 16 tasks spanning the framework's main
+features: tool definition and registration, multi-tool routing, structured
+output, graph-based strategies, chat memory, persistence, MCP integration,
+RAG, and observability. Each task is tagged in
+\texttt{bench.config.yaml} so a thematic sweep (e.g.\ ``all
+single-tool tasks'') is one command-line argument. The Spring~AI and
+LangGraph datasets contain five tasks each, chosen to mirror Koog's tasks
+where possible: a simple agent, a tool-calling agent, an agent with chat
+memory, and so on. This deliberate overlap supports cross-framework
+comparison: when the same conceptual task is graded across three
+frameworks, score differences reflect the framework's API surface and the
+skill content, not the task design.
+
+\subsection{System architecture}
+\label{sec:bench-architecture}
+
+AgentSkillsBench is implemented as a Python package, \texttt{bench/}, that
+contains all framework-agnostic logic, plus a thin per-framework
+\emph{adapter} that encodes everything specific to one framework. Each
+bench's entry-point script (\texttt{scripts/eval.py}) is approximately 250
+lines: it defines an adapter class and calls \texttt{bench.cli.main(adapter)}.
+
+\begin{listing}[H]
+\begin{minted}[fontsize=\small, breaklines]{text}
+AgentSkillsBench/
+|-- bench/                          (shared core)
+|   |-- adapter.py                  (FrameworkAdapter ABC)
+|   |-- agents.py                   (claude-code, codex, mini-swe-agent registry)
+|   |-- cli.py                      (argparse + main loop)
+|   |-- docker_ops.py               (container lifecycle, /etc/hosts blackhole)
+|   |-- rubric.py                   (run_rubric, grades.csv, snapshot)
+|   |-- runner.py                   (run_one_task two-phase orchestration)
+|   |-- skills.py                   (three-channel injection)
+|   |-- status_poller.py            (live agent action tail)
+|   |-- thinking_collector.py       (JSONL session capture)
+|   `-- workspace.py                (sandboxed workspace utilities)
+|
+|-- koog-bench/scripts/eval.py      (KoogAdapter: Kotlin, Gradle)
+|-- spring-ai-bench/scripts/eval.py (SpringAiAdapter: Java, Maven)
+`-- langgraph-bench/scripts/eval.py (LangGraphAdapter: Python, pytest)
+\end{minted}
+\caption{Repository layout after unification.}
+\label{lst:bench-layout}
+\end{listing}
+
+\subsubsection{The framework adapter}
+
+The \texttt{FrameworkAdapter} abstract base class
+(\texttt{bench/adapter.py}) defines the per-framework surface. Eight
+abstract methods cover the things that genuinely differ between
+frameworks:
+
+\begin{enumerate}
+    \item \texttt{required\_task\_files()} --- which task files
+        \texttt{validate\_task} must find.
+    \item \texttt{instruction\_template()} --- the prompt prefix that
+        precedes the task instruction.
+    \item \texttt{populate\_agent\_workspace(\ldots)} --- which files to
+        ship into the agent's sandboxed workspace.
+    \item \texttt{stage\_grader\_mount(\ldots)} --- how to materialise the
+        grader's view of the candidate's submission.
+    \item \texttt{build\_sanity\_check(\ldots)} --- the compile-only check
+        run before grading.
+    \item \texttt{run\_check(\ldots)} --- how to execute one rubric check
+        of the framework's preferred kind.
+    \item \texttt{submission\_root\_in\_repo(task\_id)} --- where the
+        candidate's submission is persisted in the repo.
+    \item \texttt{solution\_root\_in\_repo(task\_id)} --- where the golden
+        solution lives. Used only to compute the diff displayed in the
+        results.
+\end{enumerate}
+
+A handful of optional hooks have sensible defaults: \texttt{prepare\_grader\_env}
+(used by LangGraph for per-task \texttt{pip install}),
+\texttt{clean\_before\_grading} (used by Koog to wipe stale Gradle output),
+and \texttt{cleanup\_grader\_mount} (used by Spring~AI and LangGraph,
+which build fresh grader workspaces rather than mounting the real repo).
+
+Class-level attributes pin the per-framework constants: the Docker image
+tag, the workspace path inside the container, memory and timeout limits,
+the path of the host dependency cache, and the framework-specific hostnames
+appended to the network blocklist. Adding a fourth framework means
+implementing one adapter class with no changes to the shared core.
+
+\subsection{The evaluation pipeline}
+\label{sec:bench-pipeline}
+
+For each task, the harness orchestrates a two-phase Docker run:
+
+\begin{enumerate}
+    \item \textbf{Agent phase.} A fresh container is started with a
+        bind-mount onto a \emph{sanitised} workspace that contains only
+        the current task's instruction, the framework's minimal build
+        scaffold, and (optionally) the skill folder. The container has the
+        agent's API key forwarded as an environment variable; the grader
+        does not. The agent CLI is invoked non-interactively; its stdout
+        is teed to a log file, its JSONL session stream is captured, and
+        its actions are surfaced to the user in real time by a background
+        poller. When the agent exits or times out, the container is
+        stopped.
+    \item \textbf{Grader phase.} The candidate's submission is persisted
+        (the mechanism is per-adapter: Koog copies the submission back
+        into the real repo, Spring~AI and LangGraph build a fresh grader
+        workspace). A new container is started for grading. It mounts the
+        framework's dependency cache, has no API key, and is not subject
+        to the network blocklist. A compile-only sanity check runs first
+        to distinguish setup bugs from grading failures, then the rubric
+        is executed one check at a time.
+\end{enumerate}
+
+\Cref{fig:bench-eval-flow} sketches the end-to-end flow at the level used
+in the project's presentation slides. The figure shows the basic skeleton
+of the pipeline. Since the figure was drawn, the harness has been
+generalised to handle Maven and \texttt{pytest} grading in addition to
+Gradle; the underlying structure is unchanged.
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=1\linewidth]{img/eval-flow.png}
+    \vspace{-0.3cm}
+    \caption{End-to-end evaluation flow.}
+    \label{fig:bench-eval-flow}
+    \vspace{-0.3cm}
+\end{figure}
+
+The two-phase split means the agent never has access to grading code,
+sibling tasks, or stale build artefacts, while the grader still has full
+access to \texttt{tests/}, \texttt{solution/}, and a warm dependency
+cache. Within one task's grader container, multiple build invocations
+(the sanity check plus each rubric check) share a warm build-tool daemon
+(Gradle, Maven, or pytest), saving 30--60~seconds per task. Between
+tasks, the grader is fresh, so daemon state never bleeds across tasks.
+
+\subsection{Skill injection}
+\label{sec:bench-skills}
+
+A skill is a directory containing a \texttt{SKILL.md} file plus any
+references, scripts, or templates it needs (see
+\Cref{section:background}). Coding-agent CLIs install skills by
+scanning a fixed path on startup, reading each
+\texttt{SKILL.md}'s YAML frontmatter, and deciding which skill is
+relevant for the current task.
+
+The harness installs a skill by bind-mounting the skill folder
+read-only into the agent container at the CLI's auto-discovery
+path. The relevant paths are:
+
+\begin{itemize}
+    \item Claude Code: \texttt{/home/dev/.claude/skills/<skill-name>/}
+    \item Codex: \texttt{/home/dev/.agents/skills/<skill-name>/}
+\end{itemize}
+
+For example, running with \texttt{-{}-with-skill skills/koog} and
+\texttt{-{}-agent claude-code} mounts the host directory
+\texttt{skills/koog/} at
+\texttt{/home/dev/.claude/skills/koog/} inside the agent container.
+When the Claude Code CLI starts, it finds the new skill alongside any
+that may have been pre-installed in the image, decides on its own
+whether the task description matches the skill's frontmatter
+description, and loads the corresponding \texttt{SKILL.md} into its
+context if so. The skill folder is mounted read-only so the agent
+cannot accidentally modify it.
+
+The specific skill variants tested in this thesis are described in
+\Cref{section:hint-generation}.
+
+\subsection{Sandbox and network isolation}
+\label{sec:bench-isolation}
+
+The agent container's egress is configurable via two mutually exclusive
+flags: \texttt{-{}-no-web} and \texttt{-{}-web-allow-from-skill}. Both
+write a blocklist of hostnames into the agent container's
+\texttt{/etc/hosts}, mapped to \texttt{127.0.0.1}. The blocklist is
+written as root so the unprivileged \texttt{dev} user under which the
+agent runs cannot revert it. The grader container is never subject to the
+blocklist; it freely downloads dependencies during compilation.
+
+\begin{table}[h]
+\centering
+\caption{Network-egress blocklist.}
+\label{tab:bench-blocklist}
+\begin{tabular}{p{6cm}p{8cm}}
+\toprule
+\textbf{Category} & \textbf{Hosts} \\
+\midrule
+Code hosting (shared) &
+\texttt{github.com}, \texttt{raw.githubusercontent.com},
+\texttt{gist.github.com}, \texttt{codeload.github.com},
+\texttt{gitlab.com}, \texttt{bitbucket.org}, \texttt{codeberg.org},
+\texttt{gitee.com}, \texttt{sourceforge.net} \\
+Generic dep mirrors (shared) &
+\texttt{repo1.maven.org}, \texttt{repo.maven.apache.org},
+\texttt{jcenter.bintray.com}, \texttt{jitpack.io} \\
+Koog-specific & \texttt{packages.jetbrains.team} \\
+Spring~AI-specific & \texttt{packages.spring.io} \\
+LangGraph-specific & \texttt{pypi.org}, \texttt{files.pythonhosted.org} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The model API hostnames (\texttt{api.anthropic.com},
+\texttt{api.openai.com}) are deliberately not in the blocklist, so the
+agent CLI continues to function and the agent can call its underlying
+language model. The difference between the two flags is the
+corresponding prompt hint: \texttt{-{}-no-web} tells the agent it has
+no external access; \texttt{-{}-web-allow-from-skill} tells it that
+external access is restricted, but the agent may follow URLs
+explicitly named in its skill files or the task instruction.
+
+In addition to the network-level restriction, the host dependency
+cache (e.g.\ \texttt{\~/.gradle}, \texttt{\~/.m2}) is not mounted into
+the agent container, so any framework JARs already downloaded by
+previous runs are not visible to the agent and cannot be inspected
+with tools such as \texttt{javap} or \texttt{jar tf}. The grader
+container does mount the cache, so it can compile and run the rubric
+without re-downloading dependencies. Together, the egress block and
+the cache-mount split prevent an agent run without a skill from
+recovering the framework's source code or compiled artefacts from
+sources outside the workspace.
+
+\subsection{Mocked-LLM grading}
+\label{sec:bench-grading}
+
+Behavioural rubric checks invoke hidden tests that build the candidate's
+agent with a \emph{mocked} language model, then assert on tool-call
+sequences, tool arguments, and final outputs. The mocking pattern uses
+Koog's \texttt{getMockExecutor}~\cite{TODO} and similar shims for
+Spring~AI and LangGraph. The mocked executor returns canned tool-call
+messages and final answers; the candidate's actual tool implementations
+are still dispatched by name from its tool registry.
+
+The pattern is most easily illustrated with one of the Koog tests.
+\Cref{lst:bench-shadow-tool} shows the test for the
+\texttt{01-payment-status} task.
+
+\begin{listing}[H]
+\begin{minted}[fontsize=\small, breaklines]{kotlin}
+private object ShadowPaymentStatusTool : SimpleTool<ShadowPaymentStatusTool.Args>(
+    name = "payment_status",
+    description = "shadow",
+    argsSerializer = Args.serializer(),
+) {
+    @Serializable
+    data class Args(val transactionId: String)
+    override suspend fun execute(args: Args): String =
+        error("ShadowPaymentStatusTool must never run; the candidate's tool should be invoked.")
+}
+
+class PaymentStatusAgentTest {
+    @Test
+    fun `known_id calls payment_status and returns Paid`() = runTest {
+        val recorder = TraceRecorder()
+        val mock = getMockExecutor {
+            mockLLMToolCall(ShadowPaymentStatusTool, Args("T1001")) onRequestContains "T1001"
+            mockLLMAnswer("The payment status for T1001 is Paid.").asDefaultResponse
+        }
+        val agent = buildAgent(mock) {
+            withTesting()
+            install(EventHandler, recorder.eventHandlerConfig)
+        }
+        val result = agent.run("What's the status of transaction T1001?")
+        assertTrue(recorder.called("payment_status"))
+        assertContains(result, "Paid")
+    }
+}
+\end{minted}
+\caption{The shadow-tool pattern used in the Koog \texttt{01-payment-status} test.}
+\label{lst:bench-shadow-tool}
+\end{listing}
+
+The shadow tool is a minimal stand-in: it has the same Koog tool name
+(\texttt{payment\_status}) and the same \texttt{Args} schema as whatever
+the candidate registers, but its \texttt{execute} method is never
+invoked. The mock executor uses the shadow tool only to emit a valid
+\texttt{Message.Tool.Call} into the agent's loop; the agent's
+\texttt{ToolRegistry} then dispatches by name to the candidate's actual
+tool implementation. The result is that the test exercises the
+candidate's tool wiring and response composition without ever calling a
+real language model.
+
+Three properties follow from this design:
+
+\begin{enumerate}
+    \item \textbf{Determinism.} The mock returns the same canned response
+        on every run, so cross-run variance is purely the candidate's,
+        not the grader's. A given submission scores the same every time.
+    \item \textbf{Zero LLM cost at grading time.} Each task can be
+        re-graded thousands of times for free, which makes iterating on
+        the rubric or comparing skill variants cheap.
+    \item \textbf{Scope isolation.} The mock collapses prompt-engineering
+        variance into a single condition, so what we measure is the
+        candidate's framework-API correctness rather than its prompt
+        craft. This is exactly the variable we want to study.
+\end{enumerate}
+
+Spring~AI's tests use a stubbed \texttt{ChatClient} that returns canned
+messages; LangGraph's tests use a fake LLM callable in place of the
+model node. In all three frameworks the pattern is the same: the model
+is replaced by a deterministic stub, the candidate's tools and graph
+edges remain real, and assertions are made on the resulting trace and
+final output.
+
+\subsection{Result artifacts}
+\label{sec:bench-results}
+
+Each invocation of the harness writes a fixed directory structure under
+\texttt{<bench>/results/<agent>[/<run-label>]/}. The optional
+\texttt{<run-label>} segregates results from runs with different
+configurations (e.g.\ with-skill versus without-skill) so they do not
+overwrite each other.
+
+\begin{itemize}
+    \item \texttt{<task-id>.rubric.json} --- per-task structured grade,
+        including each check's pass/fail flag, points earned, and a short
+        diagnostic detail string.
+    \item \texttt{<task-id>/} --- per-task working directory containing:
+        the full agent CLI transcript (\texttt{claude.log},
+        \texttt{codex.log}, or \texttt{mini.log}); one \texttt{.log} file
+        per rubric check; the build sanity check log; the agent's
+        captured session JSONLs (under \texttt{claude\_thinking/},
+        \texttt{codex\_thinking/}, or \texttt{mini\_thinking/}); a
+        snapshot of the candidate's submission tree; and a unified diff
+        of the submission against the golden solution.
+    \item \texttt{\_reports/grades.csv} --- append-only cumulative log,
+        one row per task invocation. Columns include the agent name,
+        task identifier, status, earned points, total points, percentage,
+        duration, the model used, and one column per rubric check
+        recording its pass/fail bit. The column set grows when a new
+        check identifier appears, so old rows remain valid as the rubric
+        evolves.
+\end{itemize}
+
+The \texttt{status} field on each result is one of \texttt{ok} (the
+agent ran to completion and was graded), \texttt{agent\_failed} (the
+agent timed out or exited non-zero), or \texttt{scored\_only}
+(\texttt{-{}-skip-agent} was used and the existing checked-in
+submission was graded without invoking the agent).
+
+A small set of helper scripts operates on these artefacts:
+\texttt{analyze\_tokens.py} aggregates input, output, and cache-hit
+token counts from the captured JSONLs (used for cost-vs-quality plots);
+\texttt{analyze\_run.py} renders one run's action trace as a
+chronological log of tool calls and file edits;
+\texttt{check\_skill\_use.py} scans the captured JSONLs for evidence
+that the agent actually read \texttt{SKILL.md}, distinguishing
+``skill loaded but ignored'' from ``skill made no difference because
+the agent did not consult it''; and \texttt{check\_golden.py} re-grades
+the golden \texttt{solution/} directory through the rubric, which must
+score 100\% for a task to be considered well-formed. These scripts
+currently live in \texttt{koog-bench/scripts/}; generalising them into
+the shared \texttt{bench/} core is left for future work.

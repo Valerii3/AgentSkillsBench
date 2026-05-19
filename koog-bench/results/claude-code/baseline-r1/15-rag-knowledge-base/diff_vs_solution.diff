@@ -1,0 +1,163 @@
+diff -ruN --label solution/15-rag-knowledge-base --label submission/15-rag-knowledge-base /Users/Valerii.Ovchinnikov/Documents/repo/Thesis/AgentSkillsBench/koog-bench/tasks/15-rag-knowledge-base/solution/src/main/kotlin/koogbench/task15/Agent.kt /Users/Valerii.Ovchinnikov/Documents/repo/Thesis/AgentSkillsBench/koog-bench/tasks/15-rag-knowledge-base/submission/src/main/kotlin/koogbench/task15/Agent.kt
+--- solution/15-rag-knowledge-base
++++ submission/15-rag-knowledge-base
+@@ -2,16 +2,9 @@
+ 
+ import ai.koog.agents.core.agent.AIAgent
+ import ai.koog.agents.core.agent.GraphAIAgent
+-import ai.koog.agents.core.tools.SimpleTool
+-import ai.koog.agents.core.tools.ToolRegistry
+-import ai.koog.agents.core.tools.annotations.LLMDescription
+-import ai.koog.embeddings.base.Vector
+-import ai.koog.prompt.executor.clients.openai.OpenAIModels
+ import ai.koog.prompt.executor.model.PromptExecutor
+-import ai.koog.rag.base.storage.search.SimilaritySearchRequest
+-import ai.koog.rag.vector.embedder.DocumentEmbedder
+-import ai.koog.rag.vector.storage.InMemoryDocumentEmbeddingStorage
+-import kotlinx.serialization.Serializable
++import kotlin.math.pow
++import kotlin.math.sqrt
+ 
+ data class KnowledgeDocument(val id: String, val text: String)
+ 
+@@ -20,64 +13,95 @@
+     documents: List<KnowledgeDocument>,
+     installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
+ ): AIAgent<String, String> {
+-    val storage = InMemoryDocumentEmbeddingStorage(KnowledgeDocumentEmbedder())
+-    storage.add(documents)
++    val vectorStore = VectorStore(documents)
+ 
+-    val toolRegistry = ToolRegistry {
+-        tool(SearchKnowledgeBaseTool(storage))
+-    }
++    return GraphAIAgent.builder(executor)
++        .features {
++            searchKnowledgeBaseTool(vectorStore)
++            installExtraFeatures()
++        }
++        .build()
++}
+ 
+-    return AIAgent(
+-        promptExecutor = executor,
+-        llmModel = OpenAIModels.Chat.GPT4oMini,
+-        systemPrompt = "Answer only from the knowledge base. Use the search tool before answering.",
+-        temperature = 0.0,
+-        toolRegistry = toolRegistry,
+-    ) {
+-        installExtraFeatures()
++private fun GraphAIAgent.FeatureContext.searchKnowledgeBaseTool(vectorStore: VectorStore) {
++    tool("search_knowledge_base", "Search the knowledge base for relevant documents") {
++        param("query", String::class, "The search query", required = true)
++        param("count", Int::class, "Number of documents to return", required = true)
++    } { args ->
++        val query = args["query"] as String
++        val count = args["count"] as Int
++        vectorStore.search(query, count)
+     }
+ }
+ 
+-private class KnowledgeDocumentEmbedder : DocumentEmbedder<KnowledgeDocument> {
+-    override suspend fun embed(document: KnowledgeDocument): Vector = embed(document.text.lowercase())
++private class VectorStore(documents: List<KnowledgeDocument>) {
++    private val documents = documents
++    private val embeddings = documents.map { it.text.toEmbedding() }
+ 
+-    override suspend fun embed(text: String): Vector = Vector(text.lowercase().map { it.code.toDouble() })
++    fun search(query: String, count: Int): String {
++        val queryEmbedding = query.toEmbedding()
+ 
+-    override fun diff(embedding1: Vector, embedding2: Vector): Double {
+-        val query = embedding1.values.map { it.toInt().toChar() }.joinToString("")
+-        val document = embedding2.values.map { it.toInt().toChar() }.joinToString("")
+-        return if (document.contains(query)) 0.0 else 1.0
++        val scoredDocs = documents.zip(embeddings)
++            .map { (doc, embedding) ->
++                val similarity = cosineSimilarity(queryEmbedding, embedding)
++                doc to similarity
++            }
++            .filter { it.second > 0.0 }
++            .sortedByDescending { it.second }
++            .take(count)
++
++        if (scoredDocs.isEmpty()) {
++            return "No relevant documents"
++        }
++
++        return scoredDocs.joinToString("\n") { (doc, _) ->
++            "ID: ${doc.id}\nContent: ${doc.text}"
++        }
+     }
+-}
+ 
+-private class SearchKnowledgeBaseTool(
+-    private val storage: InMemoryDocumentEmbeddingStorage<KnowledgeDocument>,
+-) : SimpleTool<SearchKnowledgeBaseTool.Args>(
+-    argsSerializer = Args.serializer(),
+-    name = "search_knowledge_base",
+-    description = "Search the local knowledge base",
+-) {
+-    @Serializable
+-    data class Args(
+-        @property:LLMDescription("Search query") val query: String,
+-        @property:LLMDescription("Maximum number of documents") val count: Int,
+-    )
++    private fun String.toEmbedding(): List<Double> {
++        val words = this.lowercase().split(Regex("\\W+")).filter { it.isNotEmpty() }
++        val vocab = mutableSetOf<String>()
++        documents.forEach { doc ->
++            doc.text.lowercase().split(Regex("\\W+")).filter { it.isNotEmpty() }
++                .forEach { vocab.add(it) }
++        }
+ 
+-    override suspend fun execute(args: Args): String {
+-        val results = storage.search(
+-            SimilaritySearchRequest(
+-                queryText = args.query,
+-                limit = args.count,
+-                minScore = 0.5,
+-            )
+-        )
++        val vocabList = vocab.sorted()
++        val vector = DoubleArray(vocabList.size)
+ 
+-        if (results.isEmpty()) {
+-            return "No relevant documents for: ${args.query}"
++        words.forEach { word ->
++            val index = vocabList.indexOf(word)
++            if (index >= 0) {
++                vector[index]++
++            }
+         }
+ 
+-        return results.joinToString(separator = "\n") { result ->
+-            "${result.document.id}: ${result.document.text}"
++        return vector.toList()
++    }
++
++    private fun cosineSimilarity(a: List<Double>, b: List<Double>): Double {
++        if (a.isEmpty() || b.isEmpty()) return 0.0
++
++        val maxSize = maxOf(a.size, b.size)
++        val aExpanded = a + List(maxSize - a.size) { 0.0 }
++        val bExpanded = b + List(maxSize - b.size) { 0.0 }
++
++        var dotProduct = 0.0
++        var magA = 0.0
++        var magB = 0.0
++
++        for (i in 0 until maxSize) {
++            dotProduct += aExpanded[i] * bExpanded[i]
++            magA += aExpanded[i].pow(2)
++            magB += bExpanded[i].pow(2)
+         }
++
++        magA = sqrt(magA)
++        magB = sqrt(magB)
++
++        if (magA == 0.0 || magB == 0.0) return 0.0
++
++        return dotProduct / (magA * magB)
+     }
+ }

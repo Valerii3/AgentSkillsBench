@@ -4,18 +4,16 @@ class Notebook {
     private val notes = mutableListOf<String>()
 
     fun add(note: String) {
-        notes += note
+        notes.add(note)
     }
 
-    fun list(): List<String> = notes.toList()
+    fun list(): List<String> {
+        return notes.toList()
+    }
 
     fun search(query: String): List<String> {
-        val needle = query.trim()
-        if (needle.isEmpty()) {
-            return emptyList()
-        }
-
-        return notes.filter { it.contains(needle, ignoreCase = true) }
+        val lowerQuery = query.lowercase()
+        return notes.filter { it.lowercase().contains(lowerQuery) }
     }
 
     fun clear() {

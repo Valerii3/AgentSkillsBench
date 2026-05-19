@@ -1,0 +1,354 @@
+\section{The Koog Project Generator}
+\label{section:koog-generator}
+% describe koog-project generator, its differentes from plugin etc.
+
+This section discusses the technical part of the work --- implementation of project generator for Koog.
+
+ 
+\subsection{Motivation and Usage}
+
+For newcomers using a new library or framework for the first time, the usual approach is to follow the simplest tutorial in order to get an initial working version of their application, such as a framework-specific “Hello World” example. Sometimes this process becomes more difficult when users have to spend more time configuring the project infrastructure than focusing on the core concepts of the framework. 
+
+To reduce this initial setup effort, developers often create either template projects or dedicated wizards that generate and set up the initial application. A similar approach is useful for Koog, as the framework consists of multiple components that must be configured when starting a new project. For this reason, the Koog Project Generator can be a valuable solution. It allows users to set up a project and its dependencies more easily, letting them focus on the core logic of their agents. 
+
+Each agent follows the same pipeline: the user needs to specify the type of agent, choose a provider, and add the required tools and available features. This monotonous routine can therefore be bootstrapped using the project generator, following the best practices of existing project generators. 
+
+The generator is also relevant in the context of AI-assisted software development. Many developers increasingly rely on coding agents to generate code or scaffold applications from scratch. Unlike Python, where a single source file can often be enough to run a program, for JVM languages such as Kotlin and Java, correct Gradle configuration, dependency management, and project structure are essential for producing a working application. 
+
+Since Koog is a relatively new framework, LLMs have limited knowledge of its APIs and project conventions. Moreover, generated Kotlin and Java code is often less reliable than generated code for more widely represented languages such as Python or TypeScript. This project generator can be a valuable tool for setting up the initial codebase and applying AI-generated code on top of it. 
+
+There are two ways users can employ it: they can either generate the initial code themselves or delegate this task further to AI, which can use the generator as a tool to set up the infrastructure. For this reason, we need to develop the project in a way that makes it easy for people to use. In particular, it will be provided both as a hosted web-based generator and as a command-line interface, enabling use by both human developers and automated agents.
+
+\subsection{System Architecture}
+
+The Koog Project Generator is implemented using a modular architecture. The system consists of a shared generation module, a backend service, and two user-facing interfaces: a web application and a command-line interface. Both frontends communicate with the same backend service over HTTP and use it to generate project files based on the user’s selected configuration. The project-generation logic is separated from the user interface, allowing different clients to reuse the same backend functionality.
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}[
+    box/.style={draw, rounded corners, minimum width=3.2cm, minimum height=1.2cm, align=center, font=\small},
+    arrow/.style={->, thick}
+]
+    \node[box] (frontend) at (-2.5, 3) {frontend/\\(React + Vite)};
+    \node[box] (cli) at (2.5, 3) {koog-gen-cli/\\(Node.js, ESM)};
+    \node[box] (backend) at (0, 1) {backend/\\(Ktor on Netty)};
+    \node[box] (core) at (0, -1.2) {core/\\(pure Kotlin/JVM)};
+
+    \draw[arrow] (frontend) -- node[left, font=\scriptsize] {HTTPS/JSON} (backend);
+    \draw[arrow] (cli) -- node[right, font=\scriptsize] {HTTPS/JSON} (backend);
+    \draw[arrow] (backend) -- (core);
+\end{tikzpicture}
+\caption{Module dependency graph of the Koog Project Generator.}
+\label{fig:gen-architecture}
+\end{figure}
+
+The four modules are:
+
+\begin{itemize}
+    \item \textbf{\texttt{core/}} --- pure Kotlin/JVM module that contains the main project-generation logic. It defines domain model, including (\texttt{ProjectSpec} and related files), implemenets rendering pipeline, the dependency catalog, and the ZIP archive generation.
+    \item \textbf{\texttt{backend/}} --- aa Ktor server that provides the HTTP API for project generation. It uses the \texttt{core} module for the actual generation logic and is shared by both the web interface and the CLI.
+    \item \textbf{\texttt{frontend/}} --- a React and TypeScript single-page application built with Vite. It  allows users to configure a Koog project, send the selected options to the backend, and download the generated project.
+    \item \textbf{\texttt{koog-gen-cli/}} --- a Node.js command-line interface that communicates with the same backend service. It is primarily intended for coding agents so they generate projects using terminal environment.
+\end{itemize}
+
+The application is deployed using Docker container, which keeps the deployment process independent of the local development environment. It is hosted on Railway and is available \texttt{koog-project-generator-production.up.railway.app}.
+
+\subsection{Domain Model}
+
+The domain model defines the information required to generate a Koog project. In the current implementation, the generator supports Kotlin projects using the Gradle Kotlin DSL. However, the model was designed with extensibility in mind, so that support for different build systems can be added more easily in the future. Users are allowed to choose the project artifact, which is then used to derive the project name and package name. After that, users can select the corresponding components as needed. While these components are being selected, the generator builds the \texttt{ProjectSpec} class, as shown in \Cref{lst:project-spec}. This class is responsible for collecting all features selected by the user. Fields describe the selected agent template, the LLM provider, optional features, and tooling support.
+
+\begin{listing}[H]
+\begin{minted}[fontsize=\small, breaklines]{kotlin}
+data class ProjectSpec(
+    val artifact: String,
+    val projectName: String,
+    val packageName: String,
+    val templateType: AgentTemplateType,
+    val llmProvider: LlmProvider = LlmProvider.OPENAI,
+    val tooling: ProjectToolingSpec = ProjectToolingSpec(),
+    val features: ProjectFeatureSpec = ProjectFeatureSpec(),
+    val plannerType: PlannerType? = null
+)
+\end{minted}
+\caption{The \texttt{ProjectSpec} data class that fully describes a generator input.}
+\label{lst:project-spec}
+\end{listing}
+
+There are four main configuration areas:
+
+\begin{enumerate}
+    \item \textbf{Agent Template Type} (\texttt{AgentTemplateType}): Determines the general structure of the generated \texttt{Main.kt} file. For example, a basic agent and a graph-based agent require different initialization code, so this choice affects the main application template.
+    \item \textbf{LLM Provider} (\texttt{LlmProvider}): Each provider determines which provider-specific imports, environment variables and model expressions should be included in the generated project. This keeps provider-specific logic separate from the rest of the generation process.
+    \item \textbf{Features} (\texttt{ProjectFeatureSpec}): describe optional functionality such as memory, persistence, tracing, and telemetry support. Since these features may require additional dependencies, configuration values, and code fragments, they are represented as structured specifications rather than simple Boolean flags.
+    \item \textbf{Tooling} (\texttt{ProjectToolingSpec}): Define which tool-related capabilities should be included in the generated agent, for example built-in tools, annotation-based tools, agent-as-tool functionality, or MCP integration.
+\end{enumerate}
+
+This separation keeps the generator easier to maintain and extend. For example, a new provider or feature can be added by introducing the corresponding specification and rendering logic, while the overall structure of \texttt{ProjectSpec} is unchanged.
+
+\subsection{Generation Pipeline}
+\label{sec:gen-pipeline}
+
+After the user configuration has been represented as a \texttt{ProjectSpec}, it is passed to the generation pipeline. The purpose of this pipeline is to transform the selected options into a set of project files, including Gradle configuration files, a README file, and the initial Kotlin source code.
+
+The generator supports four agent template types: \texttt{Basic}, \texttt{Functional}, \texttt{Graph-based}, and \texttt{planner-based} agents. The basic and planner templates are implemented separately, because they produce different application structures. The functional and graph-based agents share one template, since their generated code follows a similar structure. The difference between them is represented by an input strategy parameter, which determines which strategy-specific code and imports should be rendered.
+
+The backend selects the appropriate template based on the \texttt{templateType} field from \texttt{ProjectSpec}. Each template follows the same interface, shown in \Cref{lst:project-template}.
+
+\begin{listing}[H]
+\begin{minted}[fontsize=\small]{kotlin}
+interface ProjectTemplate {
+    val type: AgentTemplateType
+    fun render(spec: ProjectSpec): List<GeneratedFile>
+}
+
+data class GeneratedFile(val path: String, val content: String)
+\end{minted}
+\caption{The \texttt{ProjectTemplate} interface and its output type.}
+\label{lst:project-template}
+\end{listing}
+
+Each template returns a list of \texttt{GeneratedFile} objects. These objects represent the generated project files in memory. Depending on the requested output format, the backend either packages them into a ZIP archive or returns only the generated Kotlin source file.
+
+The rendering code is split into several small components instead of being placed directly inside the templates. Common project files are created in one place, while Gradle configuration, feature code, tooling code, provider setup, and import handling are handled separately.
+
+For example, BuildGradle.kt is responsible for dependency declarations, FeatureRenderers.kt adds feature-specific imports and installation blocks, and ProviderRenderer.kt handles provider-specific setup. The generated Main.kt file is then assembled from these pieces, with KotlinSourceFile.kt used to keep imports consistent and avoid duplicates.
+
+This makes the generator easier to change. Shared parts, such as Gradle dependencies or common files, can be updated once and reused by different templates. At the same time, template-specific logic stays separate, which makes it easier to add or modify agent types later.
+
+% \begin{table}[h]
+% \centering
+% \caption{Mapping of generation concerns to renderer components.}
+% \label{tab:renderer-concerns}
+% \begin{tabular}{p{7.5cm}p{7.5cm}}
+% \toprule
+% \textbf{Concern} & \textbf{Renderer} \\
+% \midrule
+% Static files (\texttt{.gitignore}, \texttt{gradle.properties}, \texttt{settings.gradle.kts}) and shared file composition & \texttt{StaticFiles.kt} \\
+% \texttt{build.gradle.kts} with typed dependency catalog & \texttt{BuildGradle.kt} \\
+% Feature install blocks, imports, dependencies, README bullets, top-level declarations & \texttt{FeatureRenderers.kt} \\
+% Tool wiring and tool-related dependencies & \texttt{ToolingRenderer.kt}, \texttt{BuiltInToolsRenderer.kt} \\
+% Per-provider API key declaration & \texttt{ProviderRenderer.kt} \\
+% Import deduplication in generated \texttt{Main.kt} & \texttt{KotlinSourceFile.kt} \\
+% \bottomrule
+% \end{tabular}
+% \end{table}
+
+\subsubsection{Typed Dependency Catalog}
+\label{sec:gen-deps}
+
+\texttt{BuildGradle.kt} contains a small typed catalog for dependency versions and dependency declarations. \texttt{Versions} stores version numbers, while \texttt{Deps}, contains the dependency declarations that are written into the generated Gradle files.
+
+\begin{listing}[H]
+\begin{minted}[fontsize=\small]{kotlin}
+internal object Versions {
+    const val koog = "0.8.0"
+    const val kotlin = "2.3.0"
+    // ...
+}
+
+internal object Deps {
+    val koogAgents = "ai.koog:koog-agents:${Versions.koog}"
+    val koogMemory = "ai.koog:agents-features-memory:${Versions.koog}"
+    // ...
+}
+\end{minted}
+\caption{Centralised version and dependency catalog.}
+\label{lst:deps-catalog}
+\end{listing}
+
+This keeps dependency versions in one place, so when we update the Koog version - we only have to change the value in \texttt{Versions}. All dependency declarations that use this value are then updated automatically. Without a shared catalog, the same version strings would have to be repeated in several renderers, which would make the generator harder to maintain and more likely to produce inconsistent Gradle files.
+
+
+\subsubsection{Rendering Optional Features}
+\label{sec:gen-features}
+
+When user selects optional features, they can affect several parts of the generated project at the same time. For example, enabling \texttt{chat memory} feature requires an additional Gradle dependency, an import in \texttt{Main.kt}, and special code inside the agent configuration. To remove code duplication and extra if-else cases, the following design was implemented. Each optional feature is represented by a small object that implements the \texttt{FeatureRendere}r interface, shown in \cref{lst:feature-renderer}. The interface defines the different places where a feature can contribute to the generated project.
+
+\begin{listing}[H]
+\begin{minted}[fontsize=\small]{kotlin}
+internal interface FeatureRenderer {
+    fun isEnabled(spec: ProjectSpec): Boolean
+    fun dependencies(spec: ProjectSpec):
+        List<Pair<String, DependencyScope>> = emptyList()
+    fun imports(spec: ProjectSpec): List<String> = emptyList()
+    fun topLevelDeclarations(spec: ProjectSpec):
+        List<String> = emptyList()
+    fun installBlock(spec: ProjectSpec): String? = null
+    fun readmeBullets(spec: ProjectSpec): List<String> = emptyList()
+}
+\end{minted}
+\caption{The \texttt{FeatureRenderer} interface with six contribution points.}
+\label{lst:feature-renderer}
+\end{listing}
+
+The \texttt{isEnabled} method checks whether the feature was selected in the current \texttt{ProjectSpec}. The other methods describe how the feature changes the generated output. A feature can add dependencies, imports, top-level Kotlin declarations, code inside the agent configuration, or short documentation entries for the generated README.
+
+Most methods have empty default implementations. This keeps individual feature renderers small, because each feature only needs to override the parts that are relevant to it. For example, the chat memory feature adds a memory dependency, imports the \texttt{ChatMemory} feature, and contributes an installation block, as shown in \cref{lst:chat-memory-renderer}.
+
+\begin{listing}[H]
+\begin{minted}[fontsize=\small, breaklines]{kotlin}
+private object ChatMemoryFeatureRenderer : FeatureRenderer {
+    override fun isEnabled(spec: ProjectSpec) =
+        spec.features.hasChatMemory
+
+    override fun dependencies(spec: ProjectSpec) =
+        listOf(Deps.koogMemory to DependencyScope.IMPLEMENTATION)
+
+    override fun imports(spec: ProjectSpec) =
+        listOf("import ai.koog.agents.chatMemory.feature.ChatMemory")
+
+    override fun installBlock(spec: ProjectSpec) = """
+        install(ChatMemory) {
+            windowSize(${spec.features.chatMemory.windowSize})
+        }
+    """.trimIndent()
+}
+\end{minted}
+\caption{Complete definition of the Chat Memory feature renderer.}
+\label{lst:chat-memory-renderer}
+\end{listing}
+
+All feature renderers are stored in one registry in \texttt{FeatureRenderers.kt}. During generation, this registry checks the current \texttt{ProjectSpec}, keeps only the features selected by the user, and then collects the code fragments needed for the generated project. These fragments are later used in different places: dependencies are added to Gradle file, imports and installation blocks are inserted into \texttt{Main.kt}, and short descriptions can be included in the generated README.
+
+This keeps the feature logic separate from the templates themselves. Instead of adding feature-specific conditions inside every template, each feature describes its own requirements in one place. As a result, adding a new feature usually means adding one new renderer and registering it in the feature list. Common issues, such as two features requiring the same dependency, can also be handled centrally before the Gradle file is written.
+
+The same idea is used for tooling, although the implementation is smaller. Tool-related renderers contribute the dependencies and code needed for selected capabilities, such as MCP support, without mixing this logic into the main templates.
+
+%  ======== PROBABLY MOVE TO THE APPENDIX ==========
+% \begin{listing}[H]
+% \begin{minted}[fontsize=\small]{kotlin}
+% internal object FeatureRenderers {
+%     private val all = listOf(
+%         TracingFeatureRenderer, EventHandlerFeatureRenderer,
+%         ChatMemoryFeatureRenderer, AgentPersistenceFeatureRenderer,
+%         LongTermMemoryFeatureRenderer, OpenTelemetryFeatureRenderer
+%     )
+%     private fun selected(spec: ProjectSpec) =
+%         all.filter { it.isEnabled(spec) }
+
+%     fun dependencies(spec: ProjectSpec) =
+%         selected(spec).flatMap { it.dependencies(spec) }
+%     fun imports(spec: ProjectSpec) =
+%         selected(spec).flatMap { it.imports(spec) }
+%     fun installBlocks(spec: ProjectSpec) =
+%         selected(spec).mapNotNull { it.installBlock(spec) }
+%     // ... topLevelDeclarations, readmeBullets
+% }
+% \end{minted}
+% \caption{The \texttt{FeatureRenderers} registry with aggregation functions.}
+% \label{lst:feature-renderers-registry}
+% \end{listing}
+
+
+\subsubsection{Test Strategy}
+\label{sec:gen-tests}
+
+We cover the core module with generation tests, which are designed to quickly check that, for a given ProjectSpec, the expected files are created, the package matches the artifact, all necessary imports are present, and Gradle includes the required dependencies.
+
+We intentionally did not write tests that compare the entire content of generated files. Since Koog is developing rapidly, even small changes in the generated code would require updating the expected test output. Instead, these tests focus only on the most important parts of the generated project.
+
+For stronger validation, we rely on compilation tests. These tests are slower because they check whether the generated files are correct and whether all parts are wired together properly. In other words, when a user downloads the generated ZIP file, the project is expected to compile successfully.
+
+Each test renders a project into a temporary directory and runs Gradle compilation for a small set of different configurations. These configurations include different agent types, tools, and features. The tests only verify that the generated Kotlin source files and Gradle build files are valid for the pinned Koog version, which helps to verify errors such as outdated constructor signatures, missing imports, or incompatible feature APIs.
+
+
+\subsection{HTTP API}
+\label{sec:gen-api}
+
+The backend provides a small HTTP API that is used by both the web interface and the CLI. Keeping the generation logic behind the same API allows both clients to share the same behaviour and avoids duplicating project-generation logic in the frontend.
+
+The API consists of three main endpoints:
+
+\begin{itemize}
+    \item \textbf{\texttt{GET /api/options}} --- returns the available generation options, such as agent templates, LLM providers, tools, and optional features. Both clients use this information to present the available configuration choices to the user.
+    \item \textbf{\texttt{POST /api/preview}} --- accepts the selected project configuration and returns the generated file structure as \texttt{JSON}. The web interface uses this response to display a preview of the project before the user downloads it. It is shown in \Cref{fig:koog-preview}
+    \item \textbf{\texttt{POST /api/generate}} --- performs the actual generation. It accepts the same configuration as the preview endpoint, but returns the result either as a ZIP archive containing the full project or as a single Kotlin source file. The ZIP format is intended for normal project generation, while the single-file format is useful when only the generated agent code is needed.
+\end{itemize}
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=1\linewidth]{img/koog-preview.png}
+    \vspace{-0.3cm}
+    \caption{Koog Project Generator allows to see the project preview}
+    \label{fig:koog-preview}
+    \vspace{-0.3cm}
+\end{figure}
+
+\newpage
+
+The request body is represented by the \texttt{GenerateRequest}, shown in \cref{lst:generate-request}. Before generation starts, this DTO is mapped to the internal domain model used by the \texttt{core} module. During this step, the backend also validates the selected values and rejects invalid options, such as an unknown provider or agent type.
+
+The frontend is served by the same backend application, so the deployed generator can run as a single service. This simplifies deployment and ensures that the web interface and API are always served from the same version of the application.
+
+\begin{listing}[H]
+\begin{minted}[fontsize=\small]{kotlin}
+@Serializable
+data class GenerateRequest(
+    val artifact: String = "com.example.hello",
+    val agentType: String = "BASIC",
+    val provider: String = "OPENAI",
+    val tools: List<String> = emptyList(),
+    val features: List<String> = emptyList(),
+    val outputFormat: String = "zip"
+)
+\end{minted}
+\caption{The \texttt{GenerateRequest} DTO used by the web interface and CLI.}
+\label{lst:generate-request}
+\end{listing}
+
+
+% \subsection{Web Frontend}
+% \label{sec:gen-frontend}
+
+% The frontend (\texttt{frontend/}) is a React + TypeScript application built with Vite. Its top-level component (\texttt{App.tsx}) holds the wizard state as a single \texttt{UrlConfig} shape---agent type, provider, tools list, features list, artifact---and synchronises that state to URL query parameters so that any wizard configuration can be reproduced by sharing a link.
+
+% A \texttt{TabNav} component exposes five tabs (Agents, Providers, Tools, Features, Preview), two of which are dynamically disabled based on agent type. This encodes the same compatibility rules the templates themselves enforce: the Planner template does not consume tools or features, and only the Basic template currently consumes features. When the user switches agent type, a \texttt{normalizeSelections} helper strips selections that are incompatible with the new template.
+
+% A \texttt{PreviewSection} calls \texttt{POST /api/preview} when the user opens the Preview tab and renders the resulting file list as a clickable file tree with syntax-highlighted file contents. The \texttt{ArtifactBar} at the top of the page captures the project artifact and triggers the final download via \texttt{POST /api/generate}.
+
+
+% \subsection{Node.js CLI}
+% \label{sec:gen-cli}
+
+% In addition to the web frontend, the generator exposes a Node.js command-line client (\texttt{koog-gen-cli/index.mjs}, 345~lines, ESM, declared as the \texttt{koog-gen} binary in \texttt{package.json}). Its design goal is single-file scaffolding into an existing project: rather than downloading a full buildable ZIP, the CLI requests \texttt{outputFormat:~"agent\_kotlin"} and writes the resulting \texttt{Main.kt} content to \texttt{./Agent.kt} (or a user-specified path).
+
+% The CLI operates in two modes:
+
+% \begin{itemize}
+%     \item \textbf{Interactive} (default). Uses \texttt{@inquirer/prompts} to walk the user through artifact name, agent template (a \texttt{select} over the catalog returned by \texttt{/api/options}), LLM provider, tools (a multi-select checkbox), features (only shown when the agent type is \texttt{BASIC}), and output path. The interactive flow mirrors the web wizard exactly, using the same \texttt{/api/options} catalog so that any agent type, provider, tool, or feature added to the backend is automatically reflected in the CLI with no client-side update.
+%     \item \textbf{Non-interactive (batch)}. All choices can be supplied via flags (\texttt{-{}-artifact}, \texttt{-{}-agent}, \texttt{-{}-provider}, \texttt{-{}-tools}, \texttt{-{}-features}, \texttt{-{}-output}, \texttt{-{}-force}). The CLI calls \texttt{/api/options} to validate each string identifier before issuing a generate request, so unknown values fail loudly.
+% \end{itemize}
+
+% By default the CLI targets the production deployment; the target can be overridden via the \texttt{KOOG\_GENERATOR\_URL} environment variable or the \texttt{-{}-url} flag, allowing it to be pointed at a local development server during testing. Both modes converge on the same \texttt{generate(url,~state,~...)} function, which POSTs the assembled request and writes the response body to the output file. The CLI applies the same \texttt{normalizeAfterAgentChange} rule as the frontend so that interactive sessions cannot construct invalid combinations.
+
+
+\subsection{Comparison to Related Project Generators}
+\label{sec:gen-comparison}
+
+The generator's architecture was informed by three reference projects in the JetBrains ecosystem. \Cref{tab:gen-comparison} summarises the key design dimensions.
+
+\begin{table}[h]
+\centering
+\caption{Comparison of project generators in the JetBrains ecosystem.}
+\label{tab:gen-comparison}
+\begin{tabular}{p{2.8cm}p{2.2cm}p{2.2cm}p{2.2cm}p{2.2cm}}
+\toprule
+\textbf{Dimension} & \textbf{Ktor KASTLE} & \textbf{KMP Wizard} & \textbf{Compose Wizard} & \textbf{Koog Gen.} \\
+\midrule
+Plugin model & YAML manifest & Shared KMP module & Per-file Kotlin classes & Typed Kotlin objects \\
+Discovery & Runtime (FS) & Compile-time & Compile-time & Compile-time \\
+Server & Ktor (JVM) & Ktor (JVM) & None (browser) & Ktor (JVM) \\
+Frontend & React & Next.js + React & Kotlin/JS (React) & React + Vite \\
+Extensibility & External PRs & Internal & Community & Single-vendor \\
+Type safety & Partial & High & High & Full \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textbf{Ktor Plugin Registry (KASTLE)}~\cite{ktor-plugin-registry}. The Ktor project generator is backed by an open repository in which each plugin is a folder containing a YAML manifest, optional Markdown documentation, and real compilable Kotlin source files that get copied into generated projects. Plugins are discovered at runtime from the filesystem layout. This design optimises for external contribution and was rejected for the Koog generator because the feature catalog is currently small (six features), maintained by a single author, and benefits from compile-time type safety on the spec model.
+
+\textbf{JetBrains KMP Wizard}~\cite{kmp-wizard}. A Next.js + React frontend talking to a Ktor JVM backend, with a shared Kotlin Multiplatform module published as both JVM and JS bundles. Its split between a TypeScript UI shell and a Kotlin business-logic core informs the Koog generator's separation of \texttt{core/} and \texttt{frontend/}, although the Koog generator keeps its core JVM-only because client-side validation is not required.
+
+\textbf{Compose Multiplatform Wizard}~\cite{compose-wizard}. A community-built KMP wizard written entirely in Kotlin/JS. Project generation runs in the browser: the wizard assembles file objects from per-file Kotlin classes and zips them via JSZip without any server. The decomposition pressure this puts on the codebase informed the Koog generator's extraction of shared renderers out of the per-template classes that the codebase originally contained.
+
+The Koog generator occupies an intermediate point in this design space: it adopts the data-driven dependency catalog idea from the Compose wizard (\texttt{Deps}/\texttt{Versions}), the shared-core-consumable-by-multiple-frontends idea from the KMP wizard (the \texttt{core/} module is reused by both the Ktor backend and, transitively, by the Node CLI through the HTTP API), and the plugin-object-per-feature idea from the Ktor registry (the \texttt{FeatureRenderer} interface and \texttt{FeatureRenderers} aggregation), while keeping the catalog closed at compile time and the feature surface entirely typed Kotlin. The result is a generator that is small enough to comprehend in a single reading ($\sim$1{,}200~lines in the \texttt{template/} package across thirteen files) yet exposes a single, well-defined extension point---implement \texttt{FeatureRenderer}, register the object---for adding capabilities.

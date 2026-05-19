@@ -1,0 +1,262 @@
+diff -ruN --label solution/05-functional-agent-tools --label submission/05-functional-agent-tools /Users/Valerii.Ovchinnikov/Documents/repo/Thesis/AgentSkillsBench/koog-bench/tasks/05-functional-agent-tools/solution/src/main/kotlin/koogbench/task05/Agent.kt /Users/Valerii.Ovchinnikov/Documents/repo/Thesis/AgentSkillsBench/koog-bench/tasks/05-functional-agent-tools/submission/src/main/kotlin/koogbench/task05/Agent.kt
+--- solution/05-functional-agent-tools
++++ submission/05-functional-agent-tools
+@@ -1,86 +0,0 @@
+-package koogbench.task05
+-
+-import ai.koog.agents.core.agent.AIAgent
+-import ai.koog.agents.core.agent.FunctionalAIAgent
+-import ai.koog.agents.core.agent.functionalStrategy
+-import ai.koog.agents.core.tools.ToolRegistry
+-import ai.koog.agents.core.tools.annotations.LLMDescription
+-import ai.koog.agents.core.tools.annotations.Tool
+-import ai.koog.agents.core.tools.reflect.ToolSet
+-import ai.koog.prompt.executor.clients.openai.OpenAIModels
+-import ai.koog.prompt.executor.model.PromptExecutor
+-
+-class Notebook {
+-    private val notes = mutableListOf<String>()
+-
+-    fun add(note: String) { notes += note }
+-    fun list(): List<String> = notes.toList()
+-    fun search(query: String): List<String> =
+-        notes.filter { it.contains(query, ignoreCase = true) }
+-    fun clear() { notes.clear() }
+-}
+-
+-@LLMDescription("Tools for managing the user's notebook")
+-class NotebookTools(private val notebook: Notebook) : ToolSet {
+-
+-    @Tool
+-    @LLMDescription("Append a note to the notebook")
+-    fun addNote(
+-        @LLMDescription("Content of the note to add") content: String,
+-    ): String {
+-        notebook.add(content)
+-        return "Added note: $content"
+-    }
+-
+-    @Tool
+-    @LLMDescription("List all notes currently stored in the notebook")
+-    fun listNotes(): String {
+-        val all = notebook.list()
+-        return if (all.isEmpty()) "Notebook is empty" else all.joinToString("\n")
+-    }
+-
+-    @Tool
+-    @LLMDescription("Return notes that contain the given query substring (case-insensitive)")
+-    fun searchNotes(
+-        @LLMDescription("Substring to look for in stored notes") query: String,
+-    ): String {
+-        val matches = notebook.search(query)
+-        return if (matches.isEmpty()) "No notes match '$query'" else matches.joinToString("\n")
+-    }
+-
+-    @Tool
+-    @LLMDescription("Remove all notes from the notebook")
+-    fun clearNotes(): String {
+-        notebook.clear()
+-        return "Notebook cleared"
+-    }
+-}
+-
+-fun buildAgent(
+-    executor: PromptExecutor,
+-    notebook: Notebook,
+-    installExtraFeatures: FunctionalAIAgent.FeatureContext.() -> Unit = {},
+-): AIAgent<String, String> {
+-    val toolRegistry = ToolRegistry {
+-        tools(NotebookTools(notebook).asTools())
+-    }
+-
+-    return AIAgent(
+-        promptExecutor = executor,
+-        llmModel = OpenAIModels.Chat.GPT4oMini,
+-        systemPrompt = "Use notebook tools to manage the user's notes.",
+-        temperature = 0.0,
+-        toolRegistry = toolRegistry,
+-        strategy = functionalStrategy { input ->
+-            var responses = requestLLMMultiple(input)
+-            while (responses.containsToolCalls()) {
+-                val calls = extractToolCalls(responses)
+-                val results = executeMultipleTools(calls)
+-                responses = sendMultipleToolResults(results)
+-            }
+-            responses.single().asAssistantMessage().content
+-        },
+-    ) {
+-        installExtraFeatures()
+-    }
+-}
+diff -ruN --label solution/05-functional-agent-tools --label submission/05-functional-agent-tools /Users/Valerii.Ovchinnikov/Documents/repo/Thesis/AgentSkillsBench/koog-bench/tasks/05-functional-agent-tools/solution/src/main/kotlin/koogbench/task05/NotebookAgent.kt /Users/Valerii.Ovchinnikov/Documents/repo/Thesis/AgentSkillsBench/koog-bench/tasks/05-functional-agent-tools/submission/src/main/kotlin/koogbench/task05/NotebookAgent.kt
+--- solution/05-functional-agent-tools
++++ submission/05-functional-agent-tools
+@@ -0,0 +1,168 @@
++package koogbench.task05
++
++import ai.koog.agents.core.agent.AIAgent
++import ai.koog.agents.core.agent.FunctionalAIAgent
++import ai.koog.agents.core.message.AssistantMessage
++import ai.koog.agents.core.message.Message
++import ai.koog.agents.core.message.ToolResultMessage
++import ai.koog.agents.core.message.UserMessage
++import ai.koog.agents.core.tool.ToolDefinition
++import ai.koog.agents.core.tool.ToolRegistry
++import ai.koog.prompt.executor.model.PromptExecutor
++
++class Notebook {
++    private val notes = mutableListOf<String>()
++
++    fun add(note: String) {
++        notes.add(note)
++    }
++
++    fun list(): List<String> {
++        return notes.toList()
++    }
++
++    fun search(query: String): List<String> {
++        val queryLower = query.lowercase()
++        return notes.filter { it.lowercase().contains(queryLower) }
++    }
++
++    fun clear() {
++        notes.clear()
++    }
++}
++
++fun buildAgent(
++    executor: PromptExecutor,
++    notebook: Notebook,
++    installExtraFeatures: FunctionalAIAgent.FeatureContext.() -> Unit = {},
++): AIAgent<String, String> {
++    val toolRegistry = ToolRegistry()
++
++    // Register addNote tool
++    toolRegistry.register(
++        ToolDefinition(
++            name = "addNote",
++            description = "Add a note to the notebook",
++            inputSchema = mapOf(
++                "type" to "object",
++                "properties" to mapOf(
++                    "content" to mapOf(
++                        "type" to "string",
++                        "description" to "The content of the note to add"
++                    )
++                ),
++                "required" to listOf("content")
++            )
++        ) { input ->
++            val content = (input as? Map<*, *>)?.get("content") as? String ?: ""
++            notebook.add(content)
++            "Note added successfully."
++        }
++    )
++
++    // Register listNotes tool
++    toolRegistry.register(
++        ToolDefinition(
++            name = "listNotes",
++            description = "List all notes in the notebook",
++            inputSchema = mapOf(
++                "type" to "object",
++                "properties" to emptyMap<String, Any>(),
++                "required" to emptyList<String>()
++            )
++        ) {
++            val notes = notebook.list()
++            if (notes.isEmpty()) {
++                "No notes in the notebook."
++            } else {
++                notes.mapIndexed { index, note -> "${index + 1}. $note" }.joinToString("\n")
++            }
++        }
++    )
++
++    // Register searchNotes tool
++    toolRegistry.register(
++        ToolDefinition(
++            name = "searchNotes",
++            description = "Search for notes containing a query",
++            inputSchema = mapOf(
++                "type" to "object",
++                "properties" to mapOf(
++                    "query" to mapOf(
++                        "type" to "string",
++                        "description" to "The search query"
++                    )
++                ),
++                "required" to listOf("query")
++            )
++        ) { input ->
++            val query = (input as? Map<*, *>)?.get("query") as? String ?: ""
++            val results = notebook.search(query)
++            if (results.isEmpty()) {
++                "No notes found matching '$query'."
++            } else {
++                results.mapIndexed { index, note -> "${index + 1}. $note" }.joinToString("\n")
++            }
++        }
++    )
++
++    // Register clearNotes tool
++    toolRegistry.register(
++        ToolDefinition(
++            name = "clearNotes",
++            description = "Clear all notes from the notebook",
++            inputSchema = mapOf(
++                "type" to "object",
++                "properties" to emptyMap<String, Any>(),
++                "required" to emptyList<String>()
++            )
++        ) {
++            notebook.clear()
++            "All notes have been cleared."
++        }
++    )
++
++    // Create the functional agent with imperative LLM/tool loop
++    val agent = FunctionalAIAgent<String, String>(
++        executor = executor,
++        tools = toolRegistry,
++        systemPrompt = "You are a helpful notebook assistant. Help the user manage their notes by using the available tools.",
++        processRequest = { userInput ->
++            val conversationHistory = mutableListOf<Message>()
++            conversationHistory.add(UserMessage(content = userInput))
++
++            while (true) {
++                val response = executor.execute(
++                    messages = conversationHistory,
++                    tools = toolRegistry.getDefinitions()
++                )
++
++                if (response.toolCalls.isEmpty()) {
++                    return@processRequest response.content
++                }
++
++                conversationHistory.add(
++                    AssistantMessage(
++                        content = response.content,
++                        toolCalls = response.toolCalls
++                    )
++                )
++
++                for (toolCall in response.toolCalls) {
++                    val result = toolRegistry.invokeTool(toolCall.name, toolCall.arguments)
++                    conversationHistory.add(
++                        ToolResultMessage(
++                            toolUseId = toolCall.id,
++                            content = result
++                        )
++                    )
++                }
++            }
++        }
++    )
++
++    // Install extra features if provided
++    agent.features(installExtraFeatures)
++
++    return agent
++}

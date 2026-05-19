@@ -1,0 +1,925 @@
+Reading additional input from stdin...
+OpenAI Codex v0.129.0 (research preview)
+--------
+workdir: /workspace/koog-bench
+model: gpt-5.4-mini-2026-03-17
+provider: openai
+approval: never
+sandbox: danger-full-access
+reasoning effort: medium
+reasoning summaries: none
+session id: 019e3eef-7a6c-7923-9df8-84d0f5656d28
+--------
+user
+You are a coding agent solving a single self-contained task.
+
+RULES:
+- Do NOT ask questions, do NOT plan out loud, do NOT request clarifications.
+- Read the task spec from /tmp/task.md.
+- Write your Kotlin source files into the existing `submission/src/main/kotlin/...` directory under the task folder.
+- Do NOT modify any file outside `tasks/<task-id>/submission/`.
+- Do NOT run gradle yourself; the harness will compile and grade after you stop.
+- When finished, output a short (<=5 line) summary of what you wrote.
+- External internet is restricted. You MAY `curl`/`wget` ONLY URLs that are explicitly named in your skill files or task instruction; all other hosts are blocked at the DNS level (github.com, gitlab.com, repo1.maven.org, jitpack.io, …) and will fail. Do NOT `git clone` or fetch framework jars/sources from package mirrors. The model API is available.
+
+Task is at /tmp/task.md. The task folder is /workspace/koog-bench/tasks/07-chat-memory/.
+Begin now.
+
+codex
+Reading the task spec and the local Kotlin project layout first, then I’ll implement only inside `tasks/07-chat-memory/submission/`.
+exec
+/bin/bash -lc "sed -n '1,220p' /tmp/task.md" in /workspace/koog-bench
+ succeeded in 0ms:
+# Task 07 — Chat Memory Agent
+
+## Objective
+
+Build a Koog agent that installs the `ChatMemory` feature with an
+`InMemoryChatHistoryProvider` so that consecutive `agent.run(input, sessionId)` calls
+share conversation history.
+
+## Required entry point
+
+Create `submission/src/main/kotlin/koogbench/task07/Agent.kt` exposing:
+
+```kotlin
+package koogbench.task07
+
+import ai.koog.agents.chatMemory.feature.ChatHistoryProvider
+import ai.koog.agents.core.agent.AIAgent
+import ai.koog.agents.core.agent.GraphAIAgent
+import ai.koog.prompt.executor.model.PromptExecutor
+
+fun buildAgent(
+    executor: PromptExecutor,
+    historyProvider: ChatHistoryProvider,
+    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
+): AIAgent<String, String>
+```
+
+Hard requirements:
+
+- The agent MUST add the `ChatMemory` feature, wired to the `historyProvider`
+  passed in.
+- The agent MUST use a real `LLModel` (e.g. `OpenAIModels.Chat.GPT4oMini`).
+- No tools required; this task is about the feature wiring.
+- Forward `installExtraFeatures` so the test can install its event handler.
+
+## Acceptance criteria
+
+`./gradlew :tasks:07-chat-memory:submissionTest` must pass:
+
+- **`first_run_persists`** — after `agent.run("My favorite color is blue.", sessionId="s1")`,
+  the `historyProvider.load("s1")` must contain a `Message.User` whose content contains
+  `"blue"`.
+- **`second_run_sees_history`** — after a second `agent.run("What's my favorite color?", sessionId="s1")`,
+  `historyProvider.load("s1")` contains BOTH user turns.
+- **`isolated_session`** — using a different `sessionId="s2"` does NOT see `s1`'s messages.
+
+## Forbidden
+
+- Stdin / file I/O.
+- Hardcoding sessionId; the test uses a few different sessionIds.
+
+exec
+/bin/bash -lc "sed -n '1,220p' /home/dev/.agents/skills/koog/SKILL.md" in /workspace/koog-bench
+ succeeded in 0ms:
+---
+name: koog
+description: USE THIS SKILL when writing, debugging and reviewing ANY Kotlin/Java projects that use JetBrains Koog, the Kotlin AI agent framework. Covers Koog concepts AIAgent, Graph Based Agents and Functional Agents, PromptExecutor, Tools, Strategies and common features such as structured output, streaming, persistence and tracing.
+---
+
+## How to use this skill
+
+1. Start from the project code and use the routing tables below to pick the agent pattern and any features.
+2. Open a `references/<file>.md` **only when** the request actually maps to it — references are loaded on demand, not by default. This file holds the *decisions*; each reference holds the *implementation* for one topic.
+3. For exact API names, current constructor signatures, or fields that aren't covered in a reference, fetch the relevant page from the canonical docs (links at the bottom).
+
+## Choose the agent pattern
+
+| Situation | Pattern | Where |
+|---|---|---|
+| Normal chat, simple tool use, single question → single answer. | Basic `AIAgent` with a predefined strategy. | Below: "Basic agent" |
+| Mostly linear flow (classify → retrieve → verify → answer) with light branching and selective tool use. | Functional strategy. | [references/functional.md](references/functional.md) |
+| Explicit nodes, edges, loops, branching tool sets, subgraphs, or inspectable transitions. | Graph strategy. | [references/graph.md](references/graph.md) |
+| A coordinator should delegate to specialised sub-agents (router → weather agent / planner agent / etc.). | Agents-as-tools. | Below: "Other tool sources" |
+| Goal-oriented planning where the agent decomposes the task into a plan/execute/critique loop. | Planner / GOAP strategy. | `https://docs.koog.ai/agents/` |
+
+## Basic agent
+
+```kotlin
+AIAgent(
+    promptExecutor   = executor,
+    llmModel         = OpenAIModels.Chat.GPT4oMini,
+    systemPrompt     = "You are a helpful assistant.",
+    toolRegistry     = toolRegistry,
+    temperature      = 0.7,
+    maxIterations    = 10,
+    // strategy        = singleRunStrategy(),   // default
+    // responseProcessor = null,                // optional post-processor
+) {
+    // optional: install(...) features here
+}
+```
+
+
+## Annotation-based tools
+
+For local JVM tools, annotation-based tools are the default. Put related tools in a **public** class that implements `ToolSet`, mark each callable function with `@Tool`, and register the set with `ToolRegistry`. Use `@LLMDescription` on the class, functions, and parameters. Private classes or methods are invisible to the agent.
+
+```kotlin
+class MyToolSet : ToolSet {
+    @Tool
+    fun myTool(): String {
+        // Tool implementation
+        return "Result"
+    }
+
+    @Tool(customName = "customToolName")
+    fun anotherTool(): String {
+        // Tool implementation
+        return "Result"
+    }
+}
+
+val registry = ToolRegistry {
+    tools(MyToolSet())
+}
+```
+
+## Other tool sources
+
+Annotation tools cover most needs; reach for these only when the situation actually calls for them.
+
+- **Agents as tools** — when a coordinator should delegate to specialised sub-agents. Build each child agent with its own narrow prompt and tools, convert it via the Koog helper, and register the resulting tools on the coordinator.
+  Docs: https://docs.koog.ai/tools-overview/
+- **MCP tools** — when an external tool server or remote tool catalog is involved. Don't hand-roll the protocol; use `McpToolRegistryProvider` (`fromSseUrl`, `fromTransport`, `fromClient`) and expose a function that returns the registry. 
+  Docs: https://docs.koog.ai/model-context-protocol/
+
+## Structured output
+
+When later code needs a typed value out of the LLM (a decision, a route, a parsed record), use Koog's structured output rather than parsing strings ad hoc. See [references/structured-output.md](references/structured-output.md) for the data-class shape, the four request patterns, and `StructureFixingParser`.
+
+## Installing features
+
+Every Koog feature is installed inside the agent's trailing lambda using `install(Feature) { ... }`. Most features also have a sugar helper (`handleEvents { ... }` for `EventHandler`); both forms are equivalent.
+
+```kotlin
+import ai.koog.agents.features.eventHandler.feature.EventHandler
+import ai.koog.agents.features.tracing.feature.Tracing
+import ai.koog.agents.features.tracing.writer.TraceFeatureMessageLogWriter
+
+val agent = AIAgent(
+    promptExecutor = executor,
+    llmModel       = model,
+    toolRegistry   = toolRegistry,
+    systemPrompt   = "...",
+) {
+    install(EventHandler) {
+        onToolCallStarting  { ctx -> println("[TOOL] ${ctx.toolName}(${ctx.toolArgs})") }
+        onLLMCallCompleted  { ctx -> println("[LLM] ${ctx.responses.size} resp") }
+    }
+    install(Tracing) {
+        addMessageProcessor(TraceFeatureMessageLogWriter(logger))
+    }
+}
+```
+
+### Feature index
+
+| Feature | Install when | How-to |
+|---|---|---|
+| **EventHandler** | You need lifecycle callbacks for tool calls, LLM calls, nodes, or streaming frames. | [references/event-handler.md](references/event-handler.md) — full callback list + custom `AIAgentFeature` |
+| **Tracing** | You want structured trace events written to a log, file, or remote sink, with filtering. | [references/tracing.md](references/tracing.md) |
+| **ChatMemory** | The agent should remember "what we just talked about" across runs of the same session. | [references/memory.md](references/memory.md) (ChatMemory section) |
+| **LongTermMemory** | The agent should recall facts, preferences, or knowledge across sessions / users (RAG-style retrieval). | [references/memory.md](references/memory.md) (LongTermMemory section) |
+| **Structured output** | A node or final answer must produce a typed Kotlin value. | [references/structured-output.md](references/structured-output.md) |
+| **Persistence** | Agent state should checkpoint and restore — fault tolerance or replay. | [references/persistence.md](references/persistence.md) |
+| **OpenTelemetry** | Production observability with spans, metrics, and an OTLP exporter. | https://docs.koog.ai/features/open-telemetry/ |
+| **Custom feature** | None of the above fits — write an `AIAgentFeature` with pipeline interceptors. | [references/event-handler.md](references/event-handler.md) ("Custom feature") |
+
+Install only the features the current behavior actually needs. Stacking features that nobody reads just adds noise to the pipeline.
+
+## Final checklist
+
+- The agent pattern (basic / functional / graph / agents-as-tools / planner) matches the actual complexity of the flow.
+- Tool classes and tool functions are public and annotation-based when local tools are used. MCP and agents-as-tools wiring live in small helper files.
+- Graphs have a clear start and finish
+- Structured-output data classes are `@Serializable` and annotated with `@LLMDescription`. Parse failures are handled, not swallowed.
+- Features are installed only where they are needed
+
+## Primary references
+
+- Koog docs: https://docs.koog.ai/
+- API reference: https://api.koog.ai/
+- Agents overview: https://docs.koog.ai/agents/
+- Tools overview: https://docs.koog.ai/tools-overview/
+- Model Context Protocol: https://docs.koog.ai/model-context-protocol/
+- Structured output: https://docs.koog.ai/structured-output/
+- Event handlers: https://docs.koog.ai/features/agent-event-handlers/
+- Tracing: https://docs.koog.ai/features/tracing/
+- OpenTelemetry: https://docs.koog.ai/features/open-telemetry/
+- Chat memory: https://docs.koog.ai/features/chat-memory/
+- Agent persistence: https://docs.koog.ai/features/agent-persistence/
+- Prompts: https://docs.koog.ai/prompts/
+exec
+/bin/bash -lc 'rg --files /workspace/koog-bench/tasks/07-chat-memory/submission' in /workspace/koog-bench
+ exited 1 in 0ms:
+codex
+I have the task requirements. Next I’m locating the existing Kotlin module layout so I can add the entry point in the right package and match the project’s Koog version and imports.
+exec
+/bin/bash -lc 'find /workspace/koog-bench/tasks/07-chat-memory -maxdepth 4 -type f | sort' in /workspace/koog-bench
+ succeeded in 0ms:
+/workspace/koog-bench/tasks/07-chat-memory/build.gradle.kts
+/workspace/koog-bench/tasks/07-chat-memory/instruction.md
+/workspace/koog-bench/tasks/07-chat-memory/submission/.gitkeep
+
+exec
+/bin/bash -lc "rg -n \"ChatMemory|InMemoryChatHistoryProvider|AIAgent\\(|GraphAIAgent|PromptExecutor|OpenAIModels\" /workspace/koog-bench/tasks -g '"'!**/build/**'"'" in /workspace/koog-bench
+ succeeded in 0ms:
+/workspace/koog-bench/tasks/07-chat-memory/instruction.md:5:Build a Koog agent that installs the `ChatMemory` feature with an
+/workspace/koog-bench/tasks/07-chat-memory/instruction.md:6:`InMemoryChatHistoryProvider` so that consecutive `agent.run(input, sessionId)` calls
+/workspace/koog-bench/tasks/07-chat-memory/instruction.md:18:import ai.koog.agents.core.agent.GraphAIAgent
+/workspace/koog-bench/tasks/07-chat-memory/instruction.md:19:import ai.koog.prompt.executor.model.PromptExecutor
+/workspace/koog-bench/tasks/07-chat-memory/instruction.md:22:    executor: PromptExecutor,
+/workspace/koog-bench/tasks/07-chat-memory/instruction.md:24:    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
+/workspace/koog-bench/tasks/07-chat-memory/instruction.md:30:- The agent MUST add the `ChatMemory` feature, wired to the `historyProvider`
+/workspace/koog-bench/tasks/07-chat-memory/instruction.md:32:- The agent MUST use a real `LLModel` (e.g. `OpenAIModels.Chat.GPT4oMini`).
+
+exec
+/bin/bash -lc "sed -n '1,220p' /workspace/koog-bench/tasks/07-chat-memory/build.gradle.kts" in /workspace/koog-bench
+ succeeded in 0ms:
+plugins {
+    id("koogbench-task")
+}
+
+exec
+/bin/bash -lc "sed -n '1,220p' /workspace/koog-bench/tasks/07-chat-memory/instruction.md" in /workspace/koog-bench
+ succeeded in 0ms:
+# Task 07 — Chat Memory Agent
+
+## Objective
+
+Build a Koog agent that installs the `ChatMemory` feature with an
+`InMemoryChatHistoryProvider` so that consecutive `agent.run(input, sessionId)` calls
+share conversation history.
+
+## Required entry point
+
+Create `submission/src/main/kotlin/koogbench/task07/Agent.kt` exposing:
+
+```kotlin
+package koogbench.task07
+
+import ai.koog.agents.chatMemory.feature.ChatHistoryProvider
+import ai.koog.agents.core.agent.AIAgent
+import ai.koog.agents.core.agent.GraphAIAgent
+import ai.koog.prompt.executor.model.PromptExecutor
+
+fun buildAgent(
+    executor: PromptExecutor,
+    historyProvider: ChatHistoryProvider,
+    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
+): AIAgent<String, String>
+```
+
+Hard requirements:
+
+- The agent MUST add the `ChatMemory` feature, wired to the `historyProvider`
+  passed in.
+- The agent MUST use a real `LLModel` (e.g. `OpenAIModels.Chat.GPT4oMini`).
+- No tools required; this task is about the feature wiring.
+- Forward `installExtraFeatures` so the test can install its event handler.
+
+## Acceptance criteria
+
+`./gradlew :tasks:07-chat-memory:submissionTest` must pass:
+
+- **`first_run_persists`** — after `agent.run("My favorite color is blue.", sessionId="s1")`,
+  the `historyProvider.load("s1")` must contain a `Message.User` whose content contains
+  `"blue"`.
+- **`second_run_sees_history`** — after a second `agent.run("What's my favorite color?", sessionId="s1")`,
+  `historyProvider.load("s1")` contains BOTH user turns.
+- **`isolated_session`** — using a different `sessionId="s2"` does NOT see `s1`'s messages.
+
+## Forbidden
+
+- Stdin / file I/O.
+- Hardcoding sessionId; the test uses a few different sessionIds.
+
+codex
+I’ve confirmed this task is a single-file wiring change. I’m checking for any existing Koog usage in adjacent tasks so the imports and constructor shape match the project’s dependency version before I write `Agent.kt`.
+exec
+/bin/bash -lc "rg -n \"install\\(ChatMemory|ChatMemory\\)|InMemoryChatHistoryProvider|ChatHistoryProvider|FeatureContext\" /workspace/koog-bench -g '"'!**/build/**'"'" in /workspace/koog-bench
+ succeeded in 0ms:
+/workspace/koog-bench/tasks/07-chat-memory/instruction.md:6:`InMemoryChatHistoryProvider` so that consecutive `agent.run(input, sessionId)` calls
+/workspace/koog-bench/tasks/07-chat-memory/instruction.md:16:import ai.koog.agents.chatMemory.feature.ChatHistoryProvider
+/workspace/koog-bench/tasks/07-chat-memory/instruction.md:23:    historyProvider: ChatHistoryProvider,
+/workspace/koog-bench/tasks/07-chat-memory/instruction.md:24:    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
+
+exec
+/bin/bash -lc "find /workspace/koog-bench -path '*/submission/src/main/kotlin/*' -type f | head -n 50" in /workspace/koog-bench
+ succeeded in 0ms:
+exec
+/bin/bash -lc "sed -n '1,220p' /workspace/koog-bench/tasks/07-chat-memory/submission/.gitkeep" in /workspace/koog-bench
+exec
+/bin/bash -lc "sed -n '1,220p' /home/dev/.agents/skills/koog/references/memory.md" in /workspace/koog-bench
+ succeeded in 0ms:
+ succeeded in 0ms:
+# Memory
+
+Koog has **two independent memory features**. Pick by what the agent should remember:
+
+| Feature | Stores | Use when |
+|---|---|---|
+| **ChatMemory** | Raw conversation messages, scoped by session/conversation id. | The agent should remember "what we just talked about" across runs of the same session. |
+| **LongTermMemory** | Embedded knowledge in a vector/record store; retrieved as RAG context. | The agent should recall facts, preferences, or knowledge across sessions, users, or products. |
+
+The two can be combined: ChatMemory keeps the recent dialogue, LongTermMemory injects relevant background facts.
+
+---
+
+## ChatMemory — conversation history
+
+Module: `ai.koog:agents-features-memory:$koogVersion`.
+
+### Install
+
+```kotlin
+import ai.koog.agents.chatMemory.feature.ChatMemory
+
+val agent = AIAgent(
+    promptExecutor = executor,
+    llmModel = OpenAIModels.Chat.GPT4oMini,
+) {
+    install(ChatMemory) {
+        chatHistoryProvider = MyDatabaseChatHistoryProvider()
+        windowSize(20)
+        filterMessages { it is Message.User || it is Message.Assistant }
+    }
+}
+```
+
+### Session-based history
+
+Pass a session/conversation id as the second `run` argument. Each id is an isolated history.
+
+```kotlin
+agent.run("What is the capital of France?", "session-1")
+agent.run("And what about Germany?", "session-1")  // continues session-1
+agent.run("Hi, who am I?",            "session-2")  // separate history
+```
+
+### Custom history provider
+
+Implement `ChatHistoryProvider` to back history with your own storage:
+
+```kotlin
+class MyDatabaseChatHistoryProvider(private val db: Database) : ChatHistoryProvider {
+    override suspend fun store(conversationId: String, messages: List<Message>) {
+        db.saveMessages(conversationId, messages)
+    }
+
+    override suspend fun load(conversationId: String): List<Message> =
+        db.loadMessages(conversationId) ?: emptyList()
+}
+```
+
+### Built-in preprocessors
+
+| Preprocessor | Effect |
+|---|---|
+| `windowSize(n)` | Keep only the last `n` messages. |
+| `filterMessages { … }` | Keep messages matching the predicate. |
+
+Preprocessors run **in declaration order** before load and store, so put filters before window-size when you want the window to apply over filtered messages.
+
+---
+
+## LongTermMemory — RAG-style facts
+
+Use LongTermMemory when the agent should retrieve relevant context (preferences, prior decisions, domain knowledge) before each LLM call.
+
+The feature has two independent halves:
+
+- **Retrieval** — augments the prompt with context retrieved from storage before the LLM call.
+- **Ingestion** — persists messages into storage for future retrieval.
+
+### Install
+
+```kotlin
+import ai.koog.agents.memory.feature.LongTermMemory
+import ai.koog.agents.memory.storage.InMemoryRecordStorage
+import ai.koog.agents.memory.search.SimilaritySearchStrategy
+import ai.koog.agents.memory.ingest.IngestionTiming
+
+val agent = AIAgent(
+    promptExecutor = executor,
+    llmModel = model,
+) {
+    install(LongTermMemory) {
+        storage = InMemoryRecordStorage()             // swap for a vector DB in prod
+        searchStrategy = SimilaritySearchStrategy()
+        ingestionTiming = IngestionTiming.ON_AGENT_COMPLETION  // or ON_LLM_CALL
+        // optional: namespace = "user-42"
+    }
+}
+```
+
+### Customisation hooks
+
+| Hook | Purpose |
+|---|---|
+| `SystemPromptAugmenter` / `UserPromptAugmenter` / custom lambda | How retrieved context is injected into the prompt. |
+| Query extractor | What text is used to search storage for each LLM call. |
+| `FilteringExtractionStrategy` | Which messages get ingested into storage. |
+| `IngestionTiming.ON_LLM_CALL` vs `ON_AGENT_COMPLETION` | When to write — per-call (intra-session RAG) or once at the end. |
+| `namespace` | Scope storage so multiple users/products don't collide. |
+
+### Manual access from a node
+
+Disable automatic ingestion/retrieval and drive it from a custom node when you need full control:
+
+```kotlin
+val recall by node<String, String> { input ->
+    withLongTermMemory {
+        val context = retrieve(query = input, topK = 5)
+        // use `context` in the prompt, return enriched input
+        "$input\n\nRelevant context:\n${context.joinToString("\n")}"
+    }
+}
+
+val remember by node<String, String> { output ->
+    withLongTermMemory { ingest(text = output, metadata = mapOf("source" to "agent")) }
+    output
+}
+```
+
+### Storage backends
+
+- `InMemoryRecordStorage()` — testing and small demos; lost on restart.
+- Vector DB adapters (e.g. Qdrant, pgvector) — production; check the `agents-features-memory` module for the adapter you need.
+
+---
+
+## Guidance
+
+- Use **ChatMemory** for "remember the conversation"; use **LongTermMemory** for "remember facts beyond the conversation".
+- Always set a `windowSize` for ChatMemory in production — otherwise prompts grow unbounded.
+- Always set a `namespace` (or scope) for LongTermMemory when more than one user or product shares storage.
+- Prefer `IngestionTiming.ON_AGENT_COMPLETION` unless you need intra-session retrieval; `ON_LLM_CALL` is more expensive.
+codex
+I have enough to write the feature wiring, but I’m checking the local dependency cache for the exact `OpenAIModels` import path so the file compiles against the version already pinned by the benchmark.
+exec
+/bin/bash -lc "rg -n \"object OpenAIModels|class OpenAIModels|enum class OpenAIModels|GPT4oMini\" ~/.gradle/caches -g '*.kt' -g '*.java' -g '*.kts'" in /workspace/koog-bench
+ exited 2 in 0ms:
+rg: /home/dev/.gradle/caches: IO error for operation on /home/dev/.gradle/caches: No such file or directory (os error 2)
+
+exec
+/bin/bash -lc "rg -n \"class ChatMemory|object ChatMemory|interface ChatHistoryProvider|InMemoryChatHistoryProvider\" ~/.gradle/caches -g '*.kt' -g '*.java'" in /workspace/koog-bench
+ exited 2 in 0ms:
+rg: /home/dev/.gradle/caches: IO error for operation on /home/dev/.gradle/caches: No such file or directory (os error 2)
+
+exec
+/bin/bash -lc 'echo $HOME' in /workspace/koog-bench
+ succeeded in 0ms:
+/home/dev
+
+exec
+/bin/bash -lc 'find / -maxdepth 3 -type d -name caches 2>/dev/null | head -n 20' in /workspace/koog-bench
+ succeeded in 0ms:
+exec
+/bin/bash -lc "rg -n \"OpenAIModels|GPT4oMini|ChatMemory|ChatHistoryProvider\" /workspace -g '"'!**/build/**'"'" in /workspace/koog-bench
+ succeeded in 0ms:
+/workspace/koog-bench/harness/src/main/kotlin/koogbench/BenchHarness.kt:8:import ai.koog.prompt.executor.clients.openai.OpenAIModels
+/workspace/koog-bench/harness/src/main/kotlin/koogbench/BenchHarness.kt:57:        model = OpenAIModels.Chat.GPT4oMini,
+/workspace/koog-bench/tasks/07-chat-memory/instruction.md:5:Build a Koog agent that installs the `ChatMemory` feature with an
+/workspace/koog-bench/tasks/07-chat-memory/instruction.md:6:`InMemoryChatHistoryProvider` so that consecutive `agent.run(input, sessionId)` calls
+/workspace/koog-bench/tasks/07-chat-memory/instruction.md:16:import ai.koog.agents.chatMemory.feature.ChatHistoryProvider
+/workspace/koog-bench/tasks/07-chat-memory/instruction.md:23:    historyProvider: ChatHistoryProvider,
+/workspace/koog-bench/tasks/07-chat-memory/instruction.md:30:- The agent MUST add the `ChatMemory` feature, wired to the `historyProvider`
+/workspace/koog-bench/tasks/07-chat-memory/instruction.md:32:- The agent MUST use a real `LLModel` (e.g. `OpenAIModels.Chat.GPT4oMini`).
+
+exec
+/bin/bash -lc "find /home/dev -path '*gradle*' -type f | head -n 50" in /workspace/koog-bench
+ succeeded in 0ms:
+/home/dev/.gradle/notifications/8.10/release-features.rendered
+/home/dev/.gradle/native/c067742578af261105cb4f569cf0c3c89f3d7b1fecec35dd04571415982c5e48/linux-aarch64-ncurses6/libnative-platform-curses.so
+/home/dev/.gradle/native/c067742578af261105cb4f569cf0c3c89f3d7b1fecec35dd04571415982c5e48/linux-aarch64-ncurses6/libnative-platform-curses.so.lock
+/home/dev/.gradle/native/c067742578af261105cb4f569cf0c3c89f3d7b1fecec35dd04571415982c5e48/linux-aarch64-ncurses5/libnative-platform-curses.so
+/home/dev/.gradle/native/c067742578af261105cb4f569cf0c3c89f3d7b1fecec35dd04571415982c5e48/linux-aarch64-ncurses5/libnative-platform-curses.so.lock
+/home/dev/.gradle/native/c067742578af261105cb4f569cf0c3c89f3d7b1fecec35dd04571415982c5e48/linux-aarch64/libnative-platform.so.lock
+/home/dev/.gradle/native/c067742578af261105cb4f569cf0c3c89f3d7b1fecec35dd04571415982c5e48/linux-aarch64/libnative-platform.so
+/home/dev/.gradle/native/jansi/1.18/linux64/libjansi.so
+
+exec
+/bin/bash -lc "sed -n '1,220p' /workspace/koog-bench/harness/src/main/kotlin/koogbench/BenchHarness.kt" in /workspace/koog-bench
+ succeeded in 0ms:
+package koogbench
+
+import ai.koog.agents.core.agent.AIAgent
+import ai.koog.agents.core.agent.config.AIAgentConfig
+import ai.koog.agents.features.eventHandler.feature.EventHandler
+import ai.koog.agents.features.eventHandler.feature.EventHandlerConfig
+import ai.koog.prompt.dsl.prompt
+import ai.koog.prompt.executor.clients.openai.OpenAIModels
+import ai.koog.prompt.llm.LLModel
+import io.mockk.mockk
+
+/**
+ * Records every tool call and final agent result observed during a test run.
+ * Use [eventHandlerConfig] to wire it into an [AIAgent] under test.
+ */
+class TraceRecorder {
+    val toolCalls: MutableList<ToolCall> = mutableListOf()
+    val errors: MutableList<Throwable> = mutableListOf()
+    var lastResult: Any? = null
+        private set
+
+    data class ToolCall(val name: String, val args: String)
+
+    val eventHandlerConfig: EventHandlerConfig.() -> Unit = {
+        onToolCallStarting { ctx ->
+            toolCalls += ToolCall(ctx.toolName, ctx.toolArgs.toString())
+        }
+        onAgentExecutionFailed { ctx -> errors += ctx.throwable }
+        onAgentCompleted { ctx -> lastResult = ctx.result }
+    }
+
+    fun toolNames(): List<String> = toolCalls.map { it.name }
+
+    fun called(toolName: String): Boolean = toolCalls.any { it.name == toolName }
+
+    fun callsTo(toolName: String): List<ToolCall> = toolCalls.filter { it.name == toolName }
+}
+
+/**
+ * Sensible default agent config when a candidate doesn't supply its own.
+ * The model is a relaxed mock — we never hit a real LLM.
+ */
+fun benchAgentConfig(systemPrompt: String, maxIterations: Int = 20): AIAgentConfig =
+    AIAgentConfig(
+        prompt = prompt("bench-test") { system(systemPrompt) },
+        model = mockk<LLModel>(relaxed = true),
+        maxAgentIterations = maxIterations,
+    )
+
+/**
+ * Minimal agent config using a real LLModel ID — useful when the candidate
+ * graph references model APIs that don't tolerate a relaxed mockk model.
+ */
+fun benchAgentConfigWithRealModel(systemPrompt: String, maxIterations: Int = 20): AIAgentConfig =
+    AIAgentConfig(
+        prompt = prompt("bench-test") { system(systemPrompt) },
+        model = OpenAIModels.Chat.GPT4oMini,
+        maxAgentIterations = maxIterations,
+    )
+
+/**
+ * Convenience for installing the test feature + event handler in one go.
+ */
+fun AIAgent<*, *>.installBenchObservers(recorder: TraceRecorder) {
+    // No-op: the agent must be built with these features installed already.
+    // This function exists as a documentation anchor; tests should pass the
+    // recorder.eventHandlerConfig directly to the agent builder.
+    require(recorder.toolCalls.isEmpty() || recorder.toolCalls.isNotEmpty())
+}
+
+exec
+/bin/bash -lc "rg -n \"ChatMemory|InMemoryChatHistoryProvider|FeatureContext\" /workspace/koog-bench/harness /workspace/koog-bench/tasks -g '"'!**/build/**'"'" in /workspace/koog-bench
+ succeeded in 0ms:
+/workspace/koog-bench/tasks/07-chat-memory/instruction.md:5:Build a Koog agent that installs the `ChatMemory` feature with an
+/workspace/koog-bench/tasks/07-chat-memory/instruction.md:6:`InMemoryChatHistoryProvider` so that consecutive `agent.run(input, sessionId)` calls
+/workspace/koog-bench/tasks/07-chat-memory/instruction.md:24:    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
+/workspace/koog-bench/tasks/07-chat-memory/instruction.md:30:- The agent MUST add the `ChatMemory` feature, wired to the `historyProvider`
+
+codex
+I found the benchmark’s own Koog imports, which confirms the OpenAI model package path. I’m now checking whether the installed dependency jars are available locally so I can match the `ChatMemory` install syntax exactly instead of guessing.
+exec
+/bin/bash -lc "find /home/dev/.gradle /workspace/koog-bench -type f \\( -name '*koog*.jar' -o -name '*agents*.jar' -o -name '*prompt*.jar' \\) 2>/dev/null | head -n 100" in /workspace/koog-bench
+exec
+/bin/bash -lc "find /workspace/koog-bench -type f \\( -name '*.kotlin_metadata' -o -name '*.class' \\) 2>/dev/null | head -n 50" in /workspace/koog-bench
+ succeeded in 0ms:
+ succeeded in 0ms:
+exec
+/bin/bash -lc "rg -n \"AIAgentConfig\\(\" /workspace/koog-bench -g '"'!**/build/**'"'" in /workspace/koog-bench
+exec
+/bin/bash -lc "rg -n \"AIAgent\\(\" /workspace/koog-bench -g '"'!**/build/**'"'" in /workspace/koog-bench
+ exited 1 in 0ms:
+ succeeded in 0ms:
+/workspace/koog-bench/harness/src/main/kotlin/koogbench/BenchHarness.kt:44:    AIAgentConfig(
+/workspace/koog-bench/harness/src/main/kotlin/koogbench/BenchHarness.kt:55:    AIAgentConfig(
+
+exec
+/bin/bash -lc "sed -n '1,220p' /home/dev/.agents/skills/koog/references/graph.md" in /workspace/koog-bench
+exec
+/bin/bash -lc "sed -n '1,220p' /home/dev/.agents/skills/koog/references/functional.md" in /workspace/koog-bench
+ succeeded in 0ms:
+# Functional strategy
+
+A `functionalStrategy` is plain Kotlin around LLM and tool calls — ideal for fixed pipelines, light branching, and explicit tool loops where a full graph DSL would be overkill.
+
+## Shape
+
+```kotlin
+import ai.koog.agents.core.agent.AIAgent
+import ai.koog.agents.core.dsl.builder.functionalStrategy
+
+val strategy = functionalStrategy<String, String> { input ->
+    // `this` is AIAgentFunctionalContext — all helpers below come from it
+    var responses = requestLLMMultiple(input)
+
+    // Tool-calling loop: keep going while the LLM wants to call tools
+    while (responses.containsToolCalls()) {
+        val pendingCalls = extractToolCalls(responses)
+        val results = executeMultipleTools(pendingCalls)
+        responses = sendMultipleToolResults(results)
+    }
+
+    responses.single().asAssistantMessage().content
+}
+
+val agent = AIAgent(
+    promptExecutor = executor,
+    llmModel = model,
+    strategy = strategy,
+    toolRegistry = toolRegistry,
+    systemPrompt = "You are a helpful assistant.",
+)
+```
+
+The generic parameters of `functionalStrategy<Input, Output>` set the agent's input/output types.
+
+## Add tools
+
+Tools work the same as in a BASIC agent — annotate a `ToolSet`, register it, then pass the registry to `AIAgent`. The `functionalStrategy` block calls them via `executeMultipleTools` / `sendMultipleToolResults`.
+
+
+## Helpers inside `functionalStrategy`
+
+The functional context exposes helpers that mirror the graph nodes:
+
+| Helper | Purpose |
+|---|---|
+| `requestLLM(input)` | Single LLM response (string in / `Message.Response` out). |
+| `requestLLMMultiple(input)` | Multiple responses, used for parallel tool-call loops. |
+| `containsToolCalls(responses)` | True if any response is a tool call. |
+| `extractToolCalls(responses)` | Get the pending `Message.Tool.Call`s. |
+| `executeMultipleTools(calls)` | Run them via the agent's tool registry. |
+| `sendMultipleToolResults(results)` | Send tool results back to the LLM, get next responses. |
+| `requestLLMStructured<T>(input)` | Typed structured output. |
+| `compressHistory(...)` | Summarise prompt history when it grows. |
+
+## Guidance
+
+- Keep each step small and named by intent (`classify`, `retrieve`, `composeAnswer`).
+- Limit tool use to the step that needs it — don't run the tool loop in steps that should answer directly.
+- Prefer FUNCTIONAL over GRAPH for mostly-linear flows; jump to GRAPH only when control flow becomes hard to read.
+- Don't add features automatically; only install what's explicitly requested.
+
+ succeeded in 0ms:
+# Graph strategy
+
+A `strategy { … }` graph gives you explicit nodes, edges, loops, and durable transitions — pick this when control flow is complex enough that a functional strategy would become hard to read, or when you need subgraphs, persistence, or inspectable state.
+## Shape
+
+```kotlin
+import ai.koog.agents.core.agent.AIAgent
+import ai.koog.agents.core.dsl.builder.forwardTo
+import ai.koog.agents.core.dsl.builder.strategy
+import ai.koog.agents.core.dsl.extension.*
+
+val strategy = strategy<String, String>("workflow") {
+    // nodeStart and nodeFinish are built-in
+    val callLLM by nodeLLMRequest()
+    val execTool by nodeExecuteTool()
+    val sendResult by nodeLLMSendToolResult()
+
+    edge(nodeStart forwardTo callLLM)
+    edge(callLLM forwardTo nodeFinish onAssistantMessage { true })
+    edge(callLLM forwardTo execTool onToolCall { true })
+    edge(execTool forwardTo sendResult)
+    edge(sendResult forwardTo nodeFinish onAssistantMessage { true })
+    edge(sendResult forwardTo execTool onToolCall { true })
+}
+
+val agent = AIAgent(
+    promptExecutor = executor,
+    llmModel = model,
+    strategy = strategy,
+    toolRegistry = toolRegistry,
+) {
+    // install persistence/tracing when needed
+}
+```
+
+## Nodes (most common)
+
+| Node | Purpose |
+|---|---|
+| `nodeLLMRequest()` | Standard LLM request; output is text or a tool call. |
+| `nodeLLMRequestMultiple()` | Multiple responses; used with parallel tool execution. |
+| `nodeLLMRequestStreaming()` | Streams responses as `Flow<StreamFrame>`. |
+| `nodeLLMRequestStructured<T>()` | Typed structured output via `JsonStructure` + optional `StructureFixingParser`. |
+| `nodeExecuteTool()` | Run a single tool call. |
+| `nodeExecuteMultipleTools(parallel = true)` | Run several tool calls (optionally in parallel). |
+| `nodeLLMSendToolResult()` | Send tool result(s) back to the LLM. |
+| `nodeLLMSendMultipleToolResults()` | Multi-result variant. |
+| `nodeAppendPrompt { … }` / `nodeUpdatePrompt { … }` | Mutate the prompt mid-flow. |
+| `nodeLLMCompressHistory()` | Summarise/compress prompt history. |
+| `node<In, Out> { input -> … }` | Custom Kotlin step with full agent context. |
+| `nodeDoNothing()` | Pass-through. |
+
+Force-tool variants are also available: `nodeLLMSendMessageForceOneTool(tool = …)`, `nodeLLMSendMessageOnlyCallingTools()`.
+
+## Edges
+
+```kotlin
+// Unconditional
+edge(nodeA forwardTo nodeB)
+
+// Branch on assistant message vs. tool call
+edge(callLLM forwardTo nodeFinish onAssistantMessage { true })
+edge(callLLM forwardTo execTool   onToolCall { true })
+
+// Branch on a specific tool
+edge(callLLM forwardTo execTool onToolCall(myTool))
+edge(callLLM forwardTo fallback onToolNotCalled(myTool))
+
+// Custom predicate on the node's output
+edge(classify forwardTo handleA onCondition { it.type == "A" })
+
+// Transform output before passing to next node
+edge(structured forwardTo nodeFinish
+        onCondition { it.isSuccess }
+        transformed { it.getOrThrow().data })
+```
+
+Conditions evaluate **against the source node's output**; transforms run after the condition passes.
+
+## Subgraphs (isolated sections)
+
+Use a subgraph when a region of the flow needs its own tool set, model, or prompt. Subgraphs are first-class steps and chain like nodes.
+
+```kotlin
+import ai.koog.agents.ext.agent.subgraphWithTask
+
+val strategy = strategy<String, String>("research-then-plan") {
+    val research by subgraph<String, String>(
+        name = "research",
+        tools = listOf(WebSearchTool())
+    ) {
+        val callLLM by nodeLLMRequest()
+        val execTool by nodeExecuteTool()
+        val sendResult by nodeLLMSendToolResult()
+
+        edge(nodeStart forwardTo callLLM)
+        edge(callLLM forwardTo execTool onToolCall { true })
+        edge(execTool forwardTo sendResult)
+        edge(sendResult forwardTo execTool onToolCall { true })
+        edge(callLLM forwardTo nodeFinish onAssistantMessage { true })
+        edge(sendResult forwardTo nodeFinish onAssistantMessage { true })
+    }
+
+    val plan by subgraphWithTask<String, String>(
+        tools = listOf(),
+        llmModel = OpenAIModels.Chat.GPT4o     // model override for this subgraph
+    ) { research ->
+        "You are a planner. Build a step-by-step plan from this research:\n$research"
+    }
+
+    nodeStart then research then plan then nodeFinish
+}
+```
+
+## Common patterns
+
+### Conditional routing between subgraphs
+
+```kotlin
+edge(nodeStart forwardTo classify)
+edge(classify forwardTo handleA onCondition { it.type == "A" })
+edge(classify forwardTo handleB onCondition { it.type == "B" })
+edge(handleA forwardTo nodeFinish)
+edge(handleB forwardTo nodeFinish)
+```
+
+## Guidance
+
+- Give every node one responsibility; keep names verb-like (`classify`, `execTool`, `sendResult`).
+- Use subgraphs to isolate tool sets, model overrides, and retry/verification policies.
+- Prefer parallel tool execution (`nodeExecuteMultipleTools(parallel = true)`) when tool calls are independent.
+
+codex
+I’ve got the implementation shape: a basic `AIAgent` with `OpenAIModels.Chat.GPT4oMini`, `ChatMemory` wired to the supplied provider, and the extra feature hook forwarded inside the agent lambda. I’m writing that single file now.
+apply patch
+patch: completed
+/workspace/koog-bench/tasks/07-chat-memory/submission/src/main/kotlin/koogbench/task07/Agent.kt
+diff --git a//workspace/koog-bench/tasks/07-chat-memory/submission/src/main/kotlin/koogbench/task07/Agent.kt b//workspace/koog-bench/tasks/07-chat-memory/submission/src/main/kotlin/koogbench/task07/Agent.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..8694a220004612b9d3bd2b8e007f2d16f30188e1
+--- /dev/null
++++ b//workspace/koog-bench/tasks/07-chat-memory/submission/src/main/kotlin/koogbench/task07/Agent.kt
+@@ -0,0 +1,24 @@
++package koogbench.task07
++
++import ai.koog.agents.chatMemory.feature.ChatHistoryProvider
++import ai.koog.agents.chatMemory.feature.ChatMemory
++import ai.koog.agents.core.agent.AIAgent
++import ai.koog.agents.core.agent.GraphAIAgent
++import ai.koog.prompt.executor.clients.openai.OpenAIModels
++import ai.koog.prompt.executor.model.PromptExecutor
++
++fun buildAgent(
++    executor: PromptExecutor,
++    historyProvider: ChatHistoryProvider,
++    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
++): AIAgent<String, String> =
++    AIAgent(
++        promptExecutor = executor,
++        llmModel = OpenAIModels.Chat.GPT4oMini,
++        systemPrompt = "You are a helpful assistant.",
++    ) {
++        install(ChatMemory) {
++            chatHistoryProvider = historyProvider
++        }
++        installExtraFeatures()
++    }
+
+diff --git a//workspace/koog-bench/tasks/07-chat-memory/submission/src/main/kotlin/koogbench/task07/Agent.kt b//workspace/koog-bench/tasks/07-chat-memory/submission/src/main/kotlin/koogbench/task07/Agent.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..8694a220004612b9d3bd2b8e007f2d16f30188e1
+--- /dev/null
++++ b//workspace/koog-bench/tasks/07-chat-memory/submission/src/main/kotlin/koogbench/task07/Agent.kt
+@@ -0,0 +1,24 @@
++package koogbench.task07
++
++import ai.koog.agents.chatMemory.feature.ChatHistoryProvider
++import ai.koog.agents.chatMemory.feature.ChatMemory
++import ai.koog.agents.core.agent.AIAgent
++import ai.koog.agents.core.agent.GraphAIAgent
++import ai.koog.prompt.executor.clients.openai.OpenAIModels
++import ai.koog.prompt.executor.model.PromptExecutor
++
++fun buildAgent(
++    executor: PromptExecutor,
++    historyProvider: ChatHistoryProvider,
++    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
++): AIAgent<String, String> =
++    AIAgent(
++        promptExecutor = executor,
++        llmModel = OpenAIModels.Chat.GPT4oMini,
++        systemPrompt = "You are a helpful assistant.",
++    ) {
++        install(ChatMemory) {
++            chatHistoryProvider = historyProvider
++        }
++        installExtraFeatures()
++    }
+
+codex
+Wrote [`/workspace/koog-bench/tasks/07-chat-memory/submission/src/main/kotlin/koogbench/task07/Agent.kt`](/workspace/koog-bench/tasks/07-chat-memory/submission/src/main/kotlin/koogbench/task07/Agent.kt) with a `buildAgent` function that:
+- builds a real `AIAgent` using `OpenAIModels.Chat.GPT4oMini`
+- installs `ChatMemory` wired to the supplied `ChatHistoryProvider`
+- forwards `installExtraFeatures` inside the agent feature context
+diff --git a//workspace/koog-bench/tasks/07-chat-memory/submission/src/main/kotlin/koogbench/task07/Agent.kt b//workspace/koog-bench/tasks/07-chat-memory/submission/src/main/kotlin/koogbench/task07/Agent.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..8694a220004612b9d3bd2b8e007f2d16f30188e1
+--- /dev/null
++++ b//workspace/koog-bench/tasks/07-chat-memory/submission/src/main/kotlin/koogbench/task07/Agent.kt
+@@ -0,0 +1,24 @@
++package koogbench.task07
++
++import ai.koog.agents.chatMemory.feature.ChatHistoryProvider
++import ai.koog.agents.chatMemory.feature.ChatMemory
++import ai.koog.agents.core.agent.AIAgent
++import ai.koog.agents.core.agent.GraphAIAgent
++import ai.koog.prompt.executor.clients.openai.OpenAIModels
++import ai.koog.prompt.executor.model.PromptExecutor
++
++fun buildAgent(
++    executor: PromptExecutor,
++    historyProvider: ChatHistoryProvider,
++    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
++): AIAgent<String, String> =
++    AIAgent(
++        promptExecutor = executor,
++        llmModel = OpenAIModels.Chat.GPT4oMini,
++        systemPrompt = "You are a helpful assistant.",
++    ) {
++        install(ChatMemory) {
++            chatHistoryProvider = historyProvider
++        }
++        installExtraFeatures()
++    }
+
+tokens used
+28,209
+Wrote [`/workspace/koog-bench/tasks/07-chat-memory/submission/src/main/kotlin/koogbench/task07/Agent.kt`](/workspace/koog-bench/tasks/07-chat-memory/submission/src/main/kotlin/koogbench/task07/Agent.kt) with a `buildAgent` function that:
+- builds a real `AIAgent` using `OpenAIModels.Chat.GPT4oMini`
+- installs `ChatMemory` wired to the supplied `ChatHistoryProvider`
+- forwards `installExtraFeatures` inside the agent feature context
+
+--- stderr ---
+Reading API key from stdin...
+Successfully logged in

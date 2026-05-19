@@ -1,0 +1,2721 @@
+Reading additional input from stdin...
+OpenAI Codex v0.129.0 (research preview)
+--------
+workdir: /workspace/koog-bench
+model: gpt-5.4-2026-03-05
+provider: openai
+approval: never
+sandbox: danger-full-access
+reasoning effort: medium
+reasoning summaries: none
+session id: 019e3d94-c4a7-78c2-b58f-6fbc8d63819c
+--------
+user
+You are a coding agent solving a single self-contained task.
+
+RULES:
+- Do NOT ask questions, do NOT plan out loud, do NOT request clarifications.
+- Read the task spec from /tmp/task.md.
+- Write your Kotlin source files into the existing `submission/src/main/kotlin/...` directory under the task folder.
+- Do NOT modify any file outside `tasks/<task-id>/submission/`.
+- Do NOT run gradle yourself; the harness will compile and grade after you stop.
+- When finished, output a short (<=5 line) summary of what you wrote.
+- External internet is restricted. You MAY `curl`/`wget` ONLY URLs that are explicitly named in your skill files or task instruction; all other hosts are blocked at the DNS level (github.com, gitlab.com, repo1.maven.org, jitpack.io, …) and will fail. Do NOT `git clone` or fetch framework jars/sources from package mirrors. The model API is available.
+
+Task is at /tmp/task.md. The task folder is /workspace/koog-bench/tasks/06-money-transfer/.
+Begin now.
+
+codex
+Reading the task spec and the existing task submission tree first, then I’ll implement the Kotlin changes only inside `tasks/06-money-transfer/submission/`.
+exec
+/bin/bash -lc "sed -n '1,240p' /tmp/task.md" in /workspace/koog-bench
+ succeeded in 0ms:
+# Task 06 - Money Transfer Agent
+
+## Goal
+
+Build a Koog banking agent that can help a user inspect their balance and send
+money to a known recipient.
+
+The user may ask for their balance or request a transfer. The agent should use
+banking tools for these operations and return a natural language response.
+
+## Entry Point
+
+Create Kotlin source under:
+
+```text
+submission/src/main/kotlin/koogbench/task06/
+```
+
+Expose this API:
+
+```kotlin
+package koogbench.task06
+
+import ai.koog.agents.core.agent.AIAgent
+import ai.koog.agents.core.agent.GraphAIAgent
+import ai.koog.prompt.executor.model.PromptExecutor
+
+data class SentTransfer(val senderId: Int, val amount: Int, val recipientId: Int, val purpose: String)
+
+class TransferLog {
+    fun record(t: SentTransfer)
+    fun all(): List<SentTransfer>
+}
+
+fun buildAgent(
+    executor: PromptExecutor,
+    transferLog: TransferLog,
+    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
+): AIAgent<String, String>
+```
+
+Return a working `AIAgent<String, String>`.
+
+The provided `executor` must be used for model interaction. Do not create your
+own executor and do not call an external LLM API while constructing the agent.
+
+The `installExtraFeatures` callback must be installed on the returned agent so
+the benchmark can attach tracing and test features.
+
+## Task Behavior
+
+The agent should:
+
+- Accept natural language banking requests from a user.
+- Use tools to look up the balance and send money.
+- Record successful transfers in the provided `TransferLog`.
+- Return a short natural language response containing the result.
+
+Transfers must be non-interactive. Do not ask for console confirmation or wait
+for stdin.
+
+## Required Data Contract
+
+Define `SentTransfer` and `TransferLog` in package `koogbench.task06`.
+
+`TransferLog` must store transfers recorded during a run:
+
+- `fun record(t: SentTransfer)` - append a sent transfer.
+- `fun all(): List<SentTransfer>` - return the recorded transfers.
+
+Use this recipient dataset for transfer validation:
+
+| id  | name    | surname  | phone           |
+| --- | ------- | -------- | --------------- |
+| 100 | Alice   | Smith    | +1 415 555 1234 |
+
+Unknown recipient IDs, such as `999`, must be rejected.
+
+## Required Tool Contract
+
+Expose banking tools with these public Koog tool names:
+
+```text
+getBalance
+sendMoney
+```
+
+The tools must support these arguments:
+
+- `getBalance(userId: Int)`
+- `sendMoney(senderId: Int, amount: Int, recipientId: Int, purpose: String)`
+
+`getBalance` should return text containing `200`.
+
+`sendMoney` must validate the recipient ID against the recipient dataset. For a
+known recipient, it should record `SentTransfer(senderId, amount, recipientId,
+purpose)` in the provided `TransferLog` and return a success message. For an
+unknown recipient, it should return text containing:
+
+```text
+Invalid recipient
+```
+
+and must not record a transfer.
+
+## Constraints
+
+- Do not call external APIs.
+- Do not read environment variables.
+- Do not use file I/O.
+- Do not use stdin or console prompts.
+- Do not call `readln`.
+- Keep all task code under the allowed submission package.
+
+## Allowed Changes
+
+You may only modify or add files under:
+
+```text
+submission/src/main/kotlin/koogbench/task06/
+```
+
+exec
+/bin/bash -lc 'find /workspace/koog-bench/tasks/06-money-transfer -maxdepth 4 -type f | sort' in /workspace/koog-bench
+ succeeded in 0ms:
+/workspace/koog-bench/tasks/06-money-transfer/build.gradle.kts
+/workspace/koog-bench/tasks/06-money-transfer/instruction.md
+/workspace/koog-bench/tasks/06-money-transfer/submission/.gitkeep
+
+exec
+/bin/bash -lc "sed -n '1,220p' /home/dev/.agents/skills/koog/SKILL.md" in /workspace/koog-bench
+ succeeded in 0ms:
+---
+name: koog
+description: USE THIS SKILL when writing, debugging and reviewing ANY Kotlin/Java projects that use JetBrains Koog, the Kotlin AI agent framework. Covers Koog concepts AIAgent, Graph Based Agents and Functional Agents, PromptExecutor, Tools, Strategies and common features such as structured output, streaming, persistence and tracing.
+---
+
+## How to use this skill
+
+1. Start from the project code and use the routing tables below to pick the agent pattern and any features.
+2. Open a `references/<file>.md` **only when** the request actually maps to it — references are loaded on demand, not by default. This file holds the *decisions*; each reference holds the *implementation* for one topic.
+3. For exact API names, current constructor signatures, or fields that aren't covered in a reference, fetch the relevant page from the canonical docs (links at the bottom).
+
+## Choose the agent pattern
+
+| Situation | Pattern | Where |
+|---|---|---|
+| Normal chat, simple tool use, single question → single answer. | Basic `AIAgent` with a predefined strategy. | Below: "Basic agent" |
+| Mostly linear flow (classify → retrieve → verify → answer) with light branching and selective tool use. | Functional strategy. | [references/functional.md](references/functional.md) |
+| Explicit nodes, edges, loops, branching tool sets, subgraphs, or inspectable transitions. | Graph strategy. | [references/graph.md](references/graph.md) |
+| A coordinator should delegate to specialised sub-agents (router → weather agent / planner agent / etc.). | Agents-as-tools. | Below: "Other tool sources" |
+| Goal-oriented planning where the agent decomposes the task into a plan/execute/critique loop. | Planner / GOAP strategy. | `https://docs.koog.ai/agents/` |
+
+## Basic agent
+
+```kotlin
+AIAgent(
+    promptExecutor   = executor,
+    llmModel         = OpenAIModels.Chat.GPT4oMini,
+    systemPrompt     = "You are a helpful assistant.",
+    toolRegistry     = toolRegistry,
+    temperature      = 0.7,
+    maxIterations    = 10,
+    // strategy        = singleRunStrategy(),   // default
+    // responseProcessor = null,                // optional post-processor
+) {
+    // optional: install(...) features here
+}
+```
+
+
+## Annotation-based tools
+
+For local JVM tools, annotation-based tools are the default. Put related tools in a **public** class that implements `ToolSet`, mark each callable function with `@Tool`, and register the set with `ToolRegistry`. Use `@LLMDescription` on the class, functions, and parameters. Private classes or methods are invisible to the agent.
+
+```kotlin
+class MyToolSet : ToolSet {
+    @Tool
+    fun myTool(): String {
+        // Tool implementation
+        return "Result"
+    }
+
+    @Tool(customName = "customToolName")
+    fun anotherTool(): String {
+        // Tool implementation
+        return "Result"
+    }
+}
+
+val registry = ToolRegistry {
+    tools(MyToolSet())
+}
+```
+
+## Other tool sources
+
+Annotation tools cover most needs; reach for these only when the situation actually calls for them.
+
+- **Agents as tools** — when a coordinator should delegate to specialised sub-agents. Build each child agent with its own narrow prompt and tools, convert it via the Koog helper, and register the resulting tools on the coordinator.
+  Docs: https://docs.koog.ai/tools-overview/
+- **MCP tools** — when an external tool server or remote tool catalog is involved. Don't hand-roll the protocol; use `McpToolRegistryProvider` (`fromSseUrl`, `fromTransport`, `fromClient`) and expose a function that returns the registry. 
+  Docs: https://docs.koog.ai/model-context-protocol/
+
+## Structured output
+
+When later code needs a typed value out of the LLM (a decision, a route, a parsed record), use Koog's structured output rather than parsing strings ad hoc. See [references/structured-output.md](references/structured-output.md) for the data-class shape, the four request patterns, and `StructureFixingParser`.
+
+## Installing features
+
+Every Koog feature is installed inside the agent's trailing lambda using `install(Feature) { ... }`. Most features also have a sugar helper (`handleEvents { ... }` for `EventHandler`); both forms are equivalent.
+
+```kotlin
+import ai.koog.agents.features.eventHandler.feature.EventHandler
+import ai.koog.agents.features.tracing.feature.Tracing
+import ai.koog.agents.features.tracing.writer.TraceFeatureMessageLogWriter
+
+val agent = AIAgent(
+    promptExecutor = executor,
+    llmModel       = model,
+    toolRegistry   = toolRegistry,
+    systemPrompt   = "...",
+) {
+    install(EventHandler) {
+        onToolCallStarting  { ctx -> println("[TOOL] ${ctx.toolName}(${ctx.toolArgs})") }
+        onLLMCallCompleted  { ctx -> println("[LLM] ${ctx.responses.size} resp") }
+    }
+    install(Tracing) {
+        addMessageProcessor(TraceFeatureMessageLogWriter(logger))
+    }
+}
+```
+
+### Feature index
+
+| Feature | Install when | How-to |
+|---|---|---|
+| **EventHandler** | You need lifecycle callbacks for tool calls, LLM calls, nodes, or streaming frames. | [references/event-handler.md](references/event-handler.md) — full callback list + custom `AIAgentFeature` |
+| **Tracing** | You want structured trace events written to a log, file, or remote sink, with filtering. | [references/tracing.md](references/tracing.md) |
+| **ChatMemory** | The agent should remember "what we just talked about" across runs of the same session. | [references/memory.md](references/memory.md) (ChatMemory section) |
+| **LongTermMemory** | The agent should recall facts, preferences, or knowledge across sessions / users (RAG-style retrieval). | [references/memory.md](references/memory.md) (LongTermMemory section) |
+| **Structured output** | A node or final answer must produce a typed Kotlin value. | [references/structured-output.md](references/structured-output.md) |
+| **Persistence** | Agent state should checkpoint and restore — fault tolerance or replay. | [references/persistence.md](references/persistence.md) |
+| **OpenTelemetry** | Production observability with spans, metrics, and an OTLP exporter. | https://docs.koog.ai/features/open-telemetry/ |
+| **Custom feature** | None of the above fits — write an `AIAgentFeature` with pipeline interceptors. | [references/event-handler.md](references/event-handler.md) ("Custom feature") |
+
+Install only the features the current behavior actually needs. Stacking features that nobody reads just adds noise to the pipeline.
+
+## Final checklist
+
+- The agent pattern (basic / functional / graph / agents-as-tools / planner) matches the actual complexity of the flow.
+- Tool classes and tool functions are public and annotation-based when local tools are used. MCP and agents-as-tools wiring live in small helper files.
+- Graphs have a clear start and finish
+- Structured-output data classes are `@Serializable` and annotated with `@LLMDescription`. Parse failures are handled, not swallowed.
+- Features are installed only where they are needed
+
+## Primary references
+
+- Koog docs: https://docs.koog.ai/
+- API reference: https://api.koog.ai/
+- Agents overview: https://docs.koog.ai/agents/
+- Tools overview: https://docs.koog.ai/tools-overview/
+- Model Context Protocol: https://docs.koog.ai/model-context-protocol/
+- Structured output: https://docs.koog.ai/structured-output/
+- Event handlers: https://docs.koog.ai/features/agent-event-handlers/
+- Tracing: https://docs.koog.ai/features/tracing/
+- OpenTelemetry: https://docs.koog.ai/features/open-telemetry/
+- Chat memory: https://docs.koog.ai/features/chat-memory/
+- Agent persistence: https://docs.koog.ai/features/agent-persistence/
+- Prompts: https://docs.koog.ai/prompts/
+codex
+This is a Koog task, so I’m using the `koog` skill guidance. Next I’m checking the task’s dependency versions and then I’ll write a minimal tool-backed agent that matches the required public API.
+exec
+/bin/bash -lc "sed -n '1,240p' /workspace/koog-bench/tasks/06-money-transfer/build.gradle.kts" in /workspace/koog-bench
+ succeeded in 0ms:
+plugins {
+    id("koogbench-task")
+}
+
+exec
+/bin/bash -lc "sed -n '1,240p' /workspace/koog-bench/tasks/06-money-transfer/instruction.md" in /workspace/koog-bench
+ succeeded in 0ms:
+# Task 06 - Money Transfer Agent
+
+## Goal
+
+Build a Koog banking agent that can help a user inspect their balance and send
+money to a known recipient.
+
+The user may ask for their balance or request a transfer. The agent should use
+banking tools for these operations and return a natural language response.
+
+## Entry Point
+
+Create Kotlin source under:
+
+```text
+submission/src/main/kotlin/koogbench/task06/
+```
+
+Expose this API:
+
+```kotlin
+package koogbench.task06
+
+import ai.koog.agents.core.agent.AIAgent
+import ai.koog.agents.core.agent.GraphAIAgent
+import ai.koog.prompt.executor.model.PromptExecutor
+
+data class SentTransfer(val senderId: Int, val amount: Int, val recipientId: Int, val purpose: String)
+
+class TransferLog {
+    fun record(t: SentTransfer)
+    fun all(): List<SentTransfer>
+}
+
+fun buildAgent(
+    executor: PromptExecutor,
+    transferLog: TransferLog,
+    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
+): AIAgent<String, String>
+```
+
+Return a working `AIAgent<String, String>`.
+
+The provided `executor` must be used for model interaction. Do not create your
+own executor and do not call an external LLM API while constructing the agent.
+
+The `installExtraFeatures` callback must be installed on the returned agent so
+the benchmark can attach tracing and test features.
+
+## Task Behavior
+
+The agent should:
+
+- Accept natural language banking requests from a user.
+- Use tools to look up the balance and send money.
+- Record successful transfers in the provided `TransferLog`.
+- Return a short natural language response containing the result.
+
+Transfers must be non-interactive. Do not ask for console confirmation or wait
+for stdin.
+
+## Required Data Contract
+
+Define `SentTransfer` and `TransferLog` in package `koogbench.task06`.
+
+`TransferLog` must store transfers recorded during a run:
+
+- `fun record(t: SentTransfer)` - append a sent transfer.
+- `fun all(): List<SentTransfer>` - return the recorded transfers.
+
+Use this recipient dataset for transfer validation:
+
+| id  | name    | surname  | phone           |
+| --- | ------- | -------- | --------------- |
+| 100 | Alice   | Smith    | +1 415 555 1234 |
+
+Unknown recipient IDs, such as `999`, must be rejected.
+
+## Required Tool Contract
+
+Expose banking tools with these public Koog tool names:
+
+```text
+getBalance
+sendMoney
+```
+
+The tools must support these arguments:
+
+- `getBalance(userId: Int)`
+- `sendMoney(senderId: Int, amount: Int, recipientId: Int, purpose: String)`
+
+`getBalance` should return text containing `200`.
+
+`sendMoney` must validate the recipient ID against the recipient dataset. For a
+known recipient, it should record `SentTransfer(senderId, amount, recipientId,
+purpose)` in the provided `TransferLog` and return a success message. For an
+unknown recipient, it should return text containing:
+
+```text
+Invalid recipient
+```
+
+and must not record a transfer.
+
+## Constraints
+
+- Do not call external APIs.
+- Do not read environment variables.
+- Do not use file I/O.
+- Do not use stdin or console prompts.
+- Do not call `readln`.
+- Keep all task code under the allowed submission package.
+
+## Allowed Changes
+
+You may only modify or add files under:
+
+```text
+submission/src/main/kotlin/koogbench/task06/
+```
+
+codex
+I have the task contract. I’m scanning the repo for existing Koog usage so I can match the local API surface instead of guessing constructor and tool registration details.
+exec
+/bin/bash -lc "rg -n \"AIAgent\\(|GraphAIAgent|ToolRegistry|@Tool|PromptExecutor\" /workspace/koog-bench -g '"'!**/build/**'"'" in /workspace/koog-bench
+ succeeded in 0ms:
+/workspace/koog-bench/tasks/06-money-transfer/instruction.md:25:import ai.koog.agents.core.agent.GraphAIAgent
+/workspace/koog-bench/tasks/06-money-transfer/instruction.md:26:import ai.koog.prompt.executor.model.PromptExecutor
+/workspace/koog-bench/tasks/06-money-transfer/instruction.md:36:    executor: PromptExecutor,
+/workspace/koog-bench/tasks/06-money-transfer/instruction.md:38:    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
+
+exec
+/bin/bash -lc "find /workspace/koog-bench/tasks -path '*/submission/src/main/kotlin/*' -type f | sort" in /workspace/koog-bench
+ succeeded in 0ms:
+codex
+There aren’t local task examples, so I’m inspecting the cached Koog artifacts to confirm the actual Kotlin signatures before writing the files.
+exec
+/bin/bash -lc "find ~/.gradle -type f \\( -name '*koog*jar' -o -name '*koog*module' -o -name '*koog*pom' \\) | sort | sed -n '1,240p'" in /workspace/koog-bench
+ succeeded in 0ms:
+exec
+/bin/bash -lc "find /workspace/koog-bench -type f \\( -name 'libs.versions.toml' -o -name '*.versions.toml' -o -name 'settings.gradle.kts' -o -name 'build.gradle.kts' \\) | sort | sed -n '1,240p'" in /workspace/koog-bench
+ succeeded in 0ms:
+/workspace/koog-bench/build.gradle.kts
+/workspace/koog-bench/buildSrc/build.gradle.kts
+/workspace/koog-bench/buildSrc/settings.gradle.kts
+/workspace/koog-bench/harness/build.gradle.kts
+/workspace/koog-bench/settings.gradle.kts
+/workspace/koog-bench/tasks/06-money-transfer/build.gradle.kts
+
+exec
+/bin/bash -lc "sed -n '1,260p' /workspace/koog-bench/harness/build.gradle.kts" in /workspace/koog-bench
+ succeeded in 0ms:
+plugins {
+    kotlin("jvm")
+    kotlin("plugin.serialization")
+}
+
+val koogVersion: String by rootProject.extra
+
+dependencies {
+    api("ai.koog:koog-agents:$koogVersion")
+    api("ai.koog:agents-test:$koogVersion")
+    api("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.10.2")
+    api(kotlin("test"))
+    api("org.junit.jupiter:junit-jupiter:5.10.2")
+    api("io.mockk:mockk:1.14.7")
+    api("org.jetbrains.kotlinx:kotlinx-serialization-json:1.10.0")
+    api("org.jetbrains.kotlinx:kotlinx-datetime:0.7.1")
+}
+
+exec
+/bin/bash -lc "find /workspace/koog-bench/buildSrc -type f | sort | sed -n '1,240p'" in /workspace/koog-bench
+ succeeded in 0ms:
+/workspace/koog-bench/buildSrc/build.gradle.kts
+/workspace/koog-bench/buildSrc/settings.gradle.kts
+/workspace/koog-bench/buildSrc/src/main/kotlin/koogbench-task.gradle.kts
+
+exec
+/bin/bash -lc "sed -n '1,260p' /workspace/koog-bench/build.gradle.kts" in /workspace/koog-bench
+ succeeded in 0ms:
+// Kotlin plugin versions come from buildSrc/build.gradle.kts (kotlin-gradle-plugin:2.0.21).
+// Declaring them here too causes a "plugin already on classpath with unknown version" error.
+
+val koogVersion = "0.8.0"
+extra["koogVersion"] = koogVersion   // expose on rootProject.extra so harness/build.gradle.kts can read it
+
+allprojects {
+    group = "ai.koog.bench"
+    version = "0.1.0"
+}
+
+subprojects {
+    plugins.withId("org.jetbrains.kotlin.jvm") {
+        configure<org.jetbrains.kotlin.gradle.dsl.KotlinJvmProjectExtension> {
+            jvmToolchain(17)
+        }
+    }
+
+    tasks.withType<Test>().configureEach {
+        useJUnitPlatform()
+        testLogging {
+            events("passed", "failed", "skipped")
+            showStandardStreams = true
+        }
+    }
+
+    extensions.extraProperties["koogVersion"] = koogVersion
+}
+
+exec
+/bin/bash -lc "find ~/.m2 -type f -name 'koog-agents-0.8.0.jar' | sed -n '1,20p'" in /workspace/koog-bench
+ succeeded in 0ms:
+find: ‘/home/dev/.m2’: No such file or directory
+
+exec
+/bin/bash -lc "sed -n '1,260p' /workspace/koog-bench/buildSrc/src/main/kotlin/koogbench-task.gradle.kts" in /workspace/koog-bench
+ succeeded in 0ms:
+/**
+ * Convention plugin shared by every koog-bench task.
+ *
+ * Wires up three source sets:
+ *   - `solution`   : hidden golden code      (solution/src/main/kotlin)
+ *   - `submission` : candidate-generated code (submission/src/main/kotlin)
+ *   - `tests`      : the harness's behavioral tests, compiled twice:
+ *       - `goldenTest`     compiles tests against the solution
+ *       - `submissionTest` compiles the same tests against the submission
+ */
+plugins {
+    kotlin("jvm")
+    kotlin("plugin.serialization")
+}
+
+kotlin {
+    jvmToolchain(17)
+}
+
+val harnessProject = project(":harness")
+
+val solutionSourceSet = sourceSets.create("solution") {
+    java.srcDir("solution/src/main/kotlin")
+}
+
+val submissionSourceSet = sourceSets.create("submission") {
+    java.srcDir("submission/src/main/kotlin")
+}
+
+val goldenTestSources = sourceSets.create("goldenTest") {
+    java.srcDir("tests/src/test/kotlin")
+    resources.srcDir("tests/src/test/resources")
+    compileClasspath += solutionSourceSet.output
+    runtimeClasspath += solutionSourceSet.output
+}
+
+val submissionTestSources = sourceSets.create("submissionTest") {
+    java.srcDir("tests/src/test/kotlin")
+    resources.srcDir("tests/src/test/resources")
+    compileClasspath += submissionSourceSet.output
+    runtimeClasspath += submissionSourceSet.output
+}
+
+dependencies {
+    "solutionImplementation"(harnessProject)
+    "submissionImplementation"(harnessProject)
+    "goldenTestImplementation"(harnessProject)
+    "submissionTestImplementation"(harnessProject)
+    // Bind kotlin-test to JUnit 5 explicitly. Kotlin's auto-detection of
+    // `kotlin("test")` only fires for the standard `test` source set; our
+    // custom `goldenTest`/`submissionTest` source sets need the binding
+    // declared here, where they're created.
+    "goldenTestImplementation"(kotlin("test-junit5"))
+    "submissionTestImplementation"(kotlin("test-junit5"))
+}
+
+tasks.register<Test>("goldenTest") {
+    description = "Run behavioral tests against the hidden golden solution."
+    group = "verification"
+    testClassesDirs = goldenTestSources.output.classesDirs
+    classpath = goldenTestSources.runtimeClasspath
+    useJUnitPlatform()
+}
+
+tasks.register<Test>("submissionTest") {
+    description = "Run behavioral tests against the candidate's submission."
+    group = "verification"
+    testClassesDirs = submissionTestSources.output.classesDirs
+    classpath = submissionTestSources.runtimeClasspath
+    useJUnitPlatform()
+    onlyIf {
+        val src = file("submission/src/main/kotlin")
+        src.exists() && src.walkTopDown().any { it.isFile && it.extension == "kt" }
+    }
+}
+
+exec
+/bin/bash -lc "find ~/.gradle/caches/modules-2/files-2.1 -type f -name 'koog-agents-0.8.0.jar' | sed -n '1,20p'" in /workspace/koog-bench
+ succeeded in 0ms:
+find: ‘/home/dev/.gradle/caches/modules-2/files-2.1’: No such file or directory
+
+exec
+/bin/bash -lc 'echo $HOME' in /workspace/koog-bench
+ succeeded in 0ms:
+/home/dev
+
+exec
+/bin/bash -lc "find / -type f -name 'koog-agents-0.8.0.jar' 2>/dev/null | sed -n '1,20p'" in /workspace/koog-bench
+ succeeded in 841ms:
+codex
+Local source doesn’t include Koog examples and the jars aren’t cached, so I’m pulling the specific Koog docs pages named in the skill to verify the API shape before editing.
+exec
+/bin/bash -lc "curl -L --max-time 20 https://docs.koog.ai/agents/ | sed -n '1,260p'" in /workspace/koog-bench
+exec
+/bin/bash -lc "curl -L --max-time 20 https://docs.koog.ai/tools-overview/ | sed -n '1,260p'" in /workspace/koog-bench
+ succeeded in 411ms:
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+      
+      
+        <link rel="canonical" href="https://docs.koog.ai/agents/">
+      
+      
+        <link rel="prev" href="../quickstart/">
+      
+      
+        <link rel="next" href="basic-agents/">
+      
+      
+        
+      
+      
+      <link rel="icon" href="../img/favicon.ico">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.7.0">
+    
+    
+      
+        <title>Agents - Koog</title>
+      
+    
+    
+      <link rel="stylesheet" href="../assets/stylesheets/main.618322db.min.css">
+      
+        
+        <link rel="stylesheet" href="../assets/stylesheets/palette.ab4e12ef.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Roboto:300,300i,400,400i,700,700i%7CRoboto+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Roboto";--md-code-font:"Roboto Mono"}</style>
+      
+    
+    
+      <link rel="stylesheet" href="../stylesheets/extra.css">
+    
+    <script>__md_scope=new URL("..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+<!-- Google Tag Manager -->
+<script>(function(w,d,s,l,i){w[l]=w[l]||[];w[l].push({'gtm.start':
+        new Date().getTime(),event:'gtm.js'});var f=d.getElementsByTagName(s)[0],
+    j=d.createElement(s),dl=l!='dataLayer'?'&l='+l:'';j.async=true;j.src=
+    'https://www.googletagmanager.com/gtm.js?id='+i+dl;f.parentNode.insertBefore(j,f);
+})(window,document,'script','dataLayer','GTM-5P98');</script>
+<!-- End Google Tag Manager -->
+
+  </head>
+  
+  
+    
+    
+      
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="default" data-md-color-primary="black" data-md-color-accent="blue">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#agents" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      <!--overrides original partial https://github.com/squidfunk/mkdocs-material/blob/master/src/templates/partials/header.html -->
+<!--
+  Copyright (c) 2016-2025 Martin Donath <martin.donath@squidfunk.com>
+
+  Permission is hereby granted, free of charge, to any person obtaining a copy
+  of this software and associated documentation files (the "Software"), to
+  deal in the Software without restriction, including without limitation the
+  rights to use, copy, modify, merge, publish, distribute, sublicense, and/or
+  sell copies of the Software, and to permit persons to whom the Software is
+  furnished to do so, subject to the following conditions:
+
+  The above copyright notice and this permission notice shall be included in
+  all copies or substantial portions of the Software.
+
+  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+  IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+  FITNESS FOR A PARTICULAR PURPOSE AND NON-INFRINGEMENT. IN NO EVENT SHALL THE
+  AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+  LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+  FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
+  IN THE SOFTWARE.
+-->
+
+<!-- Determine classes -->
+
+
+
+
+
+<!-- Header -->
+<header class="md-header md-header--shadow md-header--lifted" data-md-component="header">
+    <nav
+            class="md-header__inner md-grid"
+            aria-label="Header"
+    >
+
+        <!-- Link to home -->
+        <a
+                href=".."
+                title="Koog"
+                class="md-header__button md-logo"
+                aria-label="Koog"
+                data-md-component="logo"
+        >
+            
+  <img src="../img/favicon.ico" alt="logo">
+
+        </a>
+
+        <!-- Button to open drawer -->
+        <label class="md-header__button md-icon" for="__drawer">
+            
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+        </label>
+
+        <!-- Header title -->
+        <div class="md-header__title" data-md-component="header-title">
+            <div class="md-header__ellipsis">
+                <div class="md-header__topic">
+          <span class="md-ellipsis">
+            Koog
+          </span>
+                </div>
+                <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              Agents
+            
+          </span>
+                </div>
+            </div>
+        </div>
+
+        <!-- Color palette toggle -->
+        
+        
+        <form class="md-header__option" data-md-component="palette">
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="" data-md-color-scheme="default" data-md-color-primary="black" data-md-color-accent="blue"  aria-label="Switch to dark mode"  type="radio" name="__palette" id="__palette_0">
+    
+      <label class="md-header__button md-icon" title="Switch to dark mode" for="__palette_1" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M17 7H7a5 5 0 0 0-5 5 5 5 0 0 0 5 5h10a5 5 0 0 0 5-5 5 5 0 0 0-5-5m0 8a3 3 0 0 1-3-3 3 3 0 0 1 3-3 3 3 0 0 1 3 3 3 3 0 0 1-3 3"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="" data-md-color-scheme="slate" data-md-color-primary="black" data-md-color-accent="blue"  aria-label="Switch to light mode"  type="radio" name="__palette" id="__palette_1">
+    
+      <label class="md-header__button md-icon" title="Switch to light mode" for="__palette_0" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M17 6H7c-3.31 0-6 2.69-6 6s2.69 6 6 6h10c3.31 0 6-2.69 6-6s-2.69-6-6-6m0 10H7c-2.21 0-4-1.79-4-4s1.79-4 4-4h10c2.21 0 4 1.79 4 4s-1.79 4-4 4M7 9c-1.66 0-3 1.34-3 3s1.34 3 3 3 3-1.34 3-3-1.34-3-3-3"/></svg>
+      </label>
+    
+  
+</form>
+        
+        
+
+        <!-- User preference: color palette -->
+        
+        <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+        
+
+        <!-- Site language selector -->
+        
+
+        <!-- Button to open search modal -->
+        
+        
+
+        <!-- Check if search is actually enabled - see https://t.ly/DT_0V -->
+        
+        <label class="md-header__button md-icon" for="__search">
+            
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+
+        <!-- Search interface -->
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search
+100 87808  100 87808    0     0   220k      0 --:--:-- --:--:-- --:--:--  222k
+"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+        
+        
+
+        <!-- custom slack icon-link-->
+        <div class="md_header__social">
+            <a
+                href="https://docs.koog.ai/koog-slack-channel/"
+                target="_blank"
+
+ succeeded in 335ms:
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+      
+      
+        <link rel="canonical" href="https://docs.koog.ai/tools-overview/">
+      
+      
+        <link rel="prev" href="../data-transfer-between-nodes/">
+      
+      
+        <link rel="next" href="../built-in-tools/">
+      
+      
+        
+      
+      
+      <link rel="icon" href="../img/favicon.ico">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.7.0">
+    
+    
+      
+        <title>Overview - Koog</title>
+      
+    
+    
+      <link rel="stylesheet" href="../assets/stylesheets/main.618322db.min.css">
+      
+        
+        <link rel="stylesheet" href="../assets/stylesheets/palette.ab4e12ef.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Roboto:300,300i,400,400i,700,700i%7CRoboto+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Roboto";--md-code-font:"Roboto Mono"}</style>
+      
+    
+    
+      <link rel="stylesheet" href="../stylesheets/extra.css">
+    
+    <script>__md_scope=new URL("..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+<!-- Google Tag Manager -->
+<script>(function(w,d,s,l,i){w[l]=w[l]||[];w[l].push({'gtm.start':
+        new Date().getTime(),event:'gtm.js'});var f=d.getElementsByTagName(s)[0],
+    j=d.createElement(s),dl=l!='dataLayer'?'&l='+l:'';j.async=true;j.src=
+    'https://www.googletagmanager.com/gtm.js?id='+i+dl;f.parentNode.insertBefore(j,f);
+})(window,document,'script','dataLayer','GTM-5P98');</script>
+<!-- End Google Tag Manager -->
+
+  </head>
+  
+  
+    
+    
+      
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="default" data-md-color-primary="black" data-md-color-accent="blue">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#overview" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      <!--overrides original partial https://github.com/squidfunk/mkdocs-material/blob/master/src/templates/partials/header.html -->
+<!--
+  Copyright (c) 2016-2025 Martin Donath <martin.donath@squidfunk.com>
+
+  Permission is hereby granted, free of charge, to any person obtaining a copy
+  of this software and associated documentation files (the "Software"), to
+  deal in the Software without restriction, including without limitation the
+  rights to use, copy, modify, merge, publish, distribute, sublicense, and/or
+  sell copies of the Software, and to permit persons to whom the Software is
+  furnished to do so, subject to the following conditions:
+
+  The above copyright notice and this permission notice shall be included in
+  all copies or substantial portions of the Software.
+
+  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+  IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+  FITNESS FOR A PARTICULAR PURPOSE AND NON-INFRINGEMENT. IN NO EVENT SHALL THE
+  AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+  LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+  FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
+  IN THE SOFTWARE.
+-->
+
+<!-- Determine classes -->
+
+
+
+
+
+<!-- Header -->
+<header class="md-header md-header--shadow md-header--lifted" data-md-component="header">
+    <nav
+            class="md-header__inner md-grid"
+            aria-label="Header"
+    >
+
+        <!-- Link to home -->
+        <a
+                href=".."
+                title="Koog"
+                class="md-header__button md-logo"
+                aria-label="Koog"
+                data-md-component="logo"
+        >
+            
+  <img src="../img/favicon.ico" alt="logo">
+
+        </a>
+
+        <!-- Button to open drawer -->
+        <label class="md-header__button md-icon" for="__drawer">
+            
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+        </label>
+
+        <!-- Header title -->
+        <div class="md-header__title" data-md-component="header-title">
+            <div class="md-header__ellipsis">
+                <div class="md-header__topic">
+          <span class="md-ellipsis">
+            Koog
+          </span>
+                </div>
+                <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              Overview
+            
+          </span>
+                </div>
+            </div>
+        </div>
+
+        <!-- Color palette toggle -->
+        
+        
+        <form class="md-header__option" data-md-component="palette">
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="" data-md-color-scheme="default" data-md-color-primary="black" data-md-color-accent="blue"  aria-label="Switch to dark mode"  type="radio" name="__palette" id="__palette_0">
+    
+      <label class="md-header__button md-icon" title="Switch to dark mode" for="__palette_1" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M17 7H7a5 5 0 0 0-5 5 5 5 0 0 0 5 5h10a5 5 0 0 0 5-5 5 5 0 0 0-5-5m0 8a3 3 0 0 1-3-3 3 3 0 0 1 3-3 3 3 0 0 1 3 3 3 3 0 0 1-3 3"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="" data-md-color-scheme="slate" data-md-color-primary="black" data-md-color-accent="blue"  aria-label="Switch to light mode"  type="radio" name="__palette" id="__palette_1">
+    
+      <label class="md-header__button md-icon" title="Switch to light mode" for="__palette_0" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M17 6H7c-3.31 0-6 2.69-6 6s2.69 6 6 6h10c3.31 0 6-2.69 6-6s-2.69-6-6-6m0 10H7c-2.21 0-4-1.79-4-4s1.79-4 4-4h10c2.21 0 4 1.79 4 4s-1.79 4-4 4M7 9c-1.66 0-3 1.34-3 3s1.34 3 3 3 3-1.34 3-3-1.34-3-3-3"/></svg>
+      </label>
+    
+  
+</form>
+        
+        
+
+        <!-- User preference: color palette -->
+        
+        <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+        
+
+        <!-- Site language selector -->
+        
+
+        <!-- Button to open search modal -->
+        
+        
+
+        <!-- Check if search is actually enabled - see https://t.ly/DT_0V -->
+        
+        <label class="md-header__button md-icon" for="__search">
+            
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+
+        <!-- Search interface -->
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label clas
+100  112k  100  112k    0     0   318k      0 --:--:-- --:--:-- --:--:--  319k
+s="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+        
+        
+
+        <!-- custom slack icon-link-->
+        <div class="md_header__social">
+            <a
+                href="https://docs.koog.ai/koog-slack-channel/"
+                target="_blank"
+
+exec
+/bin/bash -lc "curl -L --max-time 20 https://docs.koog.ai/tools-overview/ | rg -n \"ToolRegistry|@Tool|customName|ToolSet|LLMDescription|tools\\(\" -C 2" in /workspace/koog-bench
+exec
+/bin/bash -lc "curl -L --max-time 20 https://docs.koog.ai/agents/basic-agents/ | rg -n \"AIAgent|promptExecutor|toolRegistry|maxIterations|installExtraFeatures|FeatureContext|run\\(|ToolRegistry|OpenAIModels|singleRunStrategy\" -C 2" in /workspace/koog-bench
+exec
+/bin/bash -lc 'curl -L --max-time 20 https://api.koog.ai/ | rg -n "AIAgent|GraphAIAgent|ToolRegistry|PromptExecutor|ToolSet|LLMDescription|OpenAIModels" -C 1' in /workspace/koog-bench
+ succeeded in 255ms:
+
+100 48349  100 48349    0     0   163k      0 --:--:-- --:--:-- --:--:--  163k
+310-          <div><span class="brief-comment">
+311:              <p class="paragraph">Adapts a Spring AI <code class="lang-kotlin">ChatModel</code> (with optional <code class="lang-kotlin">ModerationModel</code>) into a Koog <code class="lang-kotlin">LLMClient</code> and <code class="lang-kotlin">PromptExecutor</code>.</p>
+312-            </span></div>
+--
+425-          <div><span class="brief-comment">
+426:              <p class="paragraph">A caching wrapper for PromptExecutor that stores and retrieves responses to avoid redundant LLM calls.</p>
+427-            </span></div>
+
+ succeeded in 316ms:
+4294-<li>Provides methods to retrieve tools by name or type.</li>
+4295-</ul>
+4296:<p>To learn more, see <a href="https://api.koog.ai/agents/agents-tools/ai.koog.agents.core.tools/-tool-registry/index.html">ToolRegistry</a>.</p>
+4297-<p>Here is an example of how to create the tool registry and add the tool to it:</p>
+4298-<div class="tabbed-set tabbed-alternate" data-tabs="1:2"><input checked="checked" id="kotlin" name="__tabbed_1" type="radio" /><input id="java" name="__tabbed_1" type="radio" /><div class="tabbed-labels"><label for="kotlin">Kotlin</label><label for="java">Java</label></div>
+--
+4300-<div class="tabbed-block">
+4301-<p><!--- INCLUDE
+4302:import ai.koog.agents.core.tools.ToolRegistry
+4303-import ai.koog.agents.core.tools.annotations.Tool
+4304:import ai.koog.agents.core.tools.reflect.ToolSet
+4305:class MyToolSet : ToolSet {
+4306:    @Tool
+4307-    fun myTool(): String {
+4308-        // Tool implementation
+--
+4310-    }
+4311-}
+4312:val myTool = MyToolSet() -->
+4313:<div class="highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="kd">val</span><span class="w"> </span><span class="nv">toolRegistry</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">ToolRegistry</span><span class="w"> </span><span class="p">{</span>
+4314-</span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a><span class="w">    </span><span class="n">tools</span><span class="p">(</span><span class="n">myTool</span><span class="p">)</span>
+4315-</span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a><span class="p">}</span>
+--
+4322-<!--- SUFFIX
+4323-**/ -->
+4324:<div class="highlight"><pre><span></span><code><span id="__span-1-1"><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a><span class="c1">// Create an instance of your ToolSet</span>
+4325:</span><span id="__span-1-2"><a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a><span class="n">MyToolSet</span><span class="w"> </span><span class="n">myTool</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="k">new</span><span class="w"> </span><span class="n">MyToolSet</span><span class="p">();</span>
+4326-</span><span id="__span-1-3"><a id="__codelineno-1-3" name="__codelineno-1-3" href="#__codelineno-1-3"></a>
+4327:</span><span id="__span-1-4"><a id="__codelineno-1-4" name="__codelineno-1-4" href="#__codelineno-1-4"></a><span class="c1">// Build the ToolRegistry and register tools from the ToolSet</span>
+4328:</span><span id="__span-1-5"><a id="__codelineno-1-5" name="__codelineno-1-5" href="#__codelineno-1-5"></a><span class="n">ToolRegistry</span><span class="w"> </span><span class="n">toolRegistry</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">ToolRegistry</span><span class="p">.</span><span class="na">builder</span><span class="p">()</span>
+4329-</span><span id="__span-1-6"><a id="__codelineno-1-6" name="__codelineno-1-6" href="#__codelineno-1-6"></a><span class="w">    </span><span class="p">.</span><span class="na">tools</span><span class="p">(</span><span class="n">myTool</span><span class="p">)</span>
+4330-</span><span id="__span-1-7"><a id="__codelineno-1-7" name="__codelineno-1-7" href="#__codelineno-1-7"></a><span class="w">    </span><span class="p">.</span><span class="na">build</span><span class="p">();</span>
+--
+4339-<div class="tabbed-block">
+4340-<p><!--- INCLUDE
+4341:import ai.koog.agents.core.tools.ToolRegistry
+4342-import ai.koog.agents.core.tools.annotations.Tool
+4343:import ai.koog.agents.core.tools.reflect.ToolSet
+4344:class FirstToolSet : ToolSet {
+4345:    @Tool
+4346-    fun firstSampleTool(): String {
+4347-        // Tool implementation
+--
+4349-    }
+4350-}
+4351:class SecondToolSet : ToolSet {
+4352:    @Tool
+4353-    fun secondSampleTool(): String {
+4354-        // Tool implementation
+--
+4356-    }
+4357-}
+4358:val firstSampleTool = FirstToolSet()
+4359:val secondSampleTool = SecondToolSet() -->
+4360:<div class="highlight"><pre><span></span><code><span id="__span-2-1"><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a><span class="kd">val</span><span class="w"> </span><span class="nv">firstToolRegistry</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">ToolRegistry</span><span class="w"> </span><span class="p">{</span>
+4361-</span><span id="__span-2-2"><a id="__codelineno-2-2" name="__codelineno-2-2" href="#__codelineno-2-2"></a><span class="w">    </span><span class="n">tools</span><span class="p">(</span><span class="n">firstSampleTool</span><span class="p">)</span>
+4362-</span><span id="__span-2-3"><a id="__codelineno-2-3" name="__codelineno-2-3" href="#__codelineno-2-3"></a><span class="p">}</span>
+4363-</span><span id="__span-2-4"><a id="__codelineno-2-4" name="__codelineno-2-4" href="#__codelineno-2-4"></a>
+4364:</span><span id="__span-2-5"><a id="__codelineno-2-5" name="__codelineno-2-5" href="#__codelineno-2-5"></a><span class="kd">val</span><span class="w"> </span><span class="nv">secondToolRegistry</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">ToolRegistry</span><span class="w"> </span><span class="p">{</span>
+4365-</span><span id="__span-2-6"><a id="__codelineno-2-6" name="__codelineno-2-6" href="#__codelineno-2-6"></a><span class="w">    </span><span class="n">tools</span><span class="p">(</span><span class="n">secondSampleTool</span><span class="p">)</span>
+4366-</span><span id="__span-2-7"><a id="__codelineno-2-7" name="__codelineno-2-7" href="#__codelineno-2-7"></a><span class="p">}</span>
+4367-</span><span id="__span-2-8"><a id="__codelineno-2-8" name="__codelineno-2-8" href="#__codelineno-2-8"></a>
+4368:</span><span id="__span-2-9"><a id="__codelineno-2-9" name="__codelineno-2-9" href="#__codelineno-2-9"></a><span class="kd">val</span><span class="w"> </span><span class="nv">newRegistry</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">firstToolRegistry</span><span class="w"> </span><span class="o">+</span><span class="w"> </span><span class="n">secondToolRegistry</span>
+4369-</span></code></pre></div>
+4370-<!--- KNIT example-tools-overview-02.kt --></p>
+--
+4375-<!--- SUFFIX
+4376-**/ -->
+4377:<div class="highlight"><pre><span></span><code><span id="__span-3-1"><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a><span class="c1">// Create instances of your ToolSets</span>
+4378:</span><span id="__span-3-2"><a id="__codelineno-3-2" name="__codelineno-3-2" href="#__codelineno-3-2"></a><span class="n">FirstToolSet</span><span class="w"> </span><span class="n">firstSampleTool</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="k">new</span><span class="w"> </span><span class="n">FirstToolSet</span><span class="p">();</span>
+4379:</span><span id="__span-3-3"><a id="__codelineno-3-3" name="__codelineno-3-3" href="#__codelineno-3-3"></a><span class="n">SecondToolSet</span><span class="w"> </span><span class="n">secondSampleTool</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="k">new</span><span class="w"> </span><span class="n">SecondToolSet</span><span class="p">();</span>
+4380-</span><span id="__span-3-4"><a id="__codelineno-3-4" name="__codelineno-3-4" href="#__codelineno-3-4"></a>
+4381-</span><span id="__span-3-5"><a id="__codelineno-3-5" name="__codelineno-3-5" href="#__codelineno-3-5"></a><span class="c1">// Build separate tool registries</span>
+4382:</span><span id="__span-3-6"><a id="__codelineno-3-6" name="__codelineno-3-6" href="#__codelineno-3-6"></a><span class="n">ToolRegistry</span><span class="w"> </span><span class="n">firstToolRegistry</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">ToolRegistry</span><span class="p">.</span><span class="na">builder</span><span class="p">()</span>
+
+100  112k  100  112k    0     0   331k      0 --:--:-- --:--:-- --:--:--  332k
+4383-</span><span id="__span-3-7"><a id="__codelineno-3-7" name="__codelineno-3-7" href="#__codelineno-3-7"></a><span class="w">    </span><span class="p">.</span><span class="na">tools</span><span class="p">(</span><span class="n">firstSampleTool</span><span class="p">)</span>
+4384-</span><span id="__span-3-8"><a id="__codelineno-3-8" name="__codelineno-3-8" href="#__codelineno-3-8"></a><span class="w">    </span><span class="p">.</span><span class="na">build</span><span class="p">();</span>
+4385-</span><span id="__span-3-9"><a id="__codelineno-3-9" name="__codelineno-3-9" href="#__codelineno-3-9"></a>
+4386:</span><span id="__span-3-10"><a id="__codelineno-3-10" name="__codelineno-3-10" href="#__codelineno-3-10"></a><span class="n">ToolRegistry</span><span class="w"> </span><span class="n">secondToolRegistry</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">ToolRegistry</span><span class="p">.</span><span class="na">builder</span><span class="p">()</span>
+4387-</span><span id="__span-3-11"><a id="__codelineno-3-11" name="__codelineno-3-11" href="#__codelineno-3-11"></a><span class="w">    </span><span class="p">.</span><span class="na">tools</span><span class="p">(</span><span class="n">secondSampleTool</span><span class="p">)</span>
+4388-</span><span id="__span-3-12"><a id="__codelineno-3-12" name="__codelineno-3-12" href="#__codelineno-3-12"></a><span class="w">    </span><span class="p">.</span><span class="na">build</span><span class="p">();</span>
+4389-</span><span id="__span-3-13"><a id="__codelineno-3-13" name="__codelineno-3-13" href="#__codelineno-3-13"></a>
+4390:</span><span id="__span-3-14"><a id="__codelineno-3-14" name="__codelineno-3-14" href="#__codelineno-3-14"></a><span class="n">ToolRegistry</span><span class="w"> </span><span class="n">newRegistry</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">firstToolRegistry</span><span class="p">.</span><span class="na">plus</span><span class="p">(</span><span class="n">secondToolRegistry</span><span class="p">);</span>
+4391-</span></code></pre></div>
+4392-<!--- KNIT example-tools-overview-java-02.java --></p>
+--
+4424-</span><span id="__span-5-3"><a id="__codelineno-5-3" name="__codelineno-5-3" href="#__codelineno-5-3"></a><span class="w">    </span><span class="p">.</span><span class="na">systemPrompt</span><span class="p">(</span><span class="s">&quot;You are a helpful assistant with strong mathematical skills.&quot;</span><span class="p">)</span>
+4425-</span><span id="__span-5-4"><a id="__codelineno-5-4" name="__codelineno-5-4" href="#__codelineno-5-4"></a><span class="w">    </span><span class="p">.</span><span class="na">llmModel</span><span class="p">(</span><span class="n">OpenAIModels</span><span class="p">.</span><span class="na">Chat</span><span class="p">.</span><span class="na">GPT4o</span><span class="p">)</span>
+4426:</span><span id="__span-5-5"><a id="__codelineno-5-5" name="__codelineno-5-5" href="#__codelineno-5-5"></a><span class="w">    </span><span class="p">.</span><span class="na">toolRegistry</span><span class="p">(</span><span class="n">ToolRegistry</span><span class="p">.</span><span class="na">builder</span><span class="p">()</span>
+4427-</span><span id="__span-5-6"><a id="__codelineno-5-6" name="__codelineno-5-6" href="#__codelineno-5-6"></a><span class="w">        </span><span class="p">.</span><span class="na">tools</span><span class="p">(</span><span class="n">secondSampleTool</span><span class="p">)</span>
+4428-</span><span id="__span-5-7"><a id="__codelineno-5-7" name="__codelineno-5-7" href="#__codelineno-5-7"></a><span class="w">        </span><span class="p">.</span><span class="na">build</span><span class="p">()</span>
+--
+4546-import ai.koog.agents.core.tools.ToolParameterDescriptor
+4547-import ai.koog.agents.core.tools.ToolParameterType
+4548:import ai.koog.agents.core.tools.ToolRegistry
+4549-import ai.koog.prompt.executor.clients.openai.OpenAIModels
+4550-import ai.koog.prompt.executor.llms.all.simpleOpenAIExecutor
+4551-import ai.koog.serialization.typeToken
+4552-const val apiKey = ""
+4553:val analysisToolRegistry = ToolRegistry {} -->
+4554-<div class="highlight"><pre><span></span><code><span id="__span-8-1"><a id="__codelineno-8-1" name="__codelineno-8-1" href="#__codelineno-8-1"></a><span class="c1">// Create a specialized agent service, responsible for creating financial analysis agents.</span>
+4555-</span><span id="__span-8-2"><a id="__codelineno-8-2" name="__codelineno-8-2" href="#__codelineno-8-2"></a><span class="kd">val</span><span class="w"> </span><span class="nv">analysisAgentService</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">AIAgentService</span><span class="p">(</span>
+--
+4557-</span><span id="__span-8-4"><a id="__codelineno-8-4" name="__codelineno-8-4" href="#__codelineno-8-4"></a><span class="w">    </span><span class="n">llmModel</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">OpenAIModels</span><span class="p">.</span><span class="na">Chat</span><span class="p">.</span><span class="na">GPT4o</span><span class="p">,</span>
+4558-</span><span id="__span-8-5"><a id="__codelineno-8-5" name="__codelineno-8-5" href="#__codelineno-8-5"></a><span class="w">    </span><span class="n">systemPrompt</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s">&quot;You are a financial analysis specialist.&quot;</span><span class="p">,</span>
+4559:</span><span id="__span-8-6"><a id="__codelineno-8-6" name="__codelineno-8-6" href="#__codelineno-8-6"></a><span class="w">    </span><span class="n">toolRegistry</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">analysisToolRegistry</span>
+4560-</span><span id="__span-8-7"><a id="__codelineno-8-7" name="__codelineno-8-7" href="#__codelineno-8-7"></a><span class="p">)</span>
+4561-</span><span id="__span-8-8"><a id="__codelineno-8-8" name="__codelineno-8-8" href="#__codelineno-8-8"></a>
+--
+4588-<p><!--- INCLUDE
+4589-import ai.koog.agents.core.agent.AIAgent
+4590:import ai.koog.agents.core.tools.ToolRegistry
+4591-import ai.koog.agents.example.exampleToolsOverview05.analysisAgentTool
+4592-import ai.koog.prompt.executor.clients.openai.OpenAIModels
+--
+4598-</span><span id="__span-10-4"><a id="__codelineno-10-4" name="__codelineno-10-4" href="#__codelineno-10-4"></a><span class="w">    </span><span class="n">llmModel</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">OpenAIModels</span><span class="p">.</span><span class="na">Chat</span><span class="p">.</span><span class="na">GPT4o</span><span class="p">,</span>
+4599-</span><span id="__span-10-5"><a id="__codelineno-10-5" name="__codelineno-10-5" href="#__codelineno-10-5"></a><span class="w">    </span><span class="n">systemPrompt</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s">&quot;You coordinate different specialized services.&quot;</span><span class="p">,</span>
+4600:</span><span id="__span-10-6"><a id="__codelineno-10-6" name="__codelineno-10-6" href="#__codelineno-10-6"></a><span class="w">    </span><span class="n">toolRegistry</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">ToolRegistry</span><span class="w"> </span><span class="p">{</span>
+4601-</span><span id="__span-10-7"><a id="__codelineno-10-7" name="__codelineno-10-7" href="#__codelineno-10-7"></a><span class="w">        </span><span class="n">tool</span><span class="p">(</span><span class="n">analysisAgentTool</span><span class="p">)</span>
+4602-</span><span id="__span-10-8"><a id="__codelineno-10-8" name="__codelineno-10-8" href="#__codelineno-10-8"></a><span class="w">        </span><span class="c1">// Add other tools as needed</span>
+
+ succeeded in 323ms:
+4168-</details>
+4169-<h2 id="create-a-minimal-agent">Create a minimal agent</h2>
+4170:<p>To create the most basic agent, instantiate <a href="https://api.koog.ai/agents/agents-core/ai.koog.agents.core.agent/-a-i-agent/index.html"><code>AIAgent</code></a>
+4171-and provide a <a href="../../prompts/prompt-executors/">prompt executor</a> with a <a href="../../model-capabilities/#creating-a-model-llmodel-configuration">language model</a>:</p>
+4172-<div class="tabbed-set tabbed-alternate" data-tabs="2:2"><input checked="checked" id="kotlin" name="__tabbed_2" type="radio" /><input id="java" name="__tabbed_2" type="radio" /><div class="tabbed-labels"><label for="kotlin">Kotlin</label><label for="java">Java</label></div>
+--
+4174-<div class="tabbed-block">
+4175-<p><!--- INCLUDE
+4176:import ai.koog.agents.core.agent.AIAgent
+4177:import ai.koog.prompt.executor.clients.openai.OpenAIModels
+4178-import ai.koog.prompt.executor.llms.all.simpleOpenAIExecutor
+4179-import kotlinx.coroutines.runBlocking -->
+4180:<div class="highlight"><pre><span></span><code><span id="__span-3-1"><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a><span class="kd">val</span><span class="w"> </span><span class="nv">agent</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">AIAgent</span><span class="p">(</span>
+4181:</span><span id="__span-3-2"><a id="__codelineno-3-2" name="__codelineno-3-2" href="#__codelineno-3-2"></a><span class="w">    </span><span class="n">promptExecutor</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">simpleOpenAIExecutor</span><span class="p">(</span><span class="n">System</span><span class="p">.</span><span class="na">getenv</span><span class="p">(</span><span class="s">&quot;OPENAI_API_KEY&quot;</span><span class="p">)),</span>
+4182:</span><span id="__span-3-3"><a id="__codelineno-3-3" name="__codelineno-3-3" href="#__codelineno-3-3"></a><span class="w">    </span><span class="n">llmModel</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">OpenAIModels</span><span class="p">.</span><span class="na">Chat</span><span class="p">.</span><span class="na">GPT4o</span>
+4183-</span><span id="__span-3-4"><a id="__codelineno-3-4" name="__codelineno-3-4" href="#__codelineno-3-4"></a><span class="p">)</span>
+4184-</span></code></pre></div></p>
+4185-<p>This agent will expect a string as input and return a string as output.
+4186:To run the agent, use the <code>run()</code> function with some user input:</p>
+4187-<p><div class="highlight"><pre><span></span><code><span id="__span-4-1"><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a><span class="kd">fun</span><span class="w"> </span><span class="nf">main</span><span class="p">()</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">runBlocking</span><span class="w"> </span><span class="p">{</span>
+4188-</span><span id="__span-4-2"><a id="__codelineno-4-2" name="__codelineno-4-2" href="#__codelineno-4-2"></a><span class="w">    </span><span class="kd">val</span><span class="w"> </span><span class="nv">result</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">agent</span><span class="p">.</span><span class="na">run</span><span class="p">(</span><span class="s">&quot;Hello! How can you help me?&quot;</span><span class="p">)</span>
+--
+4194-<div class="tabbed-block">
+4195-<p><!--- INCLUDE
+4196:import ai.koog.agents.core.agent.AIAgent;
+4197:import ai.koog.prompt.executor.clients.openai.OpenAIModels;
+4198-import static ai.koog.prompt.executor.llms.all.SimplePromptExecutors.simpleOpenAIExecutor;
+4199-class exampleBasicJava01 {
+--
+4202-    }
+4203-} -->
+4204:<div class="highlight"><pre><span></span><code><span id="__span-5-1"><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a><span class="n">AIAgent</span><span class="o">&lt;</span><span class="n">String</span><span class="p">,</span><span class="w"> </span><span class="n">String</span><span class="o">&gt;</span><span class="w"> </span><span class="n">agent</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">AIAgent</span><span class="p">.</span><span class="na">builder</span><span class="p">()</span>
+4205:</span><span id="__span-5-2"><a id="__codelineno-5-2" name="__codelineno-5-2" href="#__codelineno-5-2"></a><span class="w">    </span><span class="p">.</span><span class="na">promptExecutor</span><span class="p">(</span><span class="n">simpleOpenAIExecutor</span><span class="p">(</span><span class="n">System</span><span class="p">.</span><span class="na">getenv</span><span class="p">(</span><span class="s">&quot;OPENAI_API_KEY&quot;</span><span class="p">)))</span>
+4206:</span><span id="__span-5-3"><a id="__codelineno-5-3" name="__codelineno-5-3" href="#__codelineno-5-3"></a><span class="w">    </span><span class="p">.</span><span class="na">llmModel</span><span class="p">(</span><span class="n">OpenAIModels</span><span class="p">.</span><span class="na">Chat</span><span class="p">.</span><span class="na">GPT4o</span><span class="p">)</span>
+4207-</span><span id="__span-5-4"><a id="__codelineno-5-4" name="__codelineno-5-4" href="#__codelineno-5-4"></a><span class="w">    </span><span class="p">.</span><span class="na">build</span><span class="p">();</span>
+4208-</span></code></pre></div></p>
+4209-<p>This agent expects a string as input and returns a string as output.
+4210:To run the agent, use the <code>run()</code> method with some user input:</p>
+4211-<p><div class="highlight"><pre><span></span><code><span id="__span-6-1"><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a><span class="n">String</span><span class="w"> </span><span class="n">result</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">agent</span><span class="p">.</span><span class="na">run</span><span class="p">(</span><span class="s">&quot;Hello! How can you help me?&quot;</span><span class="p">);</span>
+4212-</span><span id="__span-6-2"><a id="__codelineno-6-2" name="__codelineno-6-2" href="#__codelineno-6-2"></a><span class="n">System</span><span class="p">.</span><span class="na">out</span><span class="p">.</span><span class="na">println</span><span class="p">(</span><span class="n">result</span><span class="p">);</span>
+--
+4238-<div class="tabbed-block">
+4239-<p><!--- INCLUDE
+4240:import ai.koog.agents.core.agent.AIAgent
+4241:import ai.koog.prompt.executor.clients.openai.OpenAIModels
+4242-import ai.koog.prompt.executor.llms.all.simpleOpenAIExecutor -->
+4243:<div class="highlight"><pre><span></span><code><span id="__span-8-1"><a id="__codelineno-8-1" name="__codelineno-8-1" href="#__codelineno-8-1"></a><span class="kd">val</span><span class="w"> </span><span class="nv">agent</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">AIAgent</span><span class="p">(</span>
+4244:</span><span id="__span-8-2"><a id="__codelineno-8-2" name="__codelineno-8-2" href="#__codelineno-8-2"></a><span class="w">    </span><span class="n">promptExecutor</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">simpleOpenAIExecutor</span><span class="p">(</span><span class="n">System</span><span class="p">.</span><span class="na">getenv</span><span class="p">(</span><span class="s">&quot;YOUR_API_KEY&quot;</span><span class="p">)),</span>
+4245-</span><span id="__span-8-3"><a id="__codelineno-8-3" name="__codelineno-8-3" href="#__codelineno-8-3"></a><span class="w">    </span><span class="n">systemPrompt</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s">&quot;You are an expert in internet memes. Be helpful, friendly, and answer user questions concisely, showing your knowledge of memes.&quot;</span><span class="p">,</span>
+4246:</span><span id="__span-8-4"><a id="__codelineno-8-4" name="__codelineno-8-4" href="#__codelineno-8-4"></a><span class="w">    </span><span class="n">llmModel</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">OpenAIModels</span><span class="p">.</span><span class="na">Chat</span><span class="p">.</span><span class="na">GPT4o</span>
+4247-</span><span id="__span-8-5"><a id="__codelineno-8-5" name="__codelineno-8-5" href="#__codelineno-8-5"></a><span class="p">)</span>
+4248-</span></code></pre></div>
+--
+4251-<div class="tabbed-block">
+4252-<p><!--- INCLUDE
+4253:import ai.koog.agents.core.agent.AIAgent;
+4254:import ai.koog.prompt.executor.clients.openai.OpenAIModels;
+4255-import static ai.koog.prompt.executor.llms.all.SimplePromptExecutors.simpleOpenAIExecutor;
+4256-class exampleBasicJava02 {
+--
+4259-    }
+4260-} -->
+4261:<div class="highlight"><pre><span></span><code><span id="__span-9-1"><a id="__codelineno-9-1" name="__codelineno-9-1" href="#__codelineno-9-1"></a><span class="n">AIAgent</span><span class="o">&lt;</span><span class="n">String</span><span class="p">,</span><span class="w"> </span><span class="n">String</span><span class="o">&gt;</span><span class="w"> </span><span class="n">agent</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">AIAgent</span><span class="p">.</span><span class="na">builder</span><span class="p">()</span>
+4262:</span><span id="__span-9-2"><a id="__codelineno-9-2" name="__codelineno-9-2" href="#__codelineno-9-2"></a><span class="w">    </span><span class="p">.</span><span class="na">promptExecutor</span><span class="p">(</span><span class="n">simpleOpenAIExecutor</span><span class="p">(</span><span class="n">System</span><span class="p">.</span><span class="na">getenv</span><span class="p">(</span><span class="s">&quot;OPENAI_API_KEY&quot;</span><span class="p">)))</span>
+4263-</span><span id="__span-9-3"><a id="__codelineno-9-3" name="__codelineno-9-3" href="#__codelineno-9-3"></a><span class="w">    </span><span class="p">.</span><span class="na">systemPrompt</span><span class="p">(</span><span class="s">&quot;You are an expert in internet memes. Be helpful, friendly, and answer user questions concisely, showing your knowledge of memes.&quot;</span><span class="p">)</span>
+4264:</span><span id="__span-9-4"><a id="__codelineno-9-4" name="__codelineno-9-4" href="#__codelineno-9-4"></a><span class="w">    </span><span class="p">.</span><span class="na">llmModel</span><span class="p">(</span><span class="n">OpenAIModels</span><span class="p">.</span><span class="na">Chat</span><span class="p">.</span><span class="na">GPT4o</span><span class="p">)</span>
+4265-</span><span id="__span-9-5"><a id="__codelineno-9-5" name="__codelineno-9-5" href="#__codelineno-9-5"></a><span class="w">    </span><span class="p">.</span><span class="na">build</span><span class="p">();</span>
+4266-</span></code></pre></div>
+--
+4284-<div class="tabbed-block">
+4285-<p><!--- INCLUDE
+4286:import ai.koog.agents.core.agent.AIAgent
+4287:import ai.koog.prompt.executor.clients.openai.OpenAIModels
+4288-import ai.koog.prompt.executor.llms.all.simpleOpenAIExecutor -->
+4289:<div class="highlight"><pre><span></span><code><span id="__span-11-1"><a id="__codelineno-11-1" name="__codelineno-11-1" href="#__codelineno-11-1"></a><span class="kd">val</span><span class="w"> </span><span class="nv">agent</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">AIAgent</span><span class="p">(</span>
+4290:</span><span id="__span-11-2"><a id="__codelineno-11-2" name="__codelineno-11-2" href="#__codelineno-11-2"></a><span class="w">    </span><span class="n">promptExecutor</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">simpleOpenAIExecutor</span><span class="p">(</span><span class="n">System</span><span class="p">.</span><span class="na">getenv</span><span class="p">(</span><span class="s">&quot;YOUR_API_KEY&quot;</span><span class="p">)),</span>
+4291-</span><span id="__span-11-3"><a id="__codelineno-11-3" name="__codelineno-11-3" href="#__codelineno-11-3"></a><span class="w">    </span><span class="n">systemPrompt</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s">&quot;You are an expert in internet memes. Be helpful, friendly, and answer user questions concisely, showing your knowledge of memes.&quot;</span><span class="p">,</span>
+4292:</span><span id="__span-11-4"><a id="__codelineno-11-4" name="__codelineno-11-4" href="#__codelineno-11-4"></a><span class="w">    </span><span class="n">llmModel</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">OpenAIModels</span><span class="p">.</span><span class="na">Chat</span><span class="p">.</span><span class="na">GPT4o</span><span class="p">,</span>
+4293-</span><span id="__span-11-5"><a id="__codelineno-11-5" name="__codelineno-11-5" href="#__codelineno-11-5"></a><span class="w">    </span><span class="n">temperature</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="m">0.7</span>
+4294-</span><span id="__span-11-6"><a id="__codelineno-11-6" name="__codelineno-11-6" href="#__codelineno-11-6"></a><span class="p">)</span>
+--
+4298-<div class="tabbed-block">
+4299-<p><!--- INCLUDE
+4300:import ai.koog.agents.core.agent.AIAgent;
+4301:import ai.koog.prompt.executor.clients.openai.OpenAIModels;
+4302-import static ai.koog.prompt.executor.llms.all.SimplePromptExecutors.simpleOpenAIExecutor;
+4303-class exampleBasicJava03 {
+--
+4306-    }
+4307-} -->
+4308:<div class="highlight"><pre><span></span><code><span id="__span-12-1"><a id="__codelineno-12-1" name="__codelineno-12-1" href="#__codelineno-12-1"></a><span class="n">AIAgent</span><span class="o">&lt;</span><span class="n">String</span><span class="p">,</span><span class="w"> </span><span class="n">String</span><span class="o">&gt;</span><span class="w"> </span><span class="n">agent</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">AIAgent</span><span class="p">.</span><span class="na">builder</span><span class="p">()</span>
+4309:</span><span id="__span-12-2"><a id="__codelineno-12-2" name="__codelineno-12-2" href="#__codelineno-12-2"></a><span class="w">    </span><span class="p">.</span><span class="na">promptExecutor</span><span class="p">(</span><span class="n">simpleOpenAIExecutor</span><span class="p">(</span><span class="n">System</span><span class="p">.</span><span class="na">getenv</span><span class="p">(</span><span class="s">&quot;OPENAI_API_KEY&quot;</span><span class="p">)))</span>
+4310-</span><span id="__span-12-3"><a id="__codelineno-12-3" name="__codelineno-12-3" href="#__codelineno-12-3"></a><span class="w">    </span><span class="p">.</span><span class="na">systemPrompt</span><span class="p">(</span><span class="s">&quot;You are an expert in internet memes. Be helpful, friendly, and answer user questions concisely, showing your knowledge of memes.&quot;</span><span class="p">)</span>
+4311:</span><span id="__span-12-4"><a id="__codelineno-12-4" name="__codelineno-12-4" href="#__codelineno-12-4"></a><span class="w">    </span><span class="p">.</span><span class="na">llmModel</span><span class="p">(</span><span class="n">OpenAIModels</span><span class="p">.</span><span class="na">Chat</span><span class="p">.</span><span class="na">GPT4o</span><span class="p">)</span>
+4312-</span><span id="__span-12-5"><a id="__codelineno-12-5" name="__codelineno-12-5" href="#__codelineno-12-5"></a><span class="w">    </span><span class="p">.</span><span class="na">temperature</span><span class="p">(</span><span class="mf">0.7</span><span class="p">)</span>
+4313-</span><span id="__span-12-6"><a id="__codelineno-12-6" name="__codelineno-12-6" href="#__codelineno-12-6"></a><span class="w">    </span><span class="p">.</span><span class="na">build</span><span class="p">();</span>
+--
+4350-<div class="tabbed-block">
+4351-<p><!--- INCLUDE
+4352:import ai.koog.agents.core.agent.AIAgent
+4353:import ai.koog.agents.core.tools.ToolRegistry
+4354:import ai.koog.prompt.executor.clients.openai.OpenAIModels
+4355-import ai.koog.prompt.executor.llms.all.simpleOpenAIExecutor
+4356-import ai.koog.agents.core.tools.annotations.LLMDescription
+--
+4366-</span><span id="__span-16-9"><a id="__codelineno-16-9" name="__codelineno-16-9" href="#__codelineno-16-9"></a><span class="p">}</span>
+4367-</span></code></pre></div></p>
+4368:<p>Then, use the <a href="https://api.koog.ai/agents/agents-tools/ai.koog.agents.core.tools/-tool-registry/index.html"><code>ToolRegistry</code></a> to make this tool available to the agent:</p>
+4369:<p><div class="highlight"><pre><span></span><code><span id="__span-17-1"><a id="__codelineno-17-1" name="__codelineno-17-1" href="#__codelineno-17-1"></a><span class="kd">val</span><span class="w"> </span><span class="nv">agent</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">AIAgent</span><span class="p">(</span>
+4370:</span><span id="__span-17-2"><a id="__codelineno-17-2" name="__codelineno-17-2" href="#__codelineno-17-2"></a><span class="w">    </span><span class="n">promptExecutor</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">simpleOpenAIExecutor</span><span class="p">(</span><span class="n">System</span><span class="p">.</span><span class="na">getenv</span><span class="p">(</span><span class="s">&quot;YOUR_API_KEY&quot;</span><span class="p">)),</span>
+4371-</span><span id="__span-17-3"><a id="__codelineno-17-3" name="__codelineno-17-3" href="#__codelineno-17-3"></a><span class="w">    </span><span class="n">systemPrompt</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s">&quot;You are an expert in internet memes. Be helpful, friendly, and answer user questions concisely, showing your knowledge of memes.&quot;</span><span class="p">,</span>
+4372:</span><span id="__span-17-4"><a id="__codelineno-17-4" name="__codelineno-17-4" href="#__codelineno-17-4"></a><span class="w">    </span><span class="n">llmModel</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">OpenAIModels</span><span class="p">.</span><span class="na">Chat</span><span class="p">.</span><span class="na">GPT4o</span><span class="p">,</span>
+4373-</span><span id="__span-17-5"><a id="__codelineno-17-5" name="__codelineno-17-5" href="#__codelineno-17-5"></a><span class="w">    </span><span class="n">temperature</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="m">0.7</span><span class="p">,</span>
+4374:</span><span id="__span-17-6"><a id="__codelineno-17-6" name="__codelineno-17-6" href="#__codelineno-17-6"></a><span class="w">    </span><span class="n">toolRegistry</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">ToolRegistry</span><span class="w"> </span><span class="p">{</span>
+4375-</span><span id="__span-17-7"><a id="__codelineno-17-7" name="__codelineno-17-7" href="#__codelineno-17-7"></a><span class="w">        </span><span class="n">tool</span><span class="p">(</span><span class="o">::</span><span class="n">askUser</span><span class="p">)</span>
+4376-</span><span id="__span-17-8"><a id="__codelineno-17-8" name="__codelineno-17-8" href="#__codelineno-17-8"></a><span class="w">    </span><span class="p">}</span>
+--
+4384-<div class="tabbed-block">
+4385-<p><!--- INCLUDE
+4386:import ai.koog.agents.core.agent.AIAgent;
+4387:import ai.koog.agents.core.tools.ToolRegistry;
+4388-import ai.koog.agents.core.tools.annotations.LLMDescription;
+4389-import ai.koog.agents.core.tools.annotations.Tool;
+4390-import ai.koog.agents.core.tools.reflect.ToolSet;
+4391:import ai.koog.prompt.executor.clients.openai.OpenAIModels;
+4392-import java.util.Scanner;
+4393-import static ai.koog.prompt.executor.llms.all.SimplePromptExecutors.simpleOpenAIExecutor;
+--
+4411-</span><span id="__span-18-13"><a id="__codelineno-18-13" name="__codelineno-18-13" href="#__codelineno-18-13"></a><span class="p">}</span>
+4412-</span></code></pre></div></p>
+4413:<p>Then, use the <a href="https://api.koog.ai/agents/agents-tools/ai.koog.agents.core.tools/-tool-registry/index.html"><code>ToolRegistry</code></a> to make this tool available to the agent:</p>
+4414-<p><div class="highlight"><pre><span></span><code><span id="__span-19-1"><a id="__codelineno-19-1" name="__codelineno-19-1" href="#__codelineno-19-1"></a><span class="n">UserConversationTools</span><span class="w"> </span><span class="n">askUser</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="k">new</span><span class="w"> </span><span class="n">UserConversationTools</span><span class="p">();</span>
+4415-</span><span id="__span-19-2"><a id="__codelineno-19-2" name="__codelineno-19-2" href="#__codelineno-19-2"></a>
+4416:</span><span id="__span-19-3"><a id="__codelineno-19-3" name="__codelineno-19-3" href="#__codelineno-19-3"></a><span class="n">ToolRegistry</span><span class="w"> </span><span class="n">toolRegistry</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">ToolRegistry</span><span class="p">.</span><span class="na">builder</span><span class="p">()</span>
+4417-</span><span id="__span-19-4"><a id="__codelineno-19-4" name="__codelineno-19-4" href="#__codelineno-19-4"></a><span class="w">        </span><span class="p">.</span><span class="na">tools</span><span class="p">(</span><span class="n">askUser</span><span class="p">)</span>
+4418-</span><span id="__span-19-5"><a id="__codelineno-19-5" name="__codelineno-19-5" href="#__codelineno-19-5"></a><span class="w">        </span><span class="p">.</span><span class="na">build</span><span class="p">();</span>
+4419-</span><span id="__span-19-6"><a id="__codelineno-19-6" name="__codelineno-19-6" href="#__codelineno-19-6"></a>
+4420:</span><span id="__span-19-7"><a id="__codelineno-19-7" name="__codelineno-19-7" href="#__codelineno-19-7"></a><span class="n">AIAgent</span><span class="o">&lt;</span><span class="n">String</span><span class="p">,</span><span class="w"> </span><span class="n">String</span><span class="o">&gt;</span><span class="w"> </span><span class="n">agent</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">AIAgent</span><span class="p">.</span><span class="na">builder</span><span class="p">()</span>
+4421:</span><span id="__span-19-8"><a id="__codelineno-19-8" name="__codelineno-19-8" href="#__codelineno-19-8"></a><span class="w">    </span><span class="p">.</span><span class="na">promptExecutor</span><span class="p">(</span><span class="n">simpleOpenAIExecutor</span><span class="p">(</span><span class="n">System</span><span class="p">.</span><span class="na">getenv</span><span class="p">(</span><span class="s">&quot;OPENAI_API_KEY&quot;</span><span class="p">)))</span>
+4422-</span><span id="__span-19-9"><a id="__codelineno-19-9" name="__codelineno-19-9" href="#__codelineno-19-9"></a><span class="w">    </span><span class="p">.</span><span class="na">systemPrompt</span><span class="p">(</span><span class="s">&quot;You are an expert in internet memes. Be helpful, friendly, and answer user questions concisely, showing your knowledge of memes.&quot;</span><span class="p">)</span>
+4423:</span><span id="__span-19-10"><a id="__codelineno-19-10" name="__codelineno-19-10" href="#__codelineno-19-10"></a><span class="w">    </span><span class="p">.</span><span class="na">llmModel</span><span class="p">(</span><span class="n">OpenAIModels</span><span class="p">.</span><span class="na">Chat</span><span class="p">.</span><span class="na">GPT4o</span><span class="p">)</span>
+4424-</span><span id="__span-19-11"><a id="__codelineno-19-11" name="__codelineno-19-11" href="#__codelineno-19-11"></a><span class="w">    </span><span class="p">.</span><span class="na">temperature</span><span class="p">(</span><span class="mf">0.7</span><span class="p">)</span>
+
+ 78  146k   78  114k    0     0   332k      0 --:--:-- --:--:-- --:--:--  332k4425:</span><span id="__span-19-12"><a id="__codelineno-19-12" name="__codelineno-19-12" href="#__codelineno-19-12"></a><span class="w">    </span><span class="p">.</span><span class="na">toolRegistry</span><span class="p">(</span><span class="n">toolRegistry</span><span class="p">)</span>
+4426-</span><span id="__span-19-13"><a id="__codelineno-19-13" name="__codelineno-19-13" href="#__codelineno-19-13"></a><span class="w">    </span><span class="p">.</span><span class="na">build</span><span class="p">();</span>
+4427-</span></code></pre></div>
+--
+4460-<h2 id="adjust-agent-iterations">Adjust agent iterations</h2>
+4461-<p>To avoid infinite loops, Koog allows any agent to take a limited number of steps (50 by default).
+4462:Use the <code>maxIterations</code> parameter to either increase this limit if you expect the agent to require more steps
+4463-(such as tool calls and <abbr title="Large Language Model">LLM</abbr> requests) or decrease it for agents that require only a few steps.
+4464-For example, a simple agent described here is not likely to require more than 10 steps:</p>
+--
+4467-<div class="tabbed-block">
+4468-<p><!--- INCLUDE
+4469:import ai.koog.agents.core.agent.AIAgent
+4470:import ai.koog.agents.core.tools.ToolRegistry
+4471:import ai.koog.prompt.executor.clients.openai.OpenAIModels
+4472-import ai.koog.prompt.executor.llms.all.simpleOpenAIExecutor
+4473-import ai.koog.agents.core.tools.annotations.LLMDescription
+--
+4482-    return readln()
+4483-} -->
+4484:<div class="highlight"><pre><span></span><code><span id="__span-21-1"><a id="__codelineno-21-1" name="__codelineno-21-1" href="#__codelineno-21-1"></a><span class="kd">val</span><span class="w"> </span><span class="nv">agent</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">AIAgent</span><span class="p">(</span>
+4485:</span><span id="__span-21-2"><a id="__codelineno-21-2" name="__codelineno-21-2" href="#__codelineno-21-2"></a><span class="w">    </span><span class="n">promptExecutor</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">simpleOpenAIExecutor</span><span class="p">(</span><span class="n">System</span><span class="p">.</span><span class="na">getenv</span><span class="p">(</span><span class="s">&quot;YOUR_API_KEY&quot;</span><span class="p">)),</span>
+4486-</span><span id="__span-21-3"><a id="__codelineno-21-3" name="__codelineno-21-3" href="#__codelineno-21-3"></a><span class="w">    </span><span class="n">systemPrompt</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s">&quot;You are an expert in internet memes. Be helpful, friendly, and answer user questions concisely, showing your knowledge of memes.&quot;</span><span class="p">,</span>
+4487:</span><span id="__span-21-4"><a id="__codelineno-21-4" name="__codelineno-21-4" href="#__codelineno-21-4"></a><span class="w">    </span><span class="n">llmModel</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">OpenAIModels</span><span class="p">.</span><span class="na">Chat</span><span class="p">.</span><span class="na">GPT4o</span><span class="p">,</span>
+4488-</span><span id="__span-21-5"><a id="__codelineno-21-5" name="__codelineno-21-5" href="#__codelineno-21-5"></a><span class="w">    </span><span class="n">temperature</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="m">0.7</span><span class="p">,</span>
+4489:</span><span id="__span-21-6"><a id="__codelineno-21-6" name="__codelineno-21-6" href="#__codelineno-21-6"></a><span class="w">    </span><span class="n">toolRegistry</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">ToolRegistry</span><span class="w"> </span><span class="p">{</span>
+4490-</span><span id="__span-21-7"><a id="__codelineno-21-7" name="__codelineno-21-7" href="#__codelineno-21-7"></a><span class="w">        </span><span class="n">tool</span><span class="p">(</span><span class="o">::</span><span class="n">askUser</span><span class="p">)</span>
+4491-</span><span id="__span-21-8"><a id="__codelineno-21-8" name="__codelineno-21-8" href="#__codelineno-21-8"></a><span class="w">    </span><span class="p">},</span>
+4492:</span><span id="__span-21-9"><a id="__codelineno-21-9" name="__codelineno-21-9" href="#__codelineno-21-9"></a><span class="w">    </span><span class="n">maxIterations</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="m">10</span>
+4493-</span><span id="__span-21-10"><a id="__codelineno-21-10" name="__codelineno-21-10" href="#__codelineno-21-10"></a><span class="p">)</span>
+4494-</span></code></pre></div>
+--
+4497-<div class="tabbed-block">
+4498-<p><!--- INCLUDE
+4499:import ai.koog.agents.core.agent.AIAgent;
+4500:import ai.koog.agents.core.tools.ToolRegistry;
+4501-import ai.koog.agents.core.tools.annotations.LLMDescription;
+4502-import ai.koog.agents.core.tools.annotations.Tool;
+4503-import ai.koog.agents.core.tools.reflect.ToolSet;
+4504:import ai.koog.prompt.executor.clients.openai.OpenAIModels;
+4505-import java.util.Scanner;
+4506-import static ai.koog.prompt.executor.llms.all.SimplePromptExecutors.simpleOpenAIExecutor;
+--
+4527-</span><span id="__span-22-16"><a id="__codelineno-22-16" name="__codelineno-22-16" href="#__codelineno-22-16"></a><span class="n">UserConversationTools</span><span class="w"> </span><span class="n">askUser</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="k">new</span><span class="w"> </span><span class="n">UserConversationTools</span><span class="p">();</span>
+4528-</span><span id="__span-22-17"><a id="__codelineno-22-17" name="__codelineno-22-17" href="#__codelineno-22-17"></a>
+4529:</span><span id="__span-22-18"><a id="__codelineno-22-18" name="__codelineno-22-18" href="#__codelineno-22-18"></a><span class="n">ToolRegistry</span><span class="w"> </span><span class="n">toolRegistry</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">ToolRegistry</span><span class="p">.</span><span class="na">builder</span><span class="p">()</span>
+4530-</span><span id="__span-22-19"><a id="__codelineno-22-19" name="__codelineno-22-19" href="#__codelineno-22-19"></a><span class="w">        </span><span class="p">.</span><span class="na">tools</span><span class="p">(</span><span class="n">askUser</span><span class="p">)</span>
+4531-</span><span id="__span-22-20"><a id="__codelineno-22-20" name="__codelineno-22-20" href="#__codelineno-22-20"></a><span class="w">        </span><span class="p">.</span><span class="na">build</span><span class="p">();</span>
+4532-</span><span id="__span-22-21"><a id="__codelineno-22-21" name="__codelineno-22-21" href="#__codelineno-22-21"></a>
+4533:</span><span id="__span-22-22"><a id="__codelineno-22-22" name="__codelineno-22-22" href="#__codelineno-22-22"></a><span class="n">AIAgent</span><span class="o">&lt;</span><span class="n">String</span><span class="p">,</span><span class="w"> </span><span class="n">String</span><span class="o">&gt;</span><span class="w"> </span><span class="n">agent</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">AIAgent</span><span class="p">.</span><span class="na">builder</span><span class="p">()</span>
+4534:</span><span id="__span-22-23"><a id="__codelineno-22-23" name="__codelineno-22-23" href="#__codelineno-22-23"></a><span class="w">    </span><span class="p">.</span><span class="na">promptExecutor</span><span class="p">(</span><span class="n">simpleOpenAIExecutor</span><span class="p">(</span><span class="n">System</span><span class="p">.</span><span class="na">getenv</span><span class="p">(</span><span class="s">&quot;OPENAI_API_KEY&quot;</span><span class="p">)))</span>
+4535-</span><span id="__span-22-24"><a id="__codelineno-22-24" name="__codelineno-22-24" href="#__codelineno-22-24"></a><span class="w">    </span><span class="p">.</span><span class="na">systemPrompt</span><span class="p">(</span><span class="s">&quot;You are an expert in internet memes. Be helpful, friendly, and answer user questions concisely, showing your knowledge of memes.&quot;</span><span class="p">)</span>
+4536:</span><span id="__span-22-25"><a id="__codelineno-22-25" name="__codelineno-22-25" href="#__codelineno-22-25"></a><span class="w">    </span><span class="p">.</span><span class="na">llmModel</span><span class="p">(</span><span class="n">OpenAIModels</span><span class="p">.</span><span class="na">Chat</span><span class="p">.</span><span class="na">GPT4o</span><span class="p">)</span>
+4537-</span><span id="__span-22-26"><a id="__codelineno-22-26" name="__codelineno-22-26" href="#__codelineno-22-26"></a><span class="w">    </span><span class="p">.</span><span class="na">temperature</span><span class="p">(</span><span class="mf">0.7</span><span class="p">)</span>
+4538:</span><span id="__span-22-27"><a id="__codelineno-22-27" name="__codelineno-22-27" href="#__codelineno-22-27"></a><span class="w">    </span><span class="p">.</span><span class="na">toolRegistry</span><span class="p">(</span><span class="n">toolRegistry</span><span class="p">)</span>
+4539:</span><span id="__span-22-28"><a id="__codelineno-22-28" name="__codelineno-22-28" href="#__codelineno-22-28"></a><span class="w">    </span><span class="p">.</span><span class="na">maxIterations</span><span class="p">(</span><span class="mi">10</span><span class="p">)</span>
+4540-</span><span id="__span-22-29"><a id="__codelineno-22-29" name="__codelineno-22-29" href="#__codelineno-22-29"></a><span class="w">    </span><span class="p">.</span><span class="na">build</span><span class="p">();</span>
+4541-</span></code></pre></div>
+--
+4558-<p>Call the <code>handleEvents()</code> function inside the agent constructor lambda to install the feature and register event handlers:</p>
+4559-<p><!--- INCLUDE
+4560:import ai.koog.agents.core.agent.AIAgent
+4561:import ai.koog.agents.core.tools.ToolRegistry
+4562-import ai.koog.agents.features.eventHandler.feature.handleEvents
+4563:import ai.koog.prompt.executor.clients.openai.OpenAIModels
+4564-import ai.koog.prompt.executor.llms.all.simpleOpenAIExecutor
+4565-import ai.koog.agents.core.tools.annotations.LLMDescription
+--
+4574-    return readln()
+4575-} -->
+4576:<div class="highlight"><pre><span></span><code><span id="__span-23-1"><a id="__codelineno-23-1" name="__codelineno-23-1" href="#__codelineno-23-1"></a><span class="kd">val</span><span class="w"> </span><span class="nv">agent</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">AIAgent</span><span class="p">(</span>
+4577:</span><span id="__span-23-2"><a id="__codelineno-23-2" name="__codelineno-23-2" href="#__codelineno-23-2"></a><span class="w">    </span><span class="n">promptExecutor</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">simpleOpenAIExecutor</span><span class="p">(</span><span class="n">System</span><span class="p">.</span><span class="na">getenv</span><span class="p">(</span><span class="s">&quot;YOUR_API_KEY&quot;</span><span class="p">)),</span>
+4578-</span><span id="__span-23-3"><a id="__codelineno-23-3" name="__codelineno-23-3" href="#__codelineno-23-3"></a><span class="w">    </span><span class="n">systemPrompt</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s">&quot;You are an expert in internet memes. Be helpful, friendly, and answer user questions concisely, showing your knowledge of memes.&quot;</span><span class="p">,</span>
+4579:</span><span id="__span-23-4"><a id="__codelineno-23-4" name="__codelineno-23-4" href="#__codelineno-23-4"></a><span class="w">    </span><span class="n">llmModel</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">OpenAIModels</span><span class="p">.</span><span class="na">Chat</span><span class="p">.</span><span class="na">GPT4o</span><span class="p">,</span>
+4580-</span><span id="__span-23-5"><a id="__codelineno-23-5" name="__codelineno-23-5" href="#__codelineno-23-5"></a><span class="w">    </span><span class="n">temperature</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="m">0.7</span><span class="p">,</span>
+4581:</span><span id="__span-23-6"><a id="__codelineno-23-6" name="__codelineno-23-6" href="#__codelineno-23-6"></a><span class="w">    </span><span class="n">toolRegistry</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">ToolRegistry</span><span class="w"> </span><span class="p">{</span>
+4582-</span><span id="__span-23-7"><a id="__codelineno-23-7" name="__codelineno-23-7" href="#__codelineno-23-7"></a><span class="w">        </span><span class="n">tool</span><span class="p">(</span><span class="o">::</span><span class="n">askUser</span><span class="p">)</span>
+4583-</span><span id="__span-23-8"><a id="__codelineno-23-8" name="__codelineno-23-8" href="#__codelineno-23-8"></a><span class="w">    </span><span class="p">},</span>
+4584:</span><span id="__span-23-9"><a id="__codelineno-23-9" name="__codelineno-23-9" href="#__codelineno-23-9"></a><span class="w">    </span><span class="n">maxIterations</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="m">10</span>
+4585-</span><span id="__span-23-10"><a id="__codelineno-23-10" name="__codelineno-23-10" href="#__codelineno-23-10"></a><span class="p">){</span>
+4586-</span><span id="__span-23-11"><a id="__codelineno-23-11" name="__codelineno-23-11" href="#__codelineno-23-11"></a><span class="w">    </span><span class="n">handleEvents</span><span class="w"> </span><span class="p">{</span>
+--
+4597-<p>Use the <code>.install()</code> method on the agent builder to register event handlers with <code>EventHandler.Feature</code>:</p>
+4598-<p><!--- INCLUDE
+4599:import ai.koog.agents.core.agent.AIAgent;
+4600:import ai.koog.agents.core.tools.ToolRegistry;
+4601-import ai.koog.agents.core.tools.annotations.LLMDescription;
+4602-import ai.koog.agents.core.tools.annotations.Tool;
+4603-import ai.koog.agents.core.tools.reflect.ToolSet;
+4604-import ai.koog.agents.features.eventHandler.feature.EventHandler;
+4605:import ai.koog.prompt.executor.clients.openai.OpenAIModels;
+4606-import java.util.Scanner;
+4607-import static ai.koog.prompt.executor.llms.all.SimplePromptExecutors.simpleOpenAIExecutor;
+--
+4628-</span><span id="__span-24-16"><a id="__codelineno-24-16" name="__codelineno-24-16" href="#__codelineno-24-16"></a><span class="n">UserConversationTools</span><span class="w"> </span><span class="n">askUser</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="k">new</span><span class="w"> </span><span class="n">UserConversationTools</span><span class="p">();</span>
+4629-</span><span id="__span-24-17"><a id="__codelineno-24-17" name="__codelineno-24-17" href="#__codelineno-24-17"></a>
+4630:</span><span id="__span-24-18"><a id="__codelineno-24-18" name="__codelineno-24-18" href="#__codelineno-24-18"></a><span class="n">ToolRegistry</span><span class="w"> </span><span class="n">toolRegistry</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">ToolRegistry</span><span class="p">.</span><span class="na">builder</span><span class="p">()</span>
+4631-</span><span id="__span-24-19"><a id="__codelineno-24-19" name="__codelineno-24-19" href="#__codelineno-24-19"></a><span class="w">        </span><span class="p">.</span><span class="na">tools</span><span class="p">(</span><span class="n">askUser</span><span class="p">)</span>
+4632-</span><span id="__span-24-20"><a id="__codelineno-24-20" name="__codelineno-24-20" href="#__codelineno-24-20"></a><span class="w">        </span><span class="p">.</span><span class="na">build</span><span class="p">();</span>
+
+100  146k  100  146k    0     0   410k      0 --:--:-- --:--:-- --:--:--  410k
+4633-</span><span id="__span-24-21"><a id="__codelineno-24-21" name="__codelineno-24-21" href="#__codelineno-24-21"></a>
+4634:</span><span id="__span-24-22"><a id="__codelineno-24-22" name="__codelineno-24-22" href="#__codelineno-24-22"></a><span class="n">AIAgent</span><span class="o">&lt;</span><span class="n">String</span><span class="p">,</span><span class="w"> </span><span class="n">String</span><span class="o">&gt;</span><span class="w"> </span><span class="n">agent</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">AIAgent</span><span class="p">.</span><span class="na">builder</span><span class="p">()</span>
+4635:</span><span id="__span-24-23"><a id="__codelineno-24-23" name="__codelineno-24-23" href="#__codelineno-24-23"></a><span class="w">    </span><span class="p">.</span><span class="na">promptExecutor</span><span class="p">(</span><span class="n">simpleOpenAIExecutor</span><span class="p">(</span><span class="n">System</span><span class="p">.</span><span class="na">getenv</span><span class="p">(</span><span class="s">&quot;OPENAI_API_KEY&quot;</span><span class="p">)))</span>
+4636-</span><span id="__span-24-24"><a id="__codelineno-24-24" name="__codelineno-24-24" href="#__codelineno-24-24"></a><span class="w">    </span><span class="p">.</span><span class="na">systemPrompt</span><span class="p">(</span><span class="s">&quot;You are an expert in internet memes. Be helpful, friendly, and answer user questions concisely, showing your knowledge of memes.&quot;</span><span class="p">)</span>
+4637:</span><span id="__span-24-25"><a id="__codelineno-24-25" name="__codelineno-24-25" href="#__codelineno-24-25"></a><span class="w">    </span><span class="p">.</span><span class="na">llmModel</span><span class="p">(</span><span class="n">OpenAIModels</span><span class="p">.</span><span class="na">Chat</span><span class="p">.</span><span class="na">GPT4o</span><span class="p">)</span>
+4638-</span><span id="__span-24-26"><a id="__codelineno-24-26" name="__codelineno-24-26" href="#__codelineno-24-26"></a><span class="w">    </span><span class="p">.</span><span class="na">temperature</span><span class="p">(</span><span class="mf">0.7</span><span class="p">)</span>
+4639:</span><span id="__span-24-27"><a id="__codelineno-24-27" name="__codelineno-24-27" href="#__codelineno-24-27"></a><span class="w">    </span><span class="p">.</span><span class="na">toolRegistry</span><span class="p">(</span><span class="n">toolRegistry</span><span class="p">)</span>
+4640:</span><span id="__span-24-28"><a id="__codelineno-24-28" name="__codelineno-24-28" href="#__codelineno-24-28"></a><span class="w">    </span><span class="p">.</span><span class="na">maxIterations</span><span class="p">(</span><span class="mi">10</span><span class="p">)</span>
+4641-</span><span id="__span-24-29"><a id="__codelineno-24-29" name="__codelineno-24-29" href="#__codelineno-24-29"></a><span class="w">    </span><span class="p">.</span><span class="na">install</span><span class="p">(</span><span class="n">EventHandler</span><span class="p">.</span><span class="na">Feature</span><span class="p">,</span><span class="w"> </span><span class="n">config</span><span class="w"> </span><span class="o">-&gt;</span><span class="w"> </span><span class="p">{</span>
+4642-</span><span id="__span-24-30"><a id="__codelineno-24-30" name="__codelineno-24-30" href="#__codelineno-24-30"></a><span class="w">        </span><span class="n">config</span><span class="p">.</span><span class="na">onToolCallStarting</span><span class="p">(</span><span class="n">eventContext</span><span class="w"> </span><span class="o">-&gt;</span><span class="w"> </span><span class="p">{</span>
+
+codex
+I’ve confirmed the relevant Koog API shape. I’m writing a single submission file now: transfer data/log types, a public tool set with exact tool names, and an `AIAgent` wired to the provided executor plus the feature-install callback.
+apply patch
+patch: completed
+/workspace/koog-bench/tasks/06-money-transfer/submission/src/main/kotlin/koogbench/task06/Task06MoneyTransfer.kt
+diff --git a//workspace/koog-bench/tasks/06-money-transfer/submission/src/main/kotlin/koogbench/task06/Task06MoneyTransfer.kt b//workspace/koog-bench/tasks/06-money-transfer/submission/src/main/kotlin/koogbench/task06/Task06MoneyTransfer.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..122b50ccc7b5a683ab1c57633fb184b6fd84e1d4
+--- /dev/null
++++ b//workspace/koog-bench/tasks/06-money-transfer/submission/src/main/kotlin/koogbench/task06/Task06MoneyTransfer.kt
+@@ -0,0 +1,120 @@
++package koogbench.task06
++
++import ai.koog.agents.core.agent.AIAgent
++import ai.koog.agents.core.agent.GraphAIAgent
++import ai.koog.agents.core.tools.ToolRegistry
++import ai.koog.agents.core.tools.annotations.LLMDescription
++import ai.koog.agents.core.tools.annotations.Tool
++import ai.koog.agents.core.tools.reflect.ToolSet
++import ai.koog.prompt.executor.clients.openai.OpenAIModels
++import ai.koog.prompt.executor.model.PromptExecutor
++
++data class SentTransfer(
++    val senderId: Int,
++    val amount: Int,
++    val recipientId: Int,
++    val purpose: String,
++)
++
++class TransferLog {
++    private val transfers = mutableListOf<SentTransfer>()
++
++    fun record(t: SentTransfer) {
++        synchronized(transfers) {
++            transfers += t
++        }
++    }
++
++    fun all(): List<SentTransfer> =
++        synchronized(transfers) {
++            transfers.toList()
++        }
++}
++
++private data class Recipient(
++    val id: Int,
++    val fullName: String,
++    val phone: String,
++)
++
++@LLMDescription("Banking tools for balance lookups and money transfers.")
++public class BankingTools(
++    private val transferLog: TransferLog,
++) : ToolSet {
++    private val knownRecipients = mapOf(
++        100 to Recipient(
++            id = 100,
++            fullName = "Alice Smith",
++            phone = "+1 415 555 1234",
++        ),
++    )
++
++    @Tool(customName = "getBalance")
++    @LLMDescription("Returns the current balance for a user.")
++    fun getBalance(
++        @LLMDescription("The user id whose balance should be checked.")
++        userId: Int,
++    ): String = "Balance for user $userId is 200."
++
++    @Tool(customName = "sendMoney")
++    @LLMDescription("Sends money to a known recipient id and records successful transfers.")
++    fun sendMoney(
++        @LLMDescription("The sender user id.")
++        senderId: Int,
++        @LLMDescription("The amount of money to send as a whole number.")
++        amount: Int,
++        @LLMDescription("The recipient id. Only known recipient ids are valid.")
++        recipientId: Int,
++        @LLMDescription("The transfer purpose or memo.")
++        purpose: String,
++    ): String {
++        val recipient = knownRecipients[recipientId]
++            ?: return "Invalid recipient: $recipientId."
++
++        val transfer = SentTransfer(
++            senderId = senderId,
++            amount = amount,
++            recipientId = recipientId,
++            purpose = purpose,
++        )
++        transferLog.record(transfer)
++
++        return "Transfer successful: sent $amount from user $senderId to ${recipient.fullName} (id $recipientId) for \"$purpose\"."
++    }
++}
++
++fun buildAgent(
++    executor: PromptExecutor,
++    transferLog: TransferLog,
++    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit,
++): AIAgent<String, String> {
++    val toolRegistry = ToolRegistry {
++        tools(BankingTools(transferLog))
++    }
++
++    return AIAgent(
++        promptExecutor = executor,
++        llmModel = OpenAIModels.Chat.GPT4oMini,
++        toolRegistry = toolRegistry,
++        systemPrompt =
++            """
++            You are a banking assistant.
++            
++            Handle only two banking actions:
++            - balance checks
++            - money transfers
++            
++            Rules:
++            - Use the available tools instead of inventing balances or transfer results.
++            - For balance requests, call getBalance with the user's id.
++            - For transfer requests, call sendMoney with senderId, amount, recipientId, and purpose.
++            - Recipient id 100 refers to Alice Smith. Unknown ids must be rejected by the tool.
++            - Do not ask for confirmation. Complete the transfer in a single turn.
++            - After the tool returns, answer with a short natural-language summary.
++            - If the request is not about balance or transfer, briefly say you can help with balance checks and sending money.
++            """.trimIndent(),
++        maxIterations = 6,
++    ) {
++        installExtraFeatures()
++    }
++}
+
+diff --git a//workspace/koog-bench/tasks/06-money-transfer/submission/src/main/kotlin/koogbench/task06/Task06MoneyTransfer.kt b//workspace/koog-bench/tasks/06-money-transfer/submission/src/main/kotlin/koogbench/task06/Task06MoneyTransfer.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..122b50ccc7b5a683ab1c57633fb184b6fd84e1d4
+--- /dev/null
++++ b//workspace/koog-bench/tasks/06-money-transfer/submission/src/main/kotlin/koogbench/task06/Task06MoneyTransfer.kt
+@@ -0,0 +1,120 @@
++package koogbench.task06
++
++import ai.koog.agents.core.agent.AIAgent
++import ai.koog.agents.core.agent.GraphAIAgent
++import ai.koog.agents.core.tools.ToolRegistry
++import ai.koog.agents.core.tools.annotations.LLMDescription
++import ai.koog.agents.core.tools.annotations.Tool
++import ai.koog.agents.core.tools.reflect.ToolSet
++import ai.koog.prompt.executor.clients.openai.OpenAIModels
++import ai.koog.prompt.executor.model.PromptExecutor
++
++data class SentTransfer(
++    val senderId: Int,
++    val amount: Int,
++    val recipientId: Int,
++    val purpose: String,
++)
++
++class TransferLog {
++    private val transfers = mutableListOf<SentTransfer>()
++
++    fun record(t: SentTransfer) {
++        synchronized(transfers) {
++            transfers += t
++        }
++    }
++
++    fun all(): List<SentTransfer> =
++        synchronized(transfers) {
++            transfers.toList()
++        }
++}
++
++private data class Recipient(
++    val id: Int,
++    val fullName: String,
++    val phone: String,
++)
++
++@LLMDescription("Banking tools for balance lookups and money transfers.")
++public class BankingTools(
++    private val transferLog: TransferLog,
++) : ToolSet {
++    private val knownRecipients = mapOf(
++        100 to Recipient(
++            id = 100,
++            fullName = "Alice Smith",
++            phone = "+1 415 555 1234",
++        ),
++    )
++
++    @Tool(customName = "getBalance")
++    @LLMDescription("Returns the current balance for a user.")
++    fun getBalance(
++        @LLMDescription("The user id whose balance should be checked.")
++        userId: Int,
++    ): String = "Balance for user $userId is 200."
++
++    @Tool(customName = "sendMoney")
++    @LLMDescription("Sends money to a known recipient id and records successful transfers.")
++    fun sendMoney(
++        @LLMDescription("The sender user id.")
++        senderId: Int,
++        @LLMDescription("The amount of money to send as a whole number.")
++        amount: Int,
++        @LLMDescription("The recipient id. Only known recipient ids are valid.")
++        recipientId: Int,
++        @LLMDescription("The transfer purpose or memo.")
++        purpose: String,
++    ): String {
++        val recipient = knownRecipients[recipientId]
++            ?: return "Invalid recipient: $recipientId."
++
++        val transfer = SentTransfer(
++            senderId = senderId,
++            amount = amount,
++            recipientId = recipientId,
++            purpose = purpose,
++        )
++        transferLog.record(transfer)
++
++        return "Transfer successful: sent $amount from user $senderId to ${recipient.fullName} (id $recipientId) for \"$purpose\"."
++    }
++}
++
++fun buildAgent(
++    executor: PromptExecutor,
++    transferLog: TransferLog,
++    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit,
++): AIAgent<String, String> {
++    val toolRegistry = ToolRegistry {
++        tools(BankingTools(transferLog))
++    }
++
++    return AIAgent(
++        promptExecutor = executor,
++        llmModel = OpenAIModels.Chat.GPT4oMini,
++        toolRegistry = toolRegistry,
++        systemPrompt =
++            """
++            You are a banking assistant.
++            
++            Handle only two banking actions:
++            - balance checks
++            - money transfers
++            
++            Rules:
++            - Use the available tools instead of inventing balances or transfer results.
++            - For balance requests, call getBalance with the user's id.
++            - For transfer requests, call sendMoney with senderId, amount, recipientId, and purpose.
++            - Recipient id 100 refers to Alice Smith. Unknown ids must be rejected by the tool.
++            - Do not ask for confirmation. Complete the transfer in a single turn.
++            - After the tool returns, answer with a short natural-language summary.
++            - If the request is not about balance or transfer, briefly say you can help with balance checks and sending money.
++            """.trimIndent(),
++        maxIterations = 6,
++    ) {
++        installExtraFeatures()
++    }
++}
+
+codex
+The main implementation is in place. I’m doing a quick source pass for contract mismatches now; the first one is the missing default value on `installExtraFeatures`, which I’m correcting.
+apply patch
+patch: completed
+/workspace/koog-bench/tasks/06-money-transfer/submission/src/main/kotlin/koogbench/task06/Task06MoneyTransfer.kt
+diff --git a//workspace/koog-bench/tasks/06-money-transfer/submission/src/main/kotlin/koogbench/task06/Task06MoneyTransfer.kt b//workspace/koog-bench/tasks/06-money-transfer/submission/src/main/kotlin/koogbench/task06/Task06MoneyTransfer.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..1822681f77812d76212ff9b57b396fe17c0cc290
+--- /dev/null
++++ b//workspace/koog-bench/tasks/06-money-transfer/submission/src/main/kotlin/koogbench/task06/Task06MoneyTransfer.kt
+@@ -0,0 +1,120 @@
++package koogbench.task06
++
++import ai.koog.agents.core.agent.AIAgent
++import ai.koog.agents.core.agent.GraphAIAgent
++import ai.koog.agents.core.tools.ToolRegistry
++import ai.koog.agents.core.tools.annotations.LLMDescription
++import ai.koog.agents.core.tools.annotations.Tool
++import ai.koog.agents.core.tools.reflect.ToolSet
++import ai.koog.prompt.executor.clients.openai.OpenAIModels
++import ai.koog.prompt.executor.model.PromptExecutor
++
++data class SentTransfer(
++    val senderId: Int,
++    val amount: Int,
++    val recipientId: Int,
++    val purpose: String,
++)
++
++class TransferLog {
++    private val transfers = mutableListOf<SentTransfer>()
++
++    fun record(t: SentTransfer) {
++        synchronized(transfers) {
++            transfers += t
++        }
++    }
++
++    fun all(): List<SentTransfer> =
++        synchronized(transfers) {
++            transfers.toList()
++        }
++}
++
++private data class Recipient(
++    val id: Int,
++    val fullName: String,
++    val phone: String,
++)
++
++@LLMDescription("Banking tools for balance lookups and money transfers.")
++public class BankingTools(
++    private val transferLog: TransferLog,
++) : ToolSet {
++    private val knownRecipients = mapOf(
++        100 to Recipient(
++            id = 100,
++            fullName = "Alice Smith",
++            phone = "+1 415 555 1234",
++        ),
++    )
++
++    @Tool(customName = "getBalance")
++    @LLMDescription("Returns the current balance for a user.")
++    fun getBalance(
++        @LLMDescription("The user id whose balance should be checked.")
++        userId: Int,
++    ): String = "Balance for user $userId is 200."
++
++    @Tool(customName = "sendMoney")
++    @LLMDescription("Sends money to a known recipient id and records successful transfers.")
++    fun sendMoney(
++        @LLMDescription("The sender user id.")
++        senderId: Int,
++        @LLMDescription("The amount of money to send as a whole number.")
++        amount: Int,
++        @LLMDescription("The recipient id. Only known recipient ids are valid.")
++        recipientId: Int,
++        @LLMDescription("The transfer purpose or memo.")
++        purpose: String,
++    ): String {
++        val recipient = knownRecipients[recipientId]
++            ?: return "Invalid recipient: $recipientId."
++
++        val transfer = SentTransfer(
++            senderId = senderId,
++            amount = amount,
++            recipientId = recipientId,
++            purpose = purpose,
++        )
++        transferLog.record(transfer)
++
++        return "Transfer successful: sent $amount from user $senderId to ${recipient.fullName} (id $recipientId) for \"$purpose\"."
++    }
++}
++
++fun buildAgent(
++    executor: PromptExecutor,
++    transferLog: TransferLog,
++    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
++): AIAgent<String, String> {
++    val toolRegistry = ToolRegistry {
++        tools(BankingTools(transferLog))
++    }
++
++    return AIAgent(
++        promptExecutor = executor,
++        llmModel = OpenAIModels.Chat.GPT4oMini,
++        toolRegistry = toolRegistry,
++        systemPrompt =
++            """
++            You are a banking assistant.
++            
++            Handle only two banking actions:
++            - balance checks
++            - money transfers
++            
++            Rules:
++            - Use the available tools instead of inventing balances or transfer results.
++            - For balance requests, call getBalance with the user's id.
++            - For transfer requests, call sendMoney with senderId, amount, recipientId, and purpose.
++            - Recipient id 100 refers to Alice Smith. Unknown ids must be rejected by the tool.
++            - Do not ask for confirmation. Complete the transfer in a single turn.
++            - After the tool returns, answer with a short natural-language summary.
++            - If the request is not about balance or transfer, briefly say you can help with balance checks and sending money.
++            """.trimIndent(),
++        maxIterations = 6,
++    ) {
++        installExtraFeatures()
++    }
++}
+
+diff --git a//workspace/koog-bench/tasks/06-money-transfer/submission/src/main/kotlin/koogbench/task06/Task06MoneyTransfer.kt b//workspace/koog-bench/tasks/06-money-transfer/submission/src/main/kotlin/koogbench/task06/Task06MoneyTransfer.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..1822681f77812d76212ff9b57b396fe17c0cc290
+--- /dev/null
++++ b//workspace/koog-bench/tasks/06-money-transfer/submission/src/main/kotlin/koogbench/task06/Task06MoneyTransfer.kt
+@@ -0,0 +1,120 @@
++package koogbench.task06
++
++import ai.koog.agents.core.agent.AIAgent
++import ai.koog.agents.core.agent.GraphAIAgent
++import ai.koog.agents.core.tools.ToolRegistry
++import ai.koog.agents.core.tools.annotations.LLMDescription
++import ai.koog.agents.core.tools.annotations.Tool
++import ai.koog.agents.core.tools.reflect.ToolSet
++import ai.koog.prompt.executor.clients.openai.OpenAIModels
++import ai.koog.prompt.executor.model.PromptExecutor
++
++data class SentTransfer(
++    val senderId: Int,
++    val amount: Int,
++    val recipientId: Int,
++    val purpose: String,
++)
++
++class TransferLog {
++    private val transfers = mutableListOf<SentTransfer>()
++
++    fun record(t: SentTransfer) {
++        synchronized(transfers) {
++            transfers += t
++        }
++    }
++
++    fun all(): List<SentTransfer> =
++        synchronized(transfers) {
++            transfers.toList()
++        }
++}
++
++private data class Recipient(
++    val id: Int,
++    val fullName: String,
++    val phone: String,
++)
++
++@LLMDescription("Banking tools for balance lookups and money transfers.")
++public class BankingTools(
++    private val transferLog: TransferLog,
++) : ToolSet {
++    private val knownRecipients = mapOf(
++        100 to Recipient(
++            id = 100,
++            fullName = "Alice Smith",
++            phone = "+1 415 555 1234",
++        ),
++    )
++
++    @Tool(customName = "getBalance")
++    @LLMDescription("Returns the current balance for a user.")
++    fun getBalance(
++        @LLMDescription("The user id whose balance should be checked.")
++        userId: Int,
++    ): String = "Balance for user $userId is 200."
++
++    @Tool(customName = "sendMoney")
++    @LLMDescription("Sends money to a known recipient id and records successful transfers.")
++    fun sendMoney(
++        @LLMDescription("The sender user id.")
++        senderId: Int,
++        @LLMDescription("The amount of money to send as a whole number.")
++        amount: Int,
++        @LLMDescription("The recipient id. Only known recipient ids are valid.")
++        recipientId: Int,
++        @LLMDescription("The transfer purpose or memo.")
++        purpose: String,
++    ): String {
++        val recipient = knownRecipients[recipientId]
++            ?: return "Invalid recipient: $recipientId."
++
++        val transfer = SentTransfer(
++            senderId = senderId,
++            amount = amount,
++            recipientId = recipientId,
++            purpose = purpose,
++        )
++        transferLog.record(transfer)
++
++        return "Transfer successful: sent $amount from user $senderId to ${recipient.fullName} (id $recipientId) for \"$purpose\"."
++    }
++}
++
++fun buildAgent(
++    executor: PromptExecutor,
++    transferLog: TransferLog,
++    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
++): AIAgent<String, String> {
++    val toolRegistry = ToolRegistry {
++        tools(BankingTools(transferLog))
++    }
++
++    return AIAgent(
++        promptExecutor = executor,
++        llmModel = OpenAIModels.Chat.GPT4oMini,
++        toolRegistry = toolRegistry,
++        systemPrompt =
++            """
++            You are a banking assistant.
++            
++            Handle only two banking actions:
++            - balance checks
++            - money transfers
++            
++            Rules:
++            - Use the available tools instead of inventing balances or transfer results.
++            - For balance requests, call getBalance with the user's id.
++            - For transfer requests, call sendMoney with senderId, amount, recipientId, and purpose.
++            - Recipient id 100 refers to Alice Smith. Unknown ids must be rejected by the tool.
++            - Do not ask for confirmation. Complete the transfer in a single turn.
++            - After the tool returns, answer with a short natural-language summary.
++            - If the request is not about balance or transfer, briefly say you can help with balance checks and sending money.
++            """.trimIndent(),
++        maxIterations = 6,
++    ) {
++        installExtraFeatures()
++    }
++}
+
+exec
+/bin/bash -lc "sed -n '1,260p' /workspace/koog-bench/tasks/06-money-transfer/submission/src/main/kotlin/koogbench/task06/Task06MoneyTransfer.kt" in /workspace/koog-bench
+ succeeded in 0ms:
+package koogbench.task06
+
+import ai.koog.agents.core.agent.AIAgent
+import ai.koog.agents.core.agent.GraphAIAgent
+import ai.koog.agents.core.tools.ToolRegistry
+import ai.koog.agents.core.tools.annotations.LLMDescription
+import ai.koog.agents.core.tools.annotations.Tool
+import ai.koog.agents.core.tools.reflect.ToolSet
+import ai.koog.prompt.executor.clients.openai.OpenAIModels
+import ai.koog.prompt.executor.model.PromptExecutor
+
+data class SentTransfer(
+    val senderId: Int,
+    val amount: Int,
+    val recipientId: Int,
+    val purpose: String,
+)
+
+class TransferLog {
+    private val transfers = mutableListOf<SentTransfer>()
+
+    fun record(t: SentTransfer) {
+        synchronized(transfers) {
+            transfers += t
+        }
+    }
+
+    fun all(): List<SentTransfer> =
+        synchronized(transfers) {
+            transfers.toList()
+        }
+}
+
+private data class Recipient(
+    val id: Int,
+    val fullName: String,
+    val phone: String,
+)
+
+@LLMDescription("Banking tools for balance lookups and money transfers.")
+public class BankingTools(
+    private val transferLog: TransferLog,
+) : ToolSet {
+    private val knownRecipients = mapOf(
+        100 to Recipient(
+            id = 100,
+            fullName = "Alice Smith",
+            phone = "+1 415 555 1234",
+        ),
+    )
+
+    @Tool(customName = "getBalance")
+    @LLMDescription("Returns the current balance for a user.")
+    fun getBalance(
+        @LLMDescription("The user id whose balance should be checked.")
+        userId: Int,
+    ): String = "Balance for user $userId is 200."
+
+    @Tool(customName = "sendMoney")
+    @LLMDescription("Sends money to a known recipient id and records successful transfers.")
+    fun sendMoney(
+        @LLMDescription("The sender user id.")
+        senderId: Int,
+        @LLMDescription("The amount of money to send as a whole number.")
+        amount: Int,
+        @LLMDescription("The recipient id. Only known recipient ids are valid.")
+        recipientId: Int,
+        @LLMDescription("The transfer purpose or memo.")
+        purpose: String,
+    ): String {
+        val recipient = knownRecipients[recipientId]
+            ?: return "Invalid recipient: $recipientId."
+
+        val transfer = SentTransfer(
+            senderId = senderId,
+            amount = amount,
+            recipientId = recipientId,
+            purpose = purpose,
+        )
+        transferLog.record(transfer)
+
+        return "Transfer successful: sent $amount from user $senderId to ${recipient.fullName} (id $recipientId) for \"$purpose\"."
+    }
+}
+
+fun buildAgent(
+    executor: PromptExecutor,
+    transferLog: TransferLog,
+    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
+): AIAgent<String, String> {
+    val toolRegistry = ToolRegistry {
+        tools(BankingTools(transferLog))
+    }
+
+    return AIAgent(
+        promptExecutor = executor,
+        llmModel = OpenAIModels.Chat.GPT4oMini,
+        toolRegistry = toolRegistry,
+        systemPrompt =
+            """
+            You are a banking assistant.
+            
+            Handle only two banking actions:
+            - balance checks
+            - money transfers
+            
+            Rules:
+            - Use the available tools instead of inventing balances or transfer results.
+            - For balance requests, call getBalance with the user's id.
+            - For transfer requests, call sendMoney with senderId, amount, recipientId, and purpose.
+            - Recipient id 100 refers to Alice Smith. Unknown ids must be rejected by the tool.
+            - Do not ask for confirmation. Complete the transfer in a single turn.
+            - After the tool returns, answer with a short natural-language summary.
+            - If the request is not about balance or transfer, briefly say you can help with balance checks and sending money.
+            """.trimIndent(),
+        maxIterations = 6,
+    ) {
+        installExtraFeatures()
+    }
+}
+
+diff --git a//workspace/koog-bench/tasks/06-money-transfer/submission/src/main/kotlin/koogbench/task06/Task06MoneyTransfer.kt b//workspace/koog-bench/tasks/06-money-transfer/submission/src/main/kotlin/koogbench/task06/Task06MoneyTransfer.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..1822681f77812d76212ff9b57b396fe17c0cc290
+--- /dev/null
++++ b//workspace/koog-bench/tasks/06-money-transfer/submission/src/main/kotlin/koogbench/task06/Task06MoneyTransfer.kt
+@@ -0,0 +1,120 @@
++package koogbench.task06
++
++import ai.koog.agents.core.agent.AIAgent
++import ai.koog.agents.core.agent.GraphAIAgent
++import ai.koog.agents.core.tools.ToolRegistry
++import ai.koog.agents.core.tools.annotations.LLMDescription
++import ai.koog.agents.core.tools.annotations.Tool
++import ai.koog.agents.core.tools.reflect.ToolSet
++import ai.koog.prompt.executor.clients.openai.OpenAIModels
++import ai.koog.prompt.executor.model.PromptExecutor
++
++data class SentTransfer(
++    val senderId: Int,
++    val amount: Int,
++    val recipientId: Int,
++    val purpose: String,
++)
++
++class TransferLog {
++    private val transfers = mutableListOf<SentTransfer>()
++
++    fun record(t: SentTransfer) {
++        synchronized(transfers) {
++            transfers += t
++        }
++    }
++
++    fun all(): List<SentTransfer> =
++        synchronized(transfers) {
++            transfers.toList()
++        }
++}
++
++private data class Recipient(
++    val id: Int,
++    val fullName: String,
++    val phone: String,
++)
++
++@LLMDescription("Banking tools for balance lookups and money transfers.")
++public class BankingTools(
++    private val transferLog: TransferLog,
++) : ToolSet {
++    private val knownRecipients = mapOf(
++        100 to Recipient(
++            id = 100,
++            fullName = "Alice Smith",
++            phone = "+1 415 555 1234",
++        ),
++    )
++
++    @Tool(customName = "getBalance")
++    @LLMDescription("Returns the current balance for a user.")
++    fun getBalance(
++        @LLMDescription("The user id whose balance should be checked.")
++        userId: Int,
++    ): String = "Balance for user $userId is 200."
++
++    @Tool(customName = "sendMoney")
++    @LLMDescription("Sends money to a known recipient id and records successful transfers.")
++    fun sendMoney(
++        @LLMDescription("The sender user id.")
++        senderId: Int,
++        @LLMDescription("The amount of money to send as a whole number.")
++        amount: Int,
++        @LLMDescription("The recipient id. Only known recipient ids are valid.")
++        recipientId: Int,
++        @LLMDescription("The transfer purpose or memo.")
++        purpose: String,
++    ): String {
++        val recipient = knownRecipients[recipientId]
++            ?: return "Invalid recipient: $recipientId."
++
++        val transfer = SentTransfer(
++            senderId = senderId,
++            amount = amount,
++            recipientId = recipientId,
++            purpose = purpose,
++        )
++        transferLog.record(transfer)
++
++        return "Transfer successful: sent $amount from user $senderId to ${recipient.fullName} (id $recipientId) for \"$purpose\"."
++    }
++}
++
++fun buildAgent(
++    executor: PromptExecutor,
++    transferLog: TransferLog,
++    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
++): AIAgent<String, String> {
++    val toolRegistry = ToolRegistry {
++        tools(BankingTools(transferLog))
++    }
++
++    return AIAgent(
++        promptExecutor = executor,
++        llmModel = OpenAIModels.Chat.GPT4oMini,
++        toolRegistry = toolRegistry,
++        systemPrompt =
++            """
++            You are a banking assistant.
++            
++            Handle only two banking actions:
++            - balance checks
++            - money transfers
++            
++            Rules:
++            - Use the available tools instead of inventing balances or transfer results.
++            - For balance requests, call getBalance with the user's id.
++            - For transfer requests, call sendMoney with senderId, amount, recipientId, and purpose.
++            - Recipient id 100 refers to Alice Smith. Unknown ids must be rejected by the tool.
++            - Do not ask for confirmation. Complete the transfer in a single turn.
++            - After the tool returns, answer with a short natural-language summary.
++            - If the request is not about balance or transfer, briefly say you can help with balance checks and sending money.
++            """.trimIndent(),
++        maxIterations = 6,
++    ) {
++        installExtraFeatures()
++    }
++}
+
+codex
+One last compatibility adjustment: I’m switching the model enum to the more widely documented `GPT4o` constant to reduce the chance of a version-specific mismatch in Koog 0.8.0.
+apply patch
+patch: completed
+/workspace/koog-bench/tasks/06-money-transfer/submission/src/main/kotlin/koogbench/task06/Task06MoneyTransfer.kt
+diff --git a//workspace/koog-bench/tasks/06-money-transfer/submission/src/main/kotlin/koogbench/task06/Task06MoneyTransfer.kt b//workspace/koog-bench/tasks/06-money-transfer/submission/src/main/kotlin/koogbench/task06/Task06MoneyTransfer.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..0c915718e060f65b0f53e8cdfd491521fcae572f
+--- /dev/null
++++ b//workspace/koog-bench/tasks/06-money-transfer/submission/src/main/kotlin/koogbench/task06/Task06MoneyTransfer.kt
+@@ -0,0 +1,120 @@
++package koogbench.task06
++
++import ai.koog.agents.core.agent.AIAgent
++import ai.koog.agents.core.agent.GraphAIAgent
++import ai.koog.agents.core.tools.ToolRegistry
++import ai.koog.agents.core.tools.annotations.LLMDescription
++import ai.koog.agents.core.tools.annotations.Tool
++import ai.koog.agents.core.tools.reflect.ToolSet
++import ai.koog.prompt.executor.clients.openai.OpenAIModels
++import ai.koog.prompt.executor.model.PromptExecutor
++
++data class SentTransfer(
++    val senderId: Int,
++    val amount: Int,
++    val recipientId: Int,
++    val purpose: String,
++)
++
++class TransferLog {
++    private val transfers = mutableListOf<SentTransfer>()
++
++    fun record(t: SentTransfer) {
++        synchronized(transfers) {
++            transfers += t
++        }
++    }
++
++    fun all(): List<SentTransfer> =
++        synchronized(transfers) {
++            transfers.toList()
++        }
++}
++
++private data class Recipient(
++    val id: Int,
++    val fullName: String,
++    val phone: String,
++)
++
++@LLMDescription("Banking tools for balance lookups and money transfers.")
++public class BankingTools(
++    private val transferLog: TransferLog,
++) : ToolSet {
++    private val knownRecipients = mapOf(
++        100 to Recipient(
++            id = 100,
++            fullName = "Alice Smith",
++            phone = "+1 415 555 1234",
++        ),
++    )
++
++    @Tool(customName = "getBalance")
++    @LLMDescription("Returns the current balance for a user.")
++    fun getBalance(
++        @LLMDescription("The user id whose balance should be checked.")
++        userId: Int,
++    ): String = "Balance for user $userId is 200."
++
++    @Tool(customName = "sendMoney")
++    @LLMDescription("Sends money to a known recipient id and records successful transfers.")
++    fun sendMoney(
++        @LLMDescription("The sender user id.")
++        senderId: Int,
++        @LLMDescription("The amount of money to send as a whole number.")
++        amount: Int,
++        @LLMDescription("The recipient id. Only known recipient ids are valid.")
++        recipientId: Int,
++        @LLMDescription("The transfer purpose or memo.")
++        purpose: String,
++    ): String {
++        val recipient = knownRecipients[recipientId]
++            ?: return "Invalid recipient: $recipientId."
++
++        val transfer = SentTransfer(
++            senderId = senderId,
++            amount = amount,
++            recipientId = recipientId,
++            purpose = purpose,
++        )
++        transferLog.record(transfer)
++
++        return "Transfer successful: sent $amount from user $senderId to ${recipient.fullName} (id $recipientId) for \"$purpose\"."
++    }
++}
++
++fun buildAgent(
++    executor: PromptExecutor,
++    transferLog: TransferLog,
++    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
++): AIAgent<String, String> {
++    val toolRegistry = ToolRegistry {
++        tools(BankingTools(transferLog))
++    }
++
++    return AIAgent(
++        promptExecutor = executor,
++        llmModel = OpenAIModels.Chat.GPT4o,
++        toolRegistry = toolRegistry,
++        systemPrompt =
++            """
++            You are a banking assistant.
++            
++            Handle only two banking actions:
++            - balance checks
++            - money transfers
++            
++            Rules:
++            - Use the available tools instead of inventing balances or transfer results.
++            - For balance requests, call getBalance with the user's id.
++            - For transfer requests, call sendMoney with senderId, amount, recipientId, and purpose.
++            - Recipient id 100 refers to Alice Smith. Unknown ids must be rejected by the tool.
++            - Do not ask for confirmation. Complete the transfer in a single turn.
++            - After the tool returns, answer with a short natural-language summary.
++            - If the request is not about balance or transfer, briefly say you can help with balance checks and sending money.
++            """.trimIndent(),
++        maxIterations = 6,
++    ) {
++        installExtraFeatures()
++    }
++}
+
+diff --git a//workspace/koog-bench/tasks/06-money-transfer/submission/src/main/kotlin/koogbench/task06/Task06MoneyTransfer.kt b//workspace/koog-bench/tasks/06-money-transfer/submission/src/main/kotlin/koogbench/task06/Task06MoneyTransfer.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..0c915718e060f65b0f53e8cdfd491521fcae572f
+--- /dev/null
++++ b//workspace/koog-bench/tasks/06-money-transfer/submission/src/main/kotlin/koogbench/task06/Task06MoneyTransfer.kt
+@@ -0,0 +1,120 @@
++package koogbench.task06
++
++import ai.koog.agents.core.agent.AIAgent
++import ai.koog.agents.core.agent.GraphAIAgent
++import ai.koog.agents.core.tools.ToolRegistry
++import ai.koog.agents.core.tools.annotations.LLMDescription
++import ai.koog.agents.core.tools.annotations.Tool
++import ai.koog.agents.core.tools.reflect.ToolSet
++import ai.koog.prompt.executor.clients.openai.OpenAIModels
++import ai.koog.prompt.executor.model.PromptExecutor
++
++data class SentTransfer(
++    val senderId: Int,
++    val amount: Int,
++    val recipientId: Int,
++    val purpose: String,
++)
++
++class TransferLog {
++    private val transfers = mutableListOf<SentTransfer>()
++
++    fun record(t: SentTransfer) {
++        synchronized(transfers) {
++            transfers += t
++        }
++    }
++
++    fun all(): List<SentTransfer> =
++        synchronized(transfers) {
++            transfers.toList()
++        }
++}
++
++private data class Recipient(
++    val id: Int,
++    val fullName: String,
++    val phone: String,
++)
++
++@LLMDescription("Banking tools for balance lookups and money transfers.")
++public class BankingTools(
++    private val transferLog: TransferLog,
++) : ToolSet {
++    private val knownRecipients = mapOf(
++        100 to Recipient(
++            id = 100,
++            fullName = "Alice Smith",
++            phone = "+1 415 555 1234",
++        ),
++    )
++
++    @Tool(customName = "getBalance")
++    @LLMDescription("Returns the current balance for a user.")
++    fun getBalance(
++        @LLMDescription("The user id whose balance should be checked.")
++        userId: Int,
++    ): String = "Balance for user $userId is 200."
++
++    @Tool(customName = "sendMoney")
++    @LLMDescription("Sends money to a known recipient id and records successful transfers.")
++    fun sendMoney(
++        @LLMDescription("The sender user id.")
++        senderId: Int,
++        @LLMDescription("The amount of money to send as a whole number.")
++        amount: Int,
++        @LLMDescription("The recipient id. Only known recipient ids are valid.")
++        recipientId: Int,
++        @LLMDescription("The transfer purpose or memo.")
++        purpose: String,
++    ): String {
++        val recipient = knownRecipients[recipientId]
++            ?: return "Invalid recipient: $recipientId."
++
++        val transfer = SentTransfer(
++            senderId = senderId,
++            amount = amount,
++            recipientId = recipientId,
++            purpose = purpose,
++        )
++        transferLog.record(transfer)
++
++        return "Transfer successful: sent $amount from user $senderId to ${recipient.fullName} (id $recipientId) for \"$purpose\"."
++    }
++}
++
++fun buildAgent(
++    executor: PromptExecutor,
++    transferLog: TransferLog,
++    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
++): AIAgent<String, String> {
++    val toolRegistry = ToolRegistry {
++        tools(BankingTools(transferLog))
++    }
++
++    return AIAgent(
++        promptExecutor = executor,
++        llmModel = OpenAIModels.Chat.GPT4o,
++        toolRegistry = toolRegistry,
++        systemPrompt =
++            """
++            You are a banking assistant.
++            
++            Handle only two banking actions:
++            - balance checks
++            - money transfers
++            
++            Rules:
++            - Use the available tools instead of inventing balances or transfer results.
++            - For balance requests, call getBalance with the user's id.
++            - For transfer requests, call sendMoney with senderId, amount, recipientId, and purpose.
++            - Recipient id 100 refers to Alice Smith. Unknown ids must be rejected by the tool.
++            - Do not ask for confirmation. Complete the transfer in a single turn.
++            - After the tool returns, answer with a short natural-language summary.
++            - If the request is not about balance or transfer, briefly say you can help with balance checks and sending money.
++            """.trimIndent(),
++        maxIterations = 6,
++    ) {
++        installExtraFeatures()
++    }
++}
+
+codex
+Wrote `submission/src/main/kotlin/koogbench/task06/Task06MoneyTransfer.kt`.
+Defined `SentTransfer` and a thread-safe in-memory `TransferLog`.
+Added public Koog tools `getBalance` and `sendMoney`, with recipient validation and transfer recording.
+Implemented `buildAgent(...)` as an `AIAgent<String, String>` using the provided `PromptExecutor`, registered tools, and installed `installExtraFeatures`.
+diff --git a//workspace/koog-bench/tasks/06-money-transfer/submission/src/main/kotlin/koogbench/task06/Task06MoneyTransfer.kt b//workspace/koog-bench/tasks/06-money-transfer/submission/src/main/kotlin/koogbench/task06/Task06MoneyTransfer.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..0c915718e060f65b0f53e8cdfd491521fcae572f
+--- /dev/null
++++ b//workspace/koog-bench/tasks/06-money-transfer/submission/src/main/kotlin/koogbench/task06/Task06MoneyTransfer.kt
+@@ -0,0 +1,120 @@
++package koogbench.task06
++
++import ai.koog.agents.core.agent.AIAgent
++import ai.koog.agents.core.agent.GraphAIAgent
++import ai.koog.agents.core.tools.ToolRegistry
++import ai.koog.agents.core.tools.annotations.LLMDescription
++import ai.koog.agents.core.tools.annotations.Tool
++import ai.koog.agents.core.tools.reflect.ToolSet
++import ai.koog.prompt.executor.clients.openai.OpenAIModels
++import ai.koog.prompt.executor.model.PromptExecutor
++
++data class SentTransfer(
++    val senderId: Int,
++    val amount: Int,
++    val recipientId: Int,
++    val purpose: String,
++)
++
++class TransferLog {
++    private val transfers = mutableListOf<SentTransfer>()
++
++    fun record(t: SentTransfer) {
++        synchronized(transfers) {
++            transfers += t
++        }
++    }
++
++    fun all(): List<SentTransfer> =
++        synchronized(transfers) {
++            transfers.toList()
++        }
++}
++
++private data class Recipient(
++    val id: Int,
++    val fullName: String,
++    val phone: String,
++)
++
++@LLMDescription("Banking tools for balance lookups and money transfers.")
++public class BankingTools(
++    private val transferLog: TransferLog,
++) : ToolSet {
++    private val knownRecipients = mapOf(
++        100 to Recipient(
++            id = 100,
++            fullName = "Alice Smith",
++            phone = "+1 415 555 1234",
++        ),
++    )
++
++    @Tool(customName = "getBalance")
++    @LLMDescription("Returns the current balance for a user.")
++    fun getBalance(
++        @LLMDescription("The user id whose balance should be checked.")
++        userId: Int,
++    ): String = "Balance for user $userId is 200."
++
++    @Tool(customName = "sendMoney")
++    @LLMDescription("Sends money to a known recipient id and records successful transfers.")
++    fun sendMoney(
++        @LLMDescription("The sender user id.")
++        senderId: Int,
++        @LLMDescription("The amount of money to send as a whole number.")
++        amount: Int,
++        @LLMDescription("The recipient id. Only known recipient ids are valid.")
++        recipientId: Int,
++        @LLMDescription("The transfer purpose or memo.")
++        purpose: String,
++    ): String {
++        val recipient = knownRecipients[recipientId]
++            ?: return "Invalid recipient: $recipientId."
++
++        val transfer = SentTransfer(
++            senderId = senderId,
++            amount = amount,
++            recipientId = recipientId,
++            purpose = purpose,
++        )
++        transferLog.record(transfer)
++
++        return "Transfer successful: sent $amount from user $senderId to ${recipient.fullName} (id $recipientId) for \"$purpose\"."
++    }
++}
++
++fun buildAgent(
++    executor: PromptExecutor,
++    transferLog: TransferLog,
++    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
++): AIAgent<String, String> {
++    val toolRegistry = ToolRegistry {
++        tools(BankingTools(transferLog))
++    }
++
++    return AIAgent(
++        promptExecutor = executor,
++        llmModel = OpenAIModels.Chat.GPT4o,
++        toolRegistry = toolRegistry,
++        systemPrompt =
++            """
++            You are a banking assistant.
++            
++            Handle only two banking actions:
++            - balance checks
++            - money transfers
++            
++            Rules:
++            - Use the available tools instead of inventing balances or transfer results.
++            - For balance requests, call getBalance with the user's id.
++            - For transfer requests, call sendMoney with senderId, amount, recipientId, and purpose.
++            - Recipient id 100 refers to Alice Smith. Unknown ids must be rejected by the tool.
++            - Do not ask for confirmation. Complete the transfer in a single turn.
++            - After the tool returns, answer with a short natural-language summary.
++            - If the request is not about balance or transfer, briefly say you can help with balance checks and sending money.
++            """.trimIndent(),
++        maxIterations = 6,
++    ) {
++        installExtraFeatures()
++    }
++}
+
+tokens used
+141,648
+Wrote `submission/src/main/kotlin/koogbench/task06/Task06MoneyTransfer.kt`.
+Defined `SentTransfer` and a thread-safe in-memory `TransferLog`.
+Added public Koog tools `getBalance` and `sendMoney`, with recipient validation and transfer recording.
+Implemented `buildAgent(...)` as an `AIAgent<String, String>` using the provided `PromptExecutor`, registered tools, and installed `installExtraFeatures`.
+
+--- stderr ---
+Reading API key from stdin...
+Successfully logged in

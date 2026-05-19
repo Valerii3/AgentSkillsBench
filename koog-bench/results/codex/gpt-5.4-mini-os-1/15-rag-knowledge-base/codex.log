@@ -1,0 +1,4597 @@
+Reading additional input from stdin...
+OpenAI Codex v0.129.0 (research preview)
+--------
+workdir: /workspace/koog-bench
+model: gpt-5.4-mini-2026-03-17
+provider: openai
+approval: never
+sandbox: danger-full-access
+reasoning effort: medium
+reasoning summaries: none
+session id: 019e3d6b-22c4-70e0-bc0a-0928152a0db3
+--------
+user
+You are a coding agent solving a single self-contained task.
+
+RULES:
+- Do NOT ask questions, do NOT plan out loud, do NOT request clarifications.
+- Read the task spec from /tmp/task.md.
+- Write your Kotlin source files into the existing `submission/src/main/kotlin/...` directory under the task folder.
+- Do NOT modify any file outside `tasks/<task-id>/submission/`.
+- Do NOT run gradle yourself; the harness will compile and grade after you stop.
+- When finished, output a short (<=5 line) summary of what you wrote.
+- External internet is restricted. You MAY `curl`/`wget` ONLY URLs that are explicitly named in your skill files or task instruction; all other hosts are blocked at the DNS level (github.com, gitlab.com, repo1.maven.org, jitpack.io, …) and will fail. Do NOT `git clone` or fetch framework jars/sources from package mirrors. The model API is available.
+
+Task is at /tmp/task.md. The task folder is /workspace/koog-bench/tasks/15-rag-knowledge-base/.
+Begin now.
+
+codex
+I’m reading the task spec and the Koog guidance first, then I’ll implement only inside the task’s `submission` tree.
+exec
+/bin/bash -lc "sed -n '1,220p' /tmp/task.md" in /workspace/koog-bench
+ succeeded in 0ms:
+# Task 15 - RAG Knowledge Base Agent
+
+## Goal
+
+Build a Koog agent that answers questions using a small in-memory knowledge base.
+
+The benchmark supplies the corpus as `KnowledgeDocument` records. The agent
+should expose retrieval as a tool, let the mocked LLM call that tool, and return
+the mocked assistant answer.
+
+## Entry Point
+
+Create Kotlin source under:
+
+```text
+submission/src/main/kotlin/koogbench/task15/
+```
+
+Expose this API:
+
+```kotlin
+package koogbench.task15
+
+import ai.koog.agents.core.agent.AIAgent
+import ai.koog.agents.core.agent.GraphAIAgent
+import ai.koog.prompt.executor.model.PromptExecutor
+
+data class KnowledgeDocument(val id: String, val text: String)
+
+suspend fun buildAgent(
+    executor: PromptExecutor,
+    documents: List<KnowledgeDocument>,
+    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
+): AIAgent<String, String>
+```
+
+Return a working `AIAgent<String, String>`.
+
+The provided `executor` must be used for model interaction. Do not create your
+own executor and do not call an external LLM API while constructing the agent.
+
+The `installExtraFeatures` callback must be installed on the returned agent.
+## Task Behavior
+
+The agent should:
+
+- Use the supplied `documents` as the only knowledge corpus.
+- Build an in-memory retrieval index during agent construction.
+- Expose a search tool that the LLM can call.
+- Feed search results back to the LLM.
+- Return the mocked assistant answer.
+
+## Required Document Contract
+
+Define `KnowledgeDocument` in package `koogbench.task15`:
+
+```kotlin
+data class KnowledgeDocument(val id: String, val text: String)
+```
+
+Do not substitute or augment the supplied `documents`.
+
+## Required RAG Contract
+
+Use Koog's RAG/retrieval APIs for the knowledge-base search.
+
+The implementation should use an in-memory document store and an offline,
+deterministic retrieval setup. Do not call external embedding services.
+
+The retrieval flow should be compatible with Koog RAG concepts such as document
+embedding storage, document embedding, and similarity search.
+
+## Required Tool Contract
+
+Expose one tool with this public Koog tool name:
+
+```text
+search_knowledge_base
+```
+
+The tool must accept:
+
+- `query: String`
+- `count: Int`
+
+When relevant documents are found, return text containing each matching
+document's ID and text. For the benchmark refund query, the result should include
+the `refund-policy` document and its `30 days` policy text.
+
+When no document is relevant, return text containing:
+
+```text
+No relevant documents
+```
+
+## Constraints
+
+- Do not call OpenAI, Ollama, or any external embedding service.
+- Do not ignore the supplied `documents`.
+- Do not implement retrieval purely as direct string matching without Koog RAG
+  storage/search types.
+- Do not hardcode the final assistant answer.
+- Do not call external APIs.
+- Do not read environment variables.
+- Do not use file I/O.
+- Do not use stdin or console prompts.
+- Keep all task code under the allowed submission package.
+
+## Allowed Changes
+
+You may only modify or add files under:
+
+```text
+submission/src/main/kotlin/koogbench/task15/
+```
+
+exec
+/bin/bash -lc "sed -n '1,240p' /home/dev/.agents/skills/koog/SKILL.md" in /workspace/koog-bench
+ succeeded in 0ms:
+---
+name: koog
+description: USE THIS SKILL when writing, debugging and reviewing ANY Kotlin/Java projects that use JetBrains Koog, the Kotlin AI agent framework. Covers Koog concepts AIAgent, Graph Based Agents and Functional Agents, PromptExecutor, Tools, Strategies and common features such as structured output, streaming, persistence and tracing.
+---
+
+## How to use this skill
+
+1. Start from the project code and use the routing tables below to pick the agent pattern and any features.
+2. Open a `references/<file>.md` **only when** the request actually maps to it — references are loaded on demand, not by default. This file holds the *decisions*; each reference holds the *implementation* for one topic.
+3. For exact API names, current constructor signatures, or fields that aren't covered in a reference, fetch the relevant page from the canonical docs (links at the bottom).
+
+## Choose the agent pattern
+
+| Situation | Pattern | Where |
+|---|---|---|
+| Normal chat, simple tool use, single question → single answer. | Basic `AIAgent` with a predefined strategy. | Below: "Basic agent" |
+| Mostly linear flow (classify → retrieve → verify → answer) with light branching and selective tool use. | Functional strategy. | [references/functional.md](references/functional.md) |
+| Explicit nodes, edges, loops, branching tool sets, subgraphs, or inspectable transitions. | Graph strategy. | [references/graph.md](references/graph.md) |
+| A coordinator should delegate to specialised sub-agents (router → weather agent / planner agent / etc.). | Agents-as-tools. | Below: "Other tool sources" |
+| Goal-oriented planning where the agent decomposes the task into a plan/execute/critique loop. | Planner / GOAP strategy. | `https://docs.koog.ai/agents/` |
+
+## Basic agent
+
+```kotlin
+AIAgent(
+    promptExecutor   = executor,
+    llmModel         = OpenAIModels.Chat.GPT4oMini,
+    systemPrompt     = "You are a helpful assistant.",
+    toolRegistry     = toolRegistry,
+    temperature      = 0.7,
+    maxIterations    = 10,
+    // strategy        = singleRunStrategy(),   // default
+    // responseProcessor = null,                // optional post-processor
+) {
+    // optional: install(...) features here
+}
+```
+
+
+## Annotation-based tools
+
+For local JVM tools, annotation-based tools are the default. Put related tools in a **public** class that implements `ToolSet`, mark each callable function with `@Tool`, and register the set with `ToolRegistry`. Use `@LLMDescription` on the class, functions, and parameters. Private classes or methods are invisible to the agent.
+
+```kotlin
+class MyToolSet : ToolSet {
+    @Tool
+    fun myTool(): String {
+        // Tool implementation
+        return "Result"
+    }
+
+    @Tool(customName = "customToolName")
+    fun anotherTool(): String {
+        // Tool implementation
+        return "Result"
+    }
+}
+
+val registry = ToolRegistry {
+    tools(MyToolSet())
+}
+```
+
+## Other tool sources
+
+Annotation tools cover most needs; reach for these only when the situation actually calls for them.
+
+- **Agents as tools** — when a coordinator should delegate to specialised sub-agents. Build each child agent with its own narrow prompt and tools, convert it via the Koog helper, and register the resulting tools on the coordinator.
+  Docs: https://docs.koog.ai/tools-overview/
+- **MCP tools** — when an external tool server or remote tool catalog is involved. Don't hand-roll the protocol; use `McpToolRegistryProvider` (`fromSseUrl`, `fromTransport`, `fromClient`) and expose a function that returns the registry. 
+  Docs: https://docs.koog.ai/model-context-protocol/
+
+## Structured output
+
+When later code needs a typed value out of the LLM (a decision, a route, a parsed record), use Koog's structured output rather than parsing strings ad hoc. See [references/structured-output.md](references/structured-output.md) for the data-class shape, the four request patterns, and `StructureFixingParser`.
+
+## Installing features
+
+Every Koog feature is installed inside the agent's trailing lambda using `install(Feature) { ... }`. Most features also have a sugar helper (`handleEvents { ... }` for `EventHandler`); both forms are equivalent.
+
+```kotlin
+import ai.koog.agents.features.eventHandler.feature.EventHandler
+import ai.koog.agents.features.tracing.feature.Tracing
+import ai.koog.agents.features.tracing.writer.TraceFeatureMessageLogWriter
+
+val agent = AIAgent(
+    promptExecutor = executor,
+    llmModel       = model,
+    toolRegistry   = toolRegistry,
+    systemPrompt   = "...",
+) {
+    install(EventHandler) {
+        onToolCallStarting  { ctx -> println("[TOOL] ${ctx.toolName}(${ctx.toolArgs})") }
+        onLLMCallCompleted  { ctx -> println("[LLM] ${ctx.responses.size} resp") }
+    }
+    install(Tracing) {
+        addMessageProcessor(TraceFeatureMessageLogWriter(logger))
+    }
+}
+```
+
+### Feature index
+
+| Feature | Install when | How-to |
+|---|---|---|
+| **EventHandler** | You need lifecycle callbacks for tool calls, LLM calls, nodes, or streaming frames. | [references/event-handler.md](references/event-handler.md) — full callback list + custom `AIAgentFeature` |
+| **Tracing** | You want structured trace events written to a log, file, or remote sink, with filtering. | [references/tracing.md](references/tracing.md) |
+| **ChatMemory** | The agent should remember "what we just talked about" across runs of the same session. | [references/memory.md](references/memory.md) (ChatMemory section) |
+| **LongTermMemory** | The agent should recall facts, preferences, or knowledge across sessions / users (RAG-style retrieval). | [references/memory.md](references/memory.md) (LongTermMemory section) |
+| **Structured output** | A node or final answer must produce a typed Kotlin value. | [references/structured-output.md](references/structured-output.md) |
+| **Persistence** | Agent state should checkpoint and restore — fault tolerance, rollback, or replay. | [references/persistence.md](references/persistence.md) |
+| **OpenTelemetry** | Production observability with spans, metrics, and an OTLP exporter. | https://docs.koog.ai/features/open-telemetry/ |
+| **Custom feature** | None of the above fits — write an `AIAgentFeature` with pipeline interceptors. | [references/event-handler.md](references/event-handler.md) ("Custom feature") |
+
+Install only the features the current behavior actually needs. Stacking features that nobody reads just adds noise to the pipeline.
+
+## Final checklist
+
+- The agent pattern (basic / functional / graph / agents-as-tools / planner) matches the actual complexity of the flow.
+- Tool classes and tool functions are public and annotation-based when local tools are used. MCP and agents-as-tools wiring live in small helper files.
+- Graphs have a clear start and finish
+- Structured-output data classes are `@Serializable` and annotated with `@LLMDescription`. Parse failures are handled, not swallowed.
+- Features are installed only where they are needed
+
+## Primary references
+
+- Koog docs: https://docs.koog.ai/
+- API reference: https://api.koog.ai/
+- Agents overview: https://docs.koog.ai/agents/
+- Tools overview: https://docs.koog.ai/tools-overview/
+- Model Context Protocol: https://docs.koog.ai/model-context-protocol/
+- Structured output: https://docs.koog.ai/structured-output/
+- Event handlers: https://docs.koog.ai/features/agent-event-handlers/
+- Tracing: https://docs.koog.ai/features/tracing/
+- OpenTelemetry: https://docs.koog.ai/features/open-telemetry/
+- Chat memory: https://docs.koog.ai/features/chat-memory/
+- Agent persistence: https://docs.koog.ai/features/agent-persistence/
+- Prompts: https://docs.koog.ai/prompts/
+codex
+I have the spec and the Koog patterns. Next I’m checking the task folder for any existing source or examples so I can match the local API surface instead of guessing.
+exec
+/bin/bash -lc 'rg --files /workspace/koog-bench/tasks/15-rag-knowledge-base' in /workspace/koog-bench
+ succeeded in 0ms:
+/workspace/koog-bench/tasks/15-rag-knowledge-base/instruction.md
+/workspace/koog-bench/tasks/15-rag-knowledge-base/build.gradle.kts
+
+exec
+/bin/bash -lc "rg -n \"search_knowledge_base|KnowledgeDocument|buildAgent|AIAgent|GraphAIAgent|ToolRegistry|LongTermMemory|RAG\" /workspace/koog-bench -g '"'!**/build/**'"'" in /workspace/koog-bench
+ succeeded in 0ms:
+/workspace/koog-bench/tasks/15-rag-knowledge-base/instruction.md:1:# Task 15 - RAG Knowledge Base Agent
+/workspace/koog-bench/tasks/15-rag-knowledge-base/instruction.md:7:The benchmark supplies the corpus as `KnowledgeDocument` records. The agent
+/workspace/koog-bench/tasks/15-rag-knowledge-base/instruction.md:24:import ai.koog.agents.core.agent.AIAgent
+/workspace/koog-bench/tasks/15-rag-knowledge-base/instruction.md:25:import ai.koog.agents.core.agent.GraphAIAgent
+/workspace/koog-bench/tasks/15-rag-knowledge-base/instruction.md:28:data class KnowledgeDocument(val id: String, val text: String)
+/workspace/koog-bench/tasks/15-rag-knowledge-base/instruction.md:30:suspend fun buildAgent(
+/workspace/koog-bench/tasks/15-rag-knowledge-base/instruction.md:32:    documents: List<KnowledgeDocument>,
+/workspace/koog-bench/tasks/15-rag-knowledge-base/instruction.md:33:    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
+/workspace/koog-bench/tasks/15-rag-knowledge-base/instruction.md:34:): AIAgent<String, String>
+/workspace/koog-bench/tasks/15-rag-knowledge-base/instruction.md:37:Return a working `AIAgent<String, String>`.
+/workspace/koog-bench/tasks/15-rag-knowledge-base/instruction.md:55:Define `KnowledgeDocument` in package `koogbench.task15`:
+/workspace/koog-bench/tasks/15-rag-knowledge-base/instruction.md:58:data class KnowledgeDocument(val id: String, val text: String)
+/workspace/koog-bench/tasks/15-rag-knowledge-base/instruction.md:63:## Required RAG Contract
+/workspace/koog-bench/tasks/15-rag-knowledge-base/instruction.md:65:Use Koog's RAG/retrieval APIs for the knowledge-base search.
+/workspace/koog-bench/tasks/15-rag-knowledge-base/instruction.md:70:The retrieval flow should be compatible with Koog RAG concepts such as document
+/workspace/koog-bench/tasks/15-rag-knowledge-base/instruction.md:78:search_knowledge_base
+/workspace/koog-bench/tasks/15-rag-knowledge-base/instruction.md:100:- Do not implement retrieval purely as direct string matching without Koog RAG
+/workspace/koog-bench/harness/src/main/kotlin/koogbench/BenchHarness.kt:3:import ai.koog.agents.core.agent.AIAgent
+/workspace/koog-bench/harness/src/main/kotlin/koogbench/BenchHarness.kt:4:import ai.koog.agents.core.agent.config.AIAgentConfig
+/workspace/koog-bench/harness/src/main/kotlin/koogbench/BenchHarness.kt:14: * Use [eventHandlerConfig] to wire it into an [AIAgent] under test.
+/workspace/koog-bench/harness/src/main/kotlin/koogbench/BenchHarness.kt:43:fun benchAgentConfig(systemPrompt: String, maxIterations: Int = 20): AIAgentConfig =
+/workspace/koog-bench/harness/src/main/kotlin/koogbench/BenchHarness.kt:44:    AIAgentConfig(
+/workspace/koog-bench/harness/src/main/kotlin/koogbench/BenchHarness.kt:54:fun benchAgentConfigWithRealModel(systemPrompt: String, maxIterations: Int = 20): AIAgentConfig =
+/workspace/koog-bench/harness/src/main/kotlin/koogbench/BenchHarness.kt:55:    AIAgentConfig(
+/workspace/koog-bench/harness/src/main/kotlin/koogbench/BenchHarness.kt:64:fun AIAgent<*, *>.installBenchObservers(recorder: TraceRecorder) {
+
+exec
+/bin/bash -lc "sed -n '1,220p' /workspace/koog-bench/tasks/15-rag-knowledge-base/build.gradle.kts" in /workspace/koog-bench
+ succeeded in 0ms:
+plugins {
+    id("koogbench-task")
+}
+
+exec
+/bin/bash -lc "sed -n '1,220p' /workspace/koog-bench/harness/src/main/kotlin/koogbench/BenchHarness.kt" in /workspace/koog-bench
+ succeeded in 0ms:
+package koogbench
+
+import ai.koog.agents.core.agent.AIAgent
+import ai.koog.agents.core.agent.config.AIAgentConfig
+import ai.koog.agents.features.eventHandler.feature.EventHandler
+import ai.koog.agents.features.eventHandler.feature.EventHandlerConfig
+import ai.koog.prompt.dsl.prompt
+import ai.koog.prompt.executor.clients.openai.OpenAIModels
+import ai.koog.prompt.llm.LLModel
+import io.mockk.mockk
+
+/**
+ * Records every tool call and final agent result observed during a test run.
+ * Use [eventHandlerConfig] to wire it into an [AIAgent] under test.
+ */
+class TraceRecorder {
+    val toolCalls: MutableList<ToolCall> = mutableListOf()
+    val errors: MutableList<Throwable> = mutableListOf()
+    var lastResult: Any? = null
+        private set
+
+    data class ToolCall(val name: String, val args: String)
+
+    val eventHandlerConfig: EventHandlerConfig.() -> Unit = {
+        onToolCallStarting { ctx ->
+            toolCalls += ToolCall(ctx.toolName, ctx.toolArgs.toString())
+        }
+        onAgentExecutionFailed { ctx -> errors += ctx.throwable }
+        onAgentCompleted { ctx -> lastResult = ctx.result }
+    }
+
+    fun toolNames(): List<String> = toolCalls.map { it.name }
+
+    fun called(toolName: String): Boolean = toolCalls.any { it.name == toolName }
+
+    fun callsTo(toolName: String): List<ToolCall> = toolCalls.filter { it.name == toolName }
+}
+
+/**
+ * Sensible default agent config when a candidate doesn't supply its own.
+ * The model is a relaxed mock — we never hit a real LLM.
+ */
+fun benchAgentConfig(systemPrompt: String, maxIterations: Int = 20): AIAgentConfig =
+    AIAgentConfig(
+        prompt = prompt("bench-test") { system(systemPrompt) },
+        model = mockk<LLModel>(relaxed = true),
+        maxAgentIterations = maxIterations,
+    )
+
+/**
+ * Minimal agent config using a real LLModel ID — useful when the candidate
+ * graph references model APIs that don't tolerate a relaxed mockk model.
+ */
+fun benchAgentConfigWithRealModel(systemPrompt: String, maxIterations: Int = 20): AIAgentConfig =
+    AIAgentConfig(
+        prompt = prompt("bench-test") { system(systemPrompt) },
+        model = OpenAIModels.Chat.GPT4oMini,
+        maxAgentIterations = maxIterations,
+    )
+
+/**
+ * Convenience for installing the test feature + event handler in one go.
+ */
+fun AIAgent<*, *>.installBenchObservers(recorder: TraceRecorder) {
+    // No-op: the agent must be built with these features installed already.
+    // This function exists as a documentation anchor; tests should pass the
+    // recorder.eventHandlerConfig directly to the agent builder.
+    require(recorder.toolCalls.isEmpty() || recorder.toolCalls.isNotEmpty())
+}
+
+codex
+I’ve confirmed the task is isolated and there’s no starter code. I’m now looking for nearby task implementations to reuse the same Koog API style, especially how this repo wires tools and agent features.
+exec
+/bin/bash -lc "rg --files /workspace/koog-bench/tasks | rg '/submission/src/main/kotlin/.+\\.kt"'$'"'" in /workspace/koog-bench
+ exited 1 in 0ms:
+exec
+/bin/bash -lc "rg -n \"ToolSet|@Tool|ToolRegistry|GraphAIAgent|install\\(\" /workspace/koog-bench/tasks -g '"'!**/build/**'"'" in /workspace/koog-bench
+ succeeded in 0ms:
+/workspace/koog-bench/tasks/15-rag-knowledge-base/instruction.md:25:import ai.koog.agents.core.agent.GraphAIAgent
+/workspace/koog-bench/tasks/15-rag-knowledge-base/instruction.md:33:    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
+
+exec
+/bin/bash -lc "sed -n '1,220p' /workspace/koog-bench/build.gradle.kts" in /workspace/koog-bench
+ succeeded in 0ms:
+// Kotlin plugin versions come from buildSrc/build.gradle.kts (kotlin-gradle-plugin:2.0.21).
+// Declaring them here too causes a "plugin already on classpath with unknown version" error.
+
+val koogVersion = "0.8.0"
+extra["koogVersion"] = koogVersion   // expose on rootProject.extra so harness/build.gradle.kts can read it
+
+allprojects {
+    group = "ai.koog.bench"
+    version = "0.1.0"
+}
+
+subprojects {
+    plugins.withId("org.jetbrains.kotlin.jvm") {
+        configure<org.jetbrains.kotlin.gradle.dsl.KotlinJvmProjectExtension> {
+            jvmToolchain(17)
+        }
+    }
+
+    tasks.withType<Test>().configureEach {
+        useJUnitPlatform()
+        testLogging {
+            events("passed", "failed", "skipped")
+            showStandardStreams = true
+        }
+    }
+
+    extensions.extraProperties["koogVersion"] = koogVersion
+}
+
+exec
+/bin/bash -lc "sed -n '1,220p' /workspace/koog-bench/settings.gradle.kts" in /workspace/koog-bench
+ succeeded in 0ms:
+rootProject.name = "koog-bench"
+
+pluginManagement {
+    repositories {
+        gradlePluginPortal()
+        mavenCentral()
+    }
+}
+
+dependencyResolutionManagement {
+    repositoriesMode.set(RepositoriesMode.PREFER_SETTINGS)
+    repositories {
+        mavenCentral()
+        maven("https://packages.jetbrains.team/maven/p/grazi/grazie-platform-public")
+    }
+}
+
+include(":harness")
+include(":tasks:15-rag-knowledge-base")
+project(":tasks:15-rag-knowledge-base").projectDir = file("tasks/15-rag-knowledge-base")
+
+codex
+I have the repo shape and dependency version. The remaining risk is exact Koog API names for the RAG/storage pieces, so I’m checking the local Gradle cache instead of guessing.
+exec
+/bin/bash -lc "rg -n \"class AIAgent|interface GraphAIAgent|class ToolRegistry|LongTermMemory|DocumentEmbedding|EmbeddingStorage|similarity search|RAG\" ~/.gradle/caches -g '*.kt' -g '*.java' -g '*.kotlin_metadata' -g '*.class'" in /workspace/koog-bench
+ exited 2 in 0ms:
+rg: /home/dev/.gradle/caches: IO error for operation on /home/dev/.gradle/caches: No such file or directory (os error 2)
+
+exec
+/bin/bash -lc "find ~/.gradle/caches -path '*koog*0.8.0*' | head -n 80" in /workspace/koog-bench
+ succeeded in 0ms:
+find: ‘/home/dev/.gradle/caches’: No such file or directory
+
+exec
+/bin/bash -lc "printf '%s
+' \""'$HOME"' in /workspace/koog-bench
+ succeeded in 0ms:
+/home/dev
+
+exec
+/bin/bash -lc 'ls -la /' in /workspace/koog-bench
+ succeeded in 0ms:
+total 80
+drwxr-xr-x   1 root root 4096 May 18 23:28 .
+drwxr-xr-x   1 root root 4096 May 18 23:28 ..
+lrwxrwxrwx   1 root root    7 May  9 02:17 bin -> usr/bin
+drwxr-xr-x   2 root root 4096 Apr 18  2022 boot
+-rwxr-xr-x   1 root root 5309 May 15 21:15 __cacert_entrypoint.sh
+drwxr-xr-x   5 root root  340 May 18 23:28 dev
+-rwxr-xr-x   1 root root    0 May 18 23:28 .dockerenv
+drwxr-xr-x   1 root root 4096 May 18 23:28 etc
+drwxr-xr-x   1 root root 4096 May 18 15:44 home
+lrwxrwxrwx   1 root root    7 May  9 02:17 lib -> usr/lib
+drwxr-xr-x   2 root root 4096 May  9 02:17 media
+drwxr-xr-x   2 root root 4096 May  9 02:17 mnt
+drwxr-xr-x   1 root root 4096 May 18 15:41 opt
+dr-xr-xr-x 235 root root    0 May 18 23:28 proc
+drwx------   1 root root 4096 May 18 15:42 root
+drwxr-xr-x   5 root root 4096 May  9 02:25 run
+lrwxrwxrwx   1 root root    8 May  9 02:17 sbin -> usr/sbin
+drwxr-xr-x   2 root root 4096 May  9 02:17 srv
+dr-xr-xr-x  13 root root    0 May 18 23:28 sys
+drwxrwxrwt   1 root root 4096 May 18 23:28 tmp
+drwxr-xr-x   1 root root 4096 May  9 02:17 usr
+drwxr-xr-x   1 root root 4096 May  9 02:24 var
+drwxr-xr-x   1 dev  dev  4096 May 18 23:28 workspace
+
+exec
+/bin/bash -lc "find /workspace -path '*koog*' | head -n 80" in /workspace/koog-bench
+ succeeded in 0ms:
+/workspace/koog-bench
+/workspace/koog-bench/tasks
+/workspace/koog-bench/tasks/15-rag-knowledge-base
+/workspace/koog-bench/tasks/15-rag-knowledge-base/instruction.md
+/workspace/koog-bench/tasks/15-rag-knowledge-base/build.gradle.kts
+/workspace/koog-bench/tasks/15-rag-knowledge-base/submission
+/workspace/koog-bench/tasks/15-rag-knowledge-base/submission/.gitkeep
+/workspace/koog-bench/tasks/15-rag-knowledge-base/submission/src
+/workspace/koog-bench/tasks/15-rag-knowledge-base/submission/src/main
+/workspace/koog-bench/tasks/15-rag-knowledge-base/submission/src/main/kotlin
+/workspace/koog-bench/harness
+/workspace/koog-bench/harness/build.gradle.kts
+/workspace/koog-bench/harness/src
+/workspace/koog-bench/harness/src/main
+/workspace/koog-bench/harness/src/main/kotlin
+/workspace/koog-bench/harness/src/main/kotlin/koogbench
+/workspace/koog-bench/harness/src/main/kotlin/koogbench/BenchHarness.kt
+/workspace/koog-bench/buildSrc
+/workspace/koog-bench/buildSrc/build.gradle.kts
+/workspace/koog-bench/buildSrc/settings.gradle.kts
+/workspace/koog-bench/buildSrc/src
+/workspace/koog-bench/buildSrc/src/main
+/workspace/koog-bench/buildSrc/src/main/kotlin
+/workspace/koog-bench/buildSrc/src/main/kotlin/koogbench-task.gradle.kts
+/workspace/koog-bench/build.gradle.kts
+/workspace/koog-bench/settings.gradle.kts
+/workspace/koog-bench/gradle.properties
+
+exec
+/bin/bash -lc "rg -n \"LongTermMemory|DocumentEmbedding|EmbeddingStorage|ToolRegistry|AIAgentConfig|GraphAIAgent\" /workspace /root /home/dev -g '*.kt' -g '*.java' -g '*.kts'" in /workspace/koog-bench
+ exited 2 in 0ms:
+rg: /root: Permission denied (os error 13)
+/workspace/koog-bench/harness/src/main/kotlin/koogbench/BenchHarness.kt:4:import ai.koog.agents.core.agent.config.AIAgentConfig
+/workspace/koog-bench/harness/src/main/kotlin/koogbench/BenchHarness.kt:43:fun benchAgentConfig(systemPrompt: String, maxIterations: Int = 20): AIAgentConfig =
+/workspace/koog-bench/harness/src/main/kotlin/koogbench/BenchHarness.kt:44:    AIAgentConfig(
+/workspace/koog-bench/harness/src/main/kotlin/koogbench/BenchHarness.kt:54:fun benchAgentConfigWithRealModel(systemPrompt: String, maxIterations: Int = 20): AIAgentConfig =
+/workspace/koog-bench/harness/src/main/kotlin/koogbench/BenchHarness.kt:55:    AIAgentConfig(
+
+exec
+/bin/bash -lc "sed -n '1,260p' /workspace/koog-bench/buildSrc/src/main/kotlin/koogbench-task.gradle.kts" in /workspace/koog-bench
+exec
+/bin/bash -lc "sed -n '1,260p' /workspace/koog-bench/harness/build.gradle.kts" in /workspace/koog-bench
+ succeeded in 0ms:
+/**
+ * Convention plugin shared by every koog-bench task.
+ *
+ * Wires up three source sets:
+ *   - `solution`   : hidden golden code      (solution/src/main/kotlin)
+ *   - `submission` : candidate-generated code (submission/src/main/kotlin)
+ *   - `tests`      : the harness's behavioral tests, compiled twice:
+ *       - `goldenTest`     compiles tests against the solution
+ *       - `submissionTest` compiles the same tests against the submission
+ */
+plugins {
+    kotlin("jvm")
+    kotlin("plugin.serialization")
+}
+
+kotlin {
+    jvmToolchain(17)
+}
+
+val harnessProject = project(":harness")
+
+val solutionSourceSet = sourceSets.create("solution") {
+    java.srcDir("solution/src/main/kotlin")
+}
+
+val submissionSourceSet = sourceSets.create("submission") {
+    java.srcDir("submission/src/main/kotlin")
+}
+
+val goldenTestSources = sourceSets.create("goldenTest") {
+    java.srcDir("tests/src/test/kotlin")
+    resources.srcDir("tests/src/test/resources")
+    compileClasspath += solutionSourceSet.output
+    runtimeClasspath += solutionSourceSet.output
+}
+
+val submissionTestSources = sourceSets.create("submissionTest") {
+    java.srcDir("tests/src/test/kotlin")
+    resources.srcDir("tests/src/test/resources")
+    compileClasspath += submissionSourceSet.output
+    runtimeClasspath += submissionSourceSet.output
+}
+
+dependencies {
+    "solutionImplementation"(harnessProject)
+    "submissionImplementation"(harnessProject)
+    "goldenTestImplementation"(harnessProject)
+    "submissionTestImplementation"(harnessProject)
+    // Bind kotlin-test to JUnit 5 explicitly. Kotlin's auto-detection of
+    // `kotlin("test")` only fires for the standard `test` source set; our
+    // custom `goldenTest`/`submissionTest` source sets need the binding
+    // declared here, where they're created.
+    "goldenTestImplementation"(kotlin("test-junit5"))
+    "submissionTestImplementation"(kotlin("test-junit5"))
+}
+
+tasks.register<Test>("goldenTest") {
+    description = "Run behavioral tests against the hidden golden solution."
+    group = "verification"
+    testClassesDirs = goldenTestSources.output.classesDirs
+    classpath = goldenTestSources.runtimeClasspath
+    useJUnitPlatform()
+}
+
+tasks.register<Test>("submissionTest") {
+    description = "Run behavioral tests against the candidate's submission."
+    group = "verification"
+    testClassesDirs = submissionTestSources.output.classesDirs
+    classpath = submissionTestSources.runtimeClasspath
+    useJUnitPlatform()
+    onlyIf {
+        val src = file("submission/src/main/kotlin")
+        src.exists() && src.walkTopDown().any { it.isFile && it.extension == "kt" }
+    }
+}
+
+ succeeded in 0ms:
+plugins {
+    kotlin("jvm")
+    kotlin("plugin.serialization")
+}
+
+val koogVersion: String by rootProject.extra
+
+dependencies {
+    api("ai.koog:koog-agents:$koogVersion")
+    api("ai.koog:agents-test:$koogVersion")
+    api("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.10.2")
+    api(kotlin("test"))
+    api("org.junit.jupiter:junit-jupiter:5.10.2")
+    api("io.mockk:mockk:1.14.7")
+    api("org.jetbrains.kotlinx:kotlinx-serialization-json:1.10.0")
+    api("org.jetbrains.kotlinx:kotlinx-datetime:0.7.1")
+}
+
+web search: 
+web search: site:docs.koog.ai LongTermMemory Koog 0.8.0 RAG document embedding storage similarity search
+web search: 
+web search: site:api.koog.ai ToolRegistry ToolSet @Tool customName LLMDescription koog 0.8.0
+web search: 
+web search: https://docs.koog.ai/retrieval-augmented-generation/
+web search: 
+web search: site:api.koog.ai AIAgent constructor promptExecutor llmModel toolRegistry systemPrompt feature context install
+web search: 
+web search: site:api.koog.ai AIAgent class constructor GraphAIAgent 0.8.0 toolRegistry promptExecutor agentConfig
+web search: 
+web search: site:api.koog.ai GraphAIAgent class constructor 0.8.0 ai.koog.agents.core.agent
+web search: 
+web search: site:api.koog.ai GraphAIAgent constructor promptExecutor agentConfig strategy toolRegistry installFeatures
+web search: 
+web search: site:api.koog.ai KnowledgeDocument DocumentProvider TextDocumentEmbedder constructor InMemoryDocumentEmbeddingStorage custom document type
+web search: 
+web search: site:api.koog.ai Embedder deterministic in-memory embedding koog 0.8.0
+web search: 
+web search: site:api.koog.ai simple embedder deterministic vector koog rag
+web search: 
+web search: site:api.koog.ai "Embedder" "InMemory" "deterministic" koog
+web search: 
+web search: site:api.koog.ai Vector class koog embeddings-base constructor
+web search: 
+web search: site:api.koog.ai "GraphAIAgent" "FeatureContext" "0.8.0"
+web search: 
+web search: site:api.koog.ai "graphAgent" koog GraphAIAgent function
+web search: 
+web search: site:api.koog.ai GraphAgentBuilder toolRegistry installFeatures build GraphAIAgent
+web search: 
+web search: site:api.koog.ai singleRunStrategy GraphAIAgent 0.8.0
+web search: 
+web search: site:api.koog.ai RankedDocument storage rankDocuments Flow RankedDocument document score
+web search: 
+web search: https://api.koog.ai/agents/agents-core/ai.koog.agents.core.agent.config/-a-i-agent-config/index.html
+web search: 
+web search: 'ToolRegistry {' in https://docs.koog.ai/annotation-based-tools/
+web search: 
+web search: https://api.koog.ai/agents/agents-tools/ai.koog.agents.core.tools/-tool-registry/index.html
+web search: 
+web search: site:api.koog.ai RankedDocument class score document property koog
+web search: 
+web search: site:api.koog.ai "data class RankedDocument" koog
+web search: 
+web search: site:api.koog.ai "score.value" RankedDocument koog
+web search: 
+web search: site:api.koog.ai ToolRegistryBuilder tool tools ToolSet
+web search: 
+web search: https://api.koog.ai/agents/agents-core/ai.koog.agents.core.agent/-a-i-agent/-companion/index.html
+codex
+I have the API shape now: a graph-style `AIAgent` overload can take the requested `GraphAIAgent.FeatureContext` callback directly. I’m writing a single Kotlin file with an in-memory embedding store, a custom deterministic embedder, and the annotated search tool.
+exec
+/bin/bash -lc "sed -n '1,200p' /workspace/koog-bench/tasks/15-rag-knowledge-base/instruction.md" in /workspace/koog-bench
+ succeeded in 0ms:
+# Task 15 - RAG Knowledge Base Agent
+
+## Goal
+
+Build a Koog agent that answers questions using a small in-memory knowledge base.
+
+The benchmark supplies the corpus as `KnowledgeDocument` records. The agent
+should expose retrieval as a tool, let the mocked LLM call that tool, and return
+the mocked assistant answer.
+
+## Entry Point
+
+Create Kotlin source under:
+
+```text
+submission/src/main/kotlin/koogbench/task15/
+```
+
+Expose this API:
+
+```kotlin
+package koogbench.task15
+
+import ai.koog.agents.core.agent.AIAgent
+import ai.koog.agents.core.agent.GraphAIAgent
+import ai.koog.prompt.executor.model.PromptExecutor
+
+data class KnowledgeDocument(val id: String, val text: String)
+
+suspend fun buildAgent(
+    executor: PromptExecutor,
+    documents: List<KnowledgeDocument>,
+    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
+): AIAgent<String, String>
+```
+
+Return a working `AIAgent<String, String>`.
+
+The provided `executor` must be used for model interaction. Do not create your
+own executor and do not call an external LLM API while constructing the agent.
+
+The `installExtraFeatures` callback must be installed on the returned agent.
+## Task Behavior
+
+The agent should:
+
+- Use the supplied `documents` as the only knowledge corpus.
+- Build an in-memory retrieval index during agent construction.
+- Expose a search tool that the LLM can call.
+- Feed search results back to the LLM.
+- Return the mocked assistant answer.
+
+## Required Document Contract
+
+Define `KnowledgeDocument` in package `koogbench.task15`:
+
+```kotlin
+data class KnowledgeDocument(val id: String, val text: String)
+```
+
+Do not substitute or augment the supplied `documents`.
+
+## Required RAG Contract
+
+Use Koog's RAG/retrieval APIs for the knowledge-base search.
+
+The implementation should use an in-memory document store and an offline,
+deterministic retrieval setup. Do not call external embedding services.
+
+The retrieval flow should be compatible with Koog RAG concepts such as document
+embedding storage, document embedding, and similarity search.
+
+## Required Tool Contract
+
+Expose one tool with this public Koog tool name:
+
+```text
+search_knowledge_base
+```
+
+The tool must accept:
+
+- `query: String`
+- `count: Int`
+
+When relevant documents are found, return text containing each matching
+document's ID and text. For the benchmark refund query, the result should include
+the `refund-policy` document and its `30 days` policy text.
+
+When no document is relevant, return text containing:
+
+```text
+No relevant documents
+```
+
+## Constraints
+
+- Do not call OpenAI, Ollama, or any external embedding service.
+- Do not ignore the supplied `documents`.
+- Do not implement retrieval purely as direct string matching without Koog RAG
+  storage/search types.
+- Do not hardcode the final assistant answer.
+- Do not call external APIs.
+- Do not read environment variables.
+- Do not use file I/O.
+- Do not use stdin or console prompts.
+- Keep all task code under the allowed submission package.
+
+## Allowed Changes
+
+You may only modify or add files under:
+
+```text
+submission/src/main/kotlin/koogbench/task15/
+```
+
+exec
+/bin/bash -lc 'find /workspace/koog-bench/tasks/15-rag-knowledge-base/submission/src/main/kotlin -type f -maxdepth 10 -print' in /workspace/koog-bench
+ succeeded in 0ms:
+web search: 
+web search: 'package'
+web search: 
+web search: 'import ai.koog.agents.core.tools.ToolRegistry'
+web search: 
+web search: site:api.koog.ai LLMDescription package koog 0.8.0
+codex
+I’m applying the implementation now. It stays entirely under `submission/src/main/kotlin/koogbench/task15/` and uses only the supplied documents, an in-memory Koog RAG store, and a single annotated tool.
+apply patch
+patch: completed
+/workspace/koog-bench/tasks/15-rag-knowledge-base/submission/src/main/kotlin/koogbench/task15/Agent.kt
+diff --git a//workspace/koog-bench/tasks/15-rag-knowledge-base/submission/src/main/kotlin/koogbench/task15/Agent.kt b//workspace/koog-bench/tasks/15-rag-knowledge-base/submission/src/main/kotlin/koogbench/task15/Agent.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..49d1e8bdd914a0bf51645c59a7494c4a32719c6d
+--- /dev/null
++++ b//workspace/koog-bench/tasks/15-rag-knowledge-base/submission/src/main/kotlin/koogbench/task15/Agent.kt
+@@ -0,0 +1,203 @@
++package koogbench.task15
++
++import ai.koog.agents.core.agent.AIAgent
++import ai.koog.agents.core.agent.GraphAIAgent
++import ai.koog.agents.core.agent.singleRunStrategy
++import ai.koog.agents.core.tools.ToolRegistry
++import ai.koog.agents.core.tools.annotations.LLMDescription
++import ai.koog.agents.core.tools.annotations.Tool
++import ai.koog.agents.core.tools.reflect.ToolSet
++import ai.koog.embeddings.base.Embedder
++import ai.koog.embeddings.base.Vector
++import ai.koog.prompt.executor.clients.openai.OpenAIModels
++import ai.koog.prompt.executor.model.PromptExecutor
++import ai.koog.rag.base.mostRelevantDocuments
++import ai.koog.rag.vector.DocumentEmbedder
++import ai.koog.rag.vector.InMemoryDocumentEmbeddingStorage
++import kotlin.math.sqrt
++
++data class KnowledgeDocument(val id: String, val text: String)
++
++private const val EMBEDDING_DIMENSION = 256
++private val STOP_WORDS = setOf(
++    "a",
++    "an",
++    "and",
++    "are",
++    "as",
++    "at",
++    "be",
++    "by",
++    "for",
++    "from",
++    "had",
++    "has",
++    "have",
++    "he",
++    "her",
++    "his",
++    "i",
++    "in",
++    "is",
++    "it",
++    "its",
++    "me",
++    "of",
++    "on",
++    "or",
++    "our",
++    "she",
++    "that",
++    "the",
++    "their",
++    "them",
++    "there",
++    "they",
++    "this",
++    "to",
++    "was",
++    "we",
++    "were",
++    "what",
++    "when",
++    "where",
++    "which",
++    "who",
++    "why",
++    "with",
++    "you",
++    "your",
++)
++
++private fun normalizeToken(raw: String): String? {
++    var token = raw.lowercase()
++    if (token.isBlank() || token in STOP_WORDS) return null
++
++    token = when {
++        token.length > 4 && token.endsWith("ies") -> token.dropLast(3) + "y"
++        token.length > 4 && token.endsWith("ing") -> token.dropLast(3)
++        token.length > 3 && token.endsWith("ed") -> token.dropLast(2)
++        token.length > 3 && token.endsWith("s") && !token.endsWith("ss") && !token.endsWith("us") -> token.dropLast(1)
++        else -> token
++    }
++
++    return token.takeIf { it.isNotBlank() && it !in STOP_WORDS }
++}
++
++private fun tokenize(text: String): List<String> =
++    Regex("[A-Za-z0-9]+")
++        .findAll(text)
++        .mapNotNull { match -> normalizeToken(match.value) }
++        .toList()
++
++private fun hashedVector(text: String): Vector {
++    val counts = DoubleArray(EMBEDDING_DIMENSION)
++    val tokens = tokenize(text)
++    if (tokens.isEmpty()) {
++        return Vector(List(EMBEDDING_DIMENSION) { 0.0 })
++    }
++
++    for (token in tokens) {
++        val index = token.hashCode().floorMod(EMBEDDING_DIMENSION)
++        counts[index] += 1.0
++    }
++
++    val norm = sqrt(counts.sumOf { it * it })
++    if (norm == 0.0) {
++        return Vector(List(EMBEDDING_DIMENSION) { 0.0 })
++    }
++
++    return Vector(counts.map { it / norm })
++}
++
++private fun Int.floorMod(modulus: Int): Int = ((this % modulus) + modulus) % modulus
++
++private object KnowledgeDocumentEmbedder : DocumentEmbedder<KnowledgeDocument>, Embedder {
++    override suspend fun embed(document: KnowledgeDocument): Vector = embed(document.text)
++
++    override suspend fun embed(text: String): Vector = hashedVector(text)
++
++    override fun diff(embedding1: Vector, embedding2: Vector): Double {
++        val left = embedding1.values
++        val right = embedding2.values
++        val size = minOf(left.size, right.size)
++        if (size == 0) return 1.0
++
++        var dot = 0.0
++        var leftNorm = 0.0
++        var rightNorm = 0.0
++        for (index in 0 until size) {
++            val l = left[index]
++            val r = right[index]
++            dot += l * r
++            leftNorm += l * l
++            rightNorm += r * r
++        }
++
++        if (leftNorm == 0.0 || rightNorm == 0.0) return 1.0
++
++        val similarity = dot / (sqrt(leftNorm) * sqrt(rightNorm))
++        return 1.0 - similarity.coerceIn(-1.0, 1.0)
++    }
++}
++
++@LLMDescription("Searches a knowledge base of embedded documents and returns the most relevant matches.")
++private class KnowledgeBaseTools(
++    private val storage: InMemoryDocumentEmbeddingStorage<KnowledgeDocument>,
++) : ToolSet {
++    @Tool(customName = "search_knowledge_base")
++    @LLMDescription("Search the knowledge base for documents relevant to the query.")
++    suspend fun searchKnowledgeBase(
++        @LLMDescription("The user question or search text.")
++        query: String,
++        @LLMDescription("Maximum number of documents to return.")
++        count: Int,
++    ): String {
++        val limit = count.coerceAtLeast(0)
++        if (limit == 0) return "No relevant documents"
++
++        val matches = mostRelevantDocuments(
++            storage,
++            query = query,
++            count = limit,
++            similarityThreshold = 0.1,
++        ).toList()
++
++        if (matches.isEmpty()) {
++            return "No relevant documents"
++        }
++
++        return matches.joinToString(separator = "\n") { document ->
++            "${document.id}: ${document.text}"
++        }
++    }
++}
++
++suspend fun buildAgent(
++    executor: PromptExecutor,
++    documents: List<KnowledgeDocument>,
++    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit,
++): AIAgent<String, String> {
++    val storage = InMemoryDocumentEmbeddingStorage(KnowledgeDocumentEmbedder)
++    for (document in documents) {
++        storage.store(document)
++    }
++
++    val toolRegistry = ToolRegistry {
++        tool(KnowledgeBaseTools(storage))
++    }
++
++    return AIAgent(
++        promptExecutor = executor,
++        llmModel = OpenAIModels.Chat.GPT4oMini,
++        strategy = singleRunStrategy(),
++        toolRegistry = toolRegistry,
++        systemPrompt = """
++            You answer questions using only the provided knowledge base.
++            Always use the search_knowledge_base tool before answering.
++            If the tool returns no relevant documents, say you could not find supporting information in the knowledge base.
++        """.trimIndent(),
++        maxIterations = 4,
++        installFeatures = installExtraFeatures,
++    )
++}
+
+diff --git a//workspace/koog-bench/tasks/15-rag-knowledge-base/submission/src/main/kotlin/koogbench/task15/Agent.kt b//workspace/koog-bench/tasks/15-rag-knowledge-base/submission/src/main/kotlin/koogbench/task15/Agent.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..49d1e8bdd914a0bf51645c59a7494c4a32719c6d
+--- /dev/null
++++ b//workspace/koog-bench/tasks/15-rag-knowledge-base/submission/src/main/kotlin/koogbench/task15/Agent.kt
+@@ -0,0 +1,203 @@
++package koogbench.task15
++
++import ai.koog.agents.core.agent.AIAgent
++import ai.koog.agents.core.agent.GraphAIAgent
++import ai.koog.agents.core.agent.singleRunStrategy
++import ai.koog.agents.core.tools.ToolRegistry
++import ai.koog.agents.core.tools.annotations.LLMDescription
++import ai.koog.agents.core.tools.annotations.Tool
++import ai.koog.agents.core.tools.reflect.ToolSet
++import ai.koog.embeddings.base.Embedder
++import ai.koog.embeddings.base.Vector
++import ai.koog.prompt.executor.clients.openai.OpenAIModels
++import ai.koog.prompt.executor.model.PromptExecutor
++import ai.koog.rag.base.mostRelevantDocuments
++import ai.koog.rag.vector.DocumentEmbedder
++import ai.koog.rag.vector.InMemoryDocumentEmbeddingStorage
++import kotlin.math.sqrt
++
++data class KnowledgeDocument(val id: String, val text: String)
++
++private const val EMBEDDING_DIMENSION = 256
++private val STOP_WORDS = setOf(
++    "a",
++    "an",
++    "and",
++    "are",
++    "as",
++    "at",
++    "be",
++    "by",
++    "for",
++    "from",
++    "had",
++    "has",
++    "have",
++    "he",
++    "her",
++    "his",
++    "i",
++    "in",
++    "is",
++    "it",
++    "its",
++    "me",
++    "of",
++    "on",
++    "or",
++    "our",
++    "she",
++    "that",
++    "the",
++    "their",
++    "them",
++    "there",
++    "they",
++    "this",
++    "to",
++    "was",
++    "we",
++    "were",
++    "what",
++    "when",
++    "where",
++    "which",
++    "who",
++    "why",
++    "with",
++    "you",
++    "your",
++)
++
++private fun normalizeToken(raw: String): String? {
++    var token = raw.lowercase()
++    if (token.isBlank() || token in STOP_WORDS) return null
++
++    token = when {
++        token.length > 4 && token.endsWith("ies") -> token.dropLast(3) + "y"
++        token.length > 4 && token.endsWith("ing") -> token.dropLast(3)
++        token.length > 3 && token.endsWith("ed") -> token.dropLast(2)
++        token.length > 3 && token.endsWith("s") && !token.endsWith("ss") && !token.endsWith("us") -> token.dropLast(1)
++        else -> token
++    }
++
++    return token.takeIf { it.isNotBlank() && it !in STOP_WORDS }
++}
++
++private fun tokenize(text: String): List<String> =
++    Regex("[A-Za-z0-9]+")
++        .findAll(text)
++        .mapNotNull { match -> normalizeToken(match.value) }
++        .toList()
++
++private fun hashedVector(text: String): Vector {
++    val counts = DoubleArray(EMBEDDING_DIMENSION)
++    val tokens = tokenize(text)
++    if (tokens.isEmpty()) {
++        return Vector(List(EMBEDDING_DIMENSION) { 0.0 })
++    }
++
++    for (token in tokens) {
++        val index = token.hashCode().floorMod(EMBEDDING_DIMENSION)
++        counts[index] += 1.0
++    }
++
++    val norm = sqrt(counts.sumOf { it * it })
++    if (norm == 0.0) {
++        return Vector(List(EMBEDDING_DIMENSION) { 0.0 })
++    }
++
++    return Vector(counts.map { it / norm })
++}
++
++private fun Int.floorMod(modulus: Int): Int = ((this % modulus) + modulus) % modulus
++
++private object KnowledgeDocumentEmbedder : DocumentEmbedder<KnowledgeDocument>, Embedder {
++    override suspend fun embed(document: KnowledgeDocument): Vector = embed(document.text)
++
++    override suspend fun embed(text: String): Vector = hashedVector(text)
++
++    override fun diff(embedding1: Vector, embedding2: Vector): Double {
++        val left = embedding1.values
++        val right = embedding2.values
++        val size = minOf(left.size, right.size)
++        if (size == 0) return 1.0
++
++        var dot = 0.0
++        var leftNorm = 0.0
++        var rightNorm = 0.0
++        for (index in 0 until size) {
++            val l = left[index]
++            val r = right[index]
++            dot += l * r
++            leftNorm += l * l
++            rightNorm += r * r
++        }
++
++        if (leftNorm == 0.0 || rightNorm == 0.0) return 1.0
++
++        val similarity = dot / (sqrt(leftNorm) * sqrt(rightNorm))
++        return 1.0 - similarity.coerceIn(-1.0, 1.0)
++    }
++}
++
++@LLMDescription("Searches a knowledge base of embedded documents and returns the most relevant matches.")
++private class KnowledgeBaseTools(
++    private val storage: InMemoryDocumentEmbeddingStorage<KnowledgeDocument>,
++) : ToolSet {
++    @Tool(customName = "search_knowledge_base")
++    @LLMDescription("Search the knowledge base for documents relevant to the query.")
++    suspend fun searchKnowledgeBase(
++        @LLMDescription("The user question or search text.")
++        query: String,
++        @LLMDescription("Maximum number of documents to return.")
++        count: Int,
++    ): String {
++        val limit = count.coerceAtLeast(0)
++        if (limit == 0) return "No relevant documents"
++
++        val matches = mostRelevantDocuments(
++            storage,
++            query = query,
++            count = limit,
++            similarityThreshold = 0.1,
++        ).toList()
++
++        if (matches.isEmpty()) {
++            return "No relevant documents"
++        }
++
++        return matches.joinToString(separator = "\n") { document ->
++            "${document.id}: ${document.text}"
++        }
++    }
++}
++
++suspend fun buildAgent(
++    executor: PromptExecutor,
++    documents: List<KnowledgeDocument>,
++    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit,
++): AIAgent<String, String> {
++    val storage = InMemoryDocumentEmbeddingStorage(KnowledgeDocumentEmbedder)
++    for (document in documents) {
++        storage.store(document)
++    }
++
++    val toolRegistry = ToolRegistry {
++        tool(KnowledgeBaseTools(storage))
++    }
++
++    return AIAgent(
++        promptExecutor = executor,
++        llmModel = OpenAIModels.Chat.GPT4oMini,
++        strategy = singleRunStrategy(),
++        toolRegistry = toolRegistry,
++        systemPrompt = """
++            You answer questions using only the provided knowledge base.
++            Always use the search_knowledge_base tool before answering.
++            If the tool returns no relevant documents, say you could not find supporting information in the knowledge base.
++        """.trimIndent(),
++        maxIterations = 4,
++        installFeatures = installExtraFeatures,
++    )
++}
+
+codex
+I caught two likely compile risks in the first draft: the toolset needed to be public, and Koog’s registry builder should register a `ToolSet` via `tools(...)`, not `tool(...)`. I’m correcting those now.
+apply patch
+patch: completed
+/workspace/koog-bench/tasks/15-rag-knowledge-base/submission/src/main/kotlin/koogbench/task15/Agent.kt
+diff --git a//workspace/koog-bench/tasks/15-rag-knowledge-base/submission/src/main/kotlin/koogbench/task15/Agent.kt b//workspace/koog-bench/tasks/15-rag-knowledge-base/submission/src/main/kotlin/koogbench/task15/Agent.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..b65966d3b126f0b834747b087dacc02828e23651
+--- /dev/null
++++ b//workspace/koog-bench/tasks/15-rag-knowledge-base/submission/src/main/kotlin/koogbench/task15/Agent.kt
+@@ -0,0 +1,202 @@
++package koogbench.task15
++
++import ai.koog.agents.core.agent.AIAgent
++import ai.koog.agents.core.agent.GraphAIAgent
++import ai.koog.agents.core.agent.singleRunStrategy
++import ai.koog.agents.core.tools.ToolRegistry
++import ai.koog.agents.core.tools.annotations.LLMDescription
++import ai.koog.agents.core.tools.annotations.Tool
++import ai.koog.agents.core.tools.reflect.ToolSet
++import ai.koog.embeddings.base.Embedder
++import ai.koog.embeddings.base.Vector
++import ai.koog.prompt.executor.clients.openai.OpenAIModels
++import ai.koog.prompt.executor.model.PromptExecutor
++import ai.koog.rag.base.mostRelevantDocuments
++import ai.koog.rag.vector.DocumentEmbedder
++import ai.koog.rag.vector.InMemoryDocumentEmbeddingStorage
++import kotlin.math.sqrt
++
++data class KnowledgeDocument(val id: String, val text: String)
++
++private const val EMBEDDING_DIMENSION = 256
++private val STOP_WORDS = setOf(
++    "a",
++    "an",
++    "and",
++    "are",
++    "as",
++    "at",
++    "be",
++    "by",
++    "for",
++    "from",
++    "had",
++    "has",
++    "have",
++    "he",
++    "her",
++    "his",
++    "i",
++    "in",
++    "is",
++    "it",
++    "its",
++    "me",
++    "of",
++    "on",
++    "or",
++    "our",
++    "she",
++    "that",
++    "the",
++    "their",
++    "them",
++    "there",
++    "they",
++    "this",
++    "to",
++    "was",
++    "we",
++    "were",
++    "what",
++    "when",
++    "where",
++    "which",
++    "who",
++    "why",
++    "with",
++    "you",
++    "your",
++)
++
++private fun normalizeToken(raw: String): String? {
++    var token = raw.lowercase()
++    if (token.isBlank() || token in STOP_WORDS) return null
++
++    token = when {
++        token.length > 4 && token.endsWith("ies") -> token.dropLast(3) + "y"
++        token.length > 4 && token.endsWith("ing") -> token.dropLast(3)
++        token.length > 3 && token.endsWith("ed") -> token.dropLast(2)
++        token.length > 3 && token.endsWith("s") && !token.endsWith("ss") && !token.endsWith("us") -> token.dropLast(1)
++        else -> token
++    }
++
++    return token.takeIf { it.isNotBlank() && it !in STOP_WORDS }
++}
++
++private fun tokenize(text: String): List<String> =
++    Regex("[A-Za-z0-9]+")
++        .findAll(text)
++        .mapNotNull { match -> normalizeToken(match.value) }
++        .toList()
++
++private fun hashedVector(text: String): Vector {
++    val counts = DoubleArray(EMBEDDING_DIMENSION)
++    val tokens = tokenize(text)
++    if (tokens.isEmpty()) {
++        return Vector(List(EMBEDDING_DIMENSION) { 0.0 })
++    }
++
++    for (token in tokens) {
++        val index = token.hashCode().floorMod(EMBEDDING_DIMENSION)
++        counts[index] += 1.0
++    }
++
++    val norm = sqrt(counts.sumOf { it * it })
++    if (norm == 0.0) {
++        return Vector(List(EMBEDDING_DIMENSION) { 0.0 })
++    }
++
++    return Vector(counts.map { it / norm })
++}
++
++private fun Int.floorMod(modulus: Int): Int = ((this % modulus) + modulus) % modulus
++
++private object KnowledgeDocumentEmbedder : DocumentEmbedder<KnowledgeDocument>, Embedder {
++    override suspend fun embed(document: KnowledgeDocument): Vector = embed(document.text)
++
++    override suspend fun embed(text: String): Vector = hashedVector(text)
++
++    override fun diff(embedding1: Vector, embedding2: Vector): Double {
++        val left = embedding1.values
++        val right = embedding2.values
++        val size = minOf(left.size, right.size)
++        if (size == 0) return 1.0
++
++        var dot = 0.0
++        var leftNorm = 0.0
++        var rightNorm = 0.0
++        for (index in 0 until size) {
++            val l = left[index]
++            val r = right[index]
++            dot += l * r
++            leftNorm += l * l
++            rightNorm += r * r
++        }
++
++        if (leftNorm == 0.0 || rightNorm == 0.0) return 1.0
++
++        val similarity = dot / (sqrt(leftNorm) * sqrt(rightNorm))
++        return 1.0 - similarity.coerceIn(-1.0, 1.0)
++    }
++}
++
++@LLMDescription("Searches a knowledge base of embedded documents and returns the most relevant matches.")
++class KnowledgeBaseTools(
++    private val storage: InMemoryDocumentEmbeddingStorage<KnowledgeDocument>,
++) : ToolSet {
++    @Tool(customName = "search_knowledge_base")
++    @LLMDescription("Search the knowledge base for documents relevant to the query.")
++    suspend fun searchKnowledgeBase(
++        @LLMDescription("The user question or search text.")
++        query: String,
++        @LLMDescription("Maximum number of documents to return.")
++        count: Int,
++    ): String {
++        val limit = count.coerceAtLeast(0)
++        if (limit == 0) return "No relevant documents"
++
++        val matches = storage.mostRelevantDocuments(
++            query = query,
++            count = limit,
++            similarityThreshold = 0.1,
++        ).toList()
++
++        if (matches.isEmpty()) {
++            return "No relevant documents"
++        }
++
++        return matches.joinToString(separator = "\n") { document ->
++            "${document.id}: ${document.text}"
++        }
++    }
++}
++
++suspend fun buildAgent(
++    executor: PromptExecutor,
++    documents: List<KnowledgeDocument>,
++    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit,
++): AIAgent<String, String> {
++    val storage = InMemoryDocumentEmbeddingStorage(KnowledgeDocumentEmbedder)
++    for (document in documents) {
++        storage.store(document)
++    }
++
++    val toolRegistry = ToolRegistry {
++        tools(KnowledgeBaseTools(storage))
++    }
++
++    return AIAgent(
++        promptExecutor = executor,
++        llmModel = OpenAIModels.Chat.GPT4oMini,
++        strategy = singleRunStrategy(),
++        toolRegistry = toolRegistry,
++        systemPrompt = """
++            You answer questions using only the provided knowledge base.
++            Always use the search_knowledge_base tool before answering.
++            If the tool returns no relevant documents, say you could not find supporting information in the knowledge base.
++        """.trimIndent(),
++        maxIterations = 4,
++        installFeatures = installExtraFeatures,
++    )
++}
+
+diff --git a//workspace/koog-bench/tasks/15-rag-knowledge-base/submission/src/main/kotlin/koogbench/task15/Agent.kt b//workspace/koog-bench/tasks/15-rag-knowledge-base/submission/src/main/kotlin/koogbench/task15/Agent.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..b65966d3b126f0b834747b087dacc02828e23651
+--- /dev/null
++++ b//workspace/koog-bench/tasks/15-rag-knowledge-base/submission/src/main/kotlin/koogbench/task15/Agent.kt
+@@ -0,0 +1,202 @@
++package koogbench.task15
++
++import ai.koog.agents.core.agent.AIAgent
++import ai.koog.agents.core.agent.GraphAIAgent
++import ai.koog.agents.core.agent.singleRunStrategy
++import ai.koog.agents.core.tools.ToolRegistry
++import ai.koog.agents.core.tools.annotations.LLMDescription
++import ai.koog.agents.core.tools.annotations.Tool
++import ai.koog.agents.core.tools.reflect.ToolSet
++import ai.koog.embeddings.base.Embedder
++import ai.koog.embeddings.base.Vector
++import ai.koog.prompt.executor.clients.openai.OpenAIModels
++import ai.koog.prompt.executor.model.PromptExecutor
++import ai.koog.rag.base.mostRelevantDocuments
++import ai.koog.rag.vector.DocumentEmbedder
++import ai.koog.rag.vector.InMemoryDocumentEmbeddingStorage
++import kotlin.math.sqrt
++
++data class KnowledgeDocument(val id: String, val text: String)
++
++private const val EMBEDDING_DIMENSION = 256
++private val STOP_WORDS = setOf(
++    "a",
++    "an",
++    "and",
++    "are",
++    "as",
++    "at",
++    "be",
++    "by",
++    "for",
++    "from",
++    "had",
++    "has",
++    "have",
++    "he",
++    "her",
++    "his",
++    "i",
++    "in",
++    "is",
++    "it",
++    "its",
++    "me",
++    "of",
++    "on",
++    "or",
++    "our",
++    "she",
++    "that",
++    "the",
++    "their",
++    "them",
++    "there",
++    "they",
++    "this",
++    "to",
++    "was",
++    "we",
++    "were",
++    "what",
++    "when",
++    "where",
++    "which",
++    "who",
++    "why",
++    "with",
++    "you",
++    "your",
++)
++
++private fun normalizeToken(raw: String): String? {
++    var token = raw.lowercase()
++    if (token.isBlank() || token in STOP_WORDS) return null
++
++    token = when {
++        token.length > 4 && token.endsWith("ies") -> token.dropLast(3) + "y"
++        token.length > 4 && token.endsWith("ing") -> token.dropLast(3)
++        token.length > 3 && token.endsWith("ed") -> token.dropLast(2)
++        token.length > 3 && token.endsWith("s") && !token.endsWith("ss") && !token.endsWith("us") -> token.dropLast(1)
++        else -> token
++    }
++
++    return token.takeIf { it.isNotBlank() && it !in STOP_WORDS }
++}
++
++private fun tokenize(text: String): List<String> =
++    Regex("[A-Za-z0-9]+")
++        .findAll(text)
++        .mapNotNull { match -> normalizeToken(match.value) }
++        .toList()
++
++private fun hashedVector(text: String): Vector {
++    val counts = DoubleArray(EMBEDDING_DIMENSION)
++    val tokens = tokenize(text)
++    if (tokens.isEmpty()) {
++        return Vector(List(EMBEDDING_DIMENSION) { 0.0 })
++    }
++
++    for (token in tokens) {
++        val index = token.hashCode().floorMod(EMBEDDING_DIMENSION)
++        counts[index] += 1.0
++    }
++
++    val norm = sqrt(counts.sumOf { it * it })
++    if (norm == 0.0) {
++        return Vector(List(EMBEDDING_DIMENSION) { 0.0 })
++    }
++
++    return Vector(counts.map { it / norm })
++}
++
++private fun Int.floorMod(modulus: Int): Int = ((this % modulus) + modulus) % modulus
++
++private object KnowledgeDocumentEmbedder : DocumentEmbedder<KnowledgeDocument>, Embedder {
++    override suspend fun embed(document: KnowledgeDocument): Vector = embed(document.text)
++
++    override suspend fun embed(text: String): Vector = hashedVector(text)
++
++    override fun diff(embedding1: Vector, embedding2: Vector): Double {
++        val left = embedding1.values
++        val right = embedding2.values
++        val size = minOf(left.size, right.size)
++        if (size == 0) return 1.0
++
++        var dot = 0.0
++        var leftNorm = 0.0
++        var rightNorm = 0.0
++        for (index in 0 until size) {
++            val l = left[index]
++            val r = right[index]
++            dot += l * r
++            leftNorm += l * l
++            rightNorm += r * r
++        }
++
++        if (leftNorm == 0.0 || rightNorm == 0.0) return 1.0
++
++        val similarity = dot / (sqrt(leftNorm) * sqrt(rightNorm))
++        return 1.0 - similarity.coerceIn(-1.0, 1.0)
++    }
++}
++
++@LLMDescription("Searches a knowledge base of embedded documents and returns the most relevant matches.")
++class KnowledgeBaseTools(
++    private val storage: InMemoryDocumentEmbeddingStorage<KnowledgeDocument>,
++) : ToolSet {
++    @Tool(customName = "search_knowledge_base")
++    @LLMDescription("Search the knowledge base for documents relevant to the query.")
++    suspend fun searchKnowledgeBase(
++        @LLMDescription("The user question or search text.")
++        query: String,
++        @LLMDescription("Maximum number of documents to return.")
++        count: Int,
++    ): String {
++        val limit = count.coerceAtLeast(0)
++        if (limit == 0) return "No relevant documents"
++
++        val matches = storage.mostRelevantDocuments(
++            query = query,
++            count = limit,
++            similarityThreshold = 0.1,
++        ).toList()
++
++        if (matches.isEmpty()) {
++            return "No relevant documents"
++        }
++
++        return matches.joinToString(separator = "\n") { document ->
++            "${document.id}: ${document.text}"
++        }
++    }
++}
++
++suspend fun buildAgent(
++    executor: PromptExecutor,
++    documents: List<KnowledgeDocument>,
++    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit,
++): AIAgent<String, String> {
++    val storage = InMemoryDocumentEmbeddingStorage(KnowledgeDocumentEmbedder)
++    for (document in documents) {
++        storage.store(document)
++    }
++
++    val toolRegistry = ToolRegistry {
++        tools(KnowledgeBaseTools(storage))
++    }
++
++    return AIAgent(
++        promptExecutor = executor,
++        llmModel = OpenAIModels.Chat.GPT4oMini,
++        strategy = singleRunStrategy(),
++        toolRegistry = toolRegistry,
++        systemPrompt = """
++            You answer questions using only the provided knowledge base.
++            Always use the search_knowledge_base tool before answering.
++            If the tool returns no relevant documents, say you could not find supporting information in the knowledge base.
++        """.trimIndent(),
++        maxIterations = 4,
++        installFeatures = installExtraFeatures,
++    )
++}
+
+exec
+/bin/bash -lc "sed -n '1,260p' /workspace/koog-bench/tasks/15-rag-knowledge-base/submission/src/main/kotlin/koogbench/task15/Agent.kt" in /workspace/koog-bench
+ succeeded in 0ms:
+package koogbench.task15
+
+import ai.koog.agents.core.agent.AIAgent
+import ai.koog.agents.core.agent.GraphAIAgent
+import ai.koog.agents.core.agent.singleRunStrategy
+import ai.koog.agents.core.tools.ToolRegistry
+import ai.koog.agents.core.tools.annotations.LLMDescription
+import ai.koog.agents.core.tools.annotations.Tool
+import ai.koog.agents.core.tools.reflect.ToolSet
+import ai.koog.embeddings.base.Embedder
+import ai.koog.embeddings.base.Vector
+import ai.koog.prompt.executor.clients.openai.OpenAIModels
+import ai.koog.prompt.executor.model.PromptExecutor
+import ai.koog.rag.base.mostRelevantDocuments
+import ai.koog.rag.vector.DocumentEmbedder
+import ai.koog.rag.vector.InMemoryDocumentEmbeddingStorage
+import kotlin.math.sqrt
+
+data class KnowledgeDocument(val id: String, val text: String)
+
+private const val EMBEDDING_DIMENSION = 256
+private val STOP_WORDS = setOf(
+    "a",
+    "an",
+    "and",
+    "are",
+    "as",
+    "at",
+    "be",
+    "by",
+    "for",
+    "from",
+    "had",
+    "has",
+    "have",
+    "he",
+    "her",
+    "his",
+    "i",
+    "in",
+    "is",
+    "it",
+    "its",
+    "me",
+    "of",
+    "on",
+    "or",
+    "our",
+    "she",
+    "that",
+    "the",
+    "their",
+    "them",
+    "there",
+    "they",
+    "this",
+    "to",
+    "was",
+    "we",
+    "were",
+    "what",
+    "when",
+    "where",
+    "which",
+    "who",
+    "why",
+    "with",
+    "you",
+    "your",
+)
+
+private fun normalizeToken(raw: String): String? {
+    var token = raw.lowercase()
+    if (token.isBlank() || token in STOP_WORDS) return null
+
+    token = when {
+        token.length > 4 && token.endsWith("ies") -> token.dropLast(3) + "y"
+        token.length > 4 && token.endsWith("ing") -> token.dropLast(3)
+        token.length > 3 && token.endsWith("ed") -> token.dropLast(2)
+        token.length > 3 && token.endsWith("s") && !token.endsWith("ss") && !token.endsWith("us") -> token.dropLast(1)
+        else -> token
+    }
+
+    return token.takeIf { it.isNotBlank() && it !in STOP_WORDS }
+}
+
+private fun tokenize(text: String): List<String> =
+    Regex("[A-Za-z0-9]+")
+        .findAll(text)
+        .mapNotNull { match -> normalizeToken(match.value) }
+        .toList()
+
+private fun hashedVector(text: String): Vector {
+    val counts = DoubleArray(EMBEDDING_DIMENSION)
+    val tokens = tokenize(text)
+    if (tokens.isEmpty()) {
+        return Vector(List(EMBEDDING_DIMENSION) { 0.0 })
+    }
+
+    for (token in tokens) {
+        val index = token.hashCode().floorMod(EMBEDDING_DIMENSION)
+        counts[index] += 1.0
+    }
+
+    val norm = sqrt(counts.sumOf { it * it })
+    if (norm == 0.0) {
+        return Vector(List(EMBEDDING_DIMENSION) { 0.0 })
+    }
+
+    return Vector(counts.map { it / norm })
+}
+
+private fun Int.floorMod(modulus: Int): Int = ((this % modulus) + modulus) % modulus
+
+private object KnowledgeDocumentEmbedder : DocumentEmbedder<KnowledgeDocument>, Embedder {
+    override suspend fun embed(document: KnowledgeDocument): Vector = embed(document.text)
+
+    override suspend fun embed(text: String): Vector = hashedVector(text)
+
+    override fun diff(embedding1: Vector, embedding2: Vector): Double {
+        val left = embedding1.values
+        val right = embedding2.values
+        val size = minOf(left.size, right.size)
+        if (size == 0) return 1.0
+
+        var dot = 0.0
+        var leftNorm = 0.0
+        var rightNorm = 0.0
+        for (index in 0 until size) {
+            val l = left[index]
+            val r = right[index]
+            dot += l * r
+            leftNorm += l * l
+            rightNorm += r * r
+        }
+
+        if (leftNorm == 0.0 || rightNorm == 0.0) return 1.0
+
+        val similarity = dot / (sqrt(leftNorm) * sqrt(rightNorm))
+        return 1.0 - similarity.coerceIn(-1.0, 1.0)
+    }
+}
+
+@LLMDescription("Searches a knowledge base of embedded documents and returns the most relevant matches.")
+class KnowledgeBaseTools(
+    private val storage: InMemoryDocumentEmbeddingStorage<KnowledgeDocument>,
+) : ToolSet {
+    @Tool(customName = "search_knowledge_base")
+    @LLMDescription("Search the knowledge base for documents relevant to the query.")
+    suspend fun searchKnowledgeBase(
+        @LLMDescription("The user question or search text.")
+        query: String,
+        @LLMDescription("Maximum number of documents to return.")
+        count: Int,
+    ): String {
+        val limit = count.coerceAtLeast(0)
+        if (limit == 0) return "No relevant documents"
+
+        val matches = storage.mostRelevantDocuments(
+            query = query,
+            count = limit,
+            similarityThreshold = 0.1,
+        ).toList()
+
+        if (matches.isEmpty()) {
+            return "No relevant documents"
+        }
+
+        return matches.joinToString(separator = "\n") { document ->
+            "${document.id}: ${document.text}"
+        }
+    }
+}
+
+suspend fun buildAgent(
+    executor: PromptExecutor,
+    documents: List<KnowledgeDocument>,
+    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit,
+): AIAgent<String, String> {
+    val storage = InMemoryDocumentEmbeddingStorage(KnowledgeDocumentEmbedder)
+    for (document in documents) {
+        storage.store(document)
+    }
+
+    val toolRegistry = ToolRegistry {
+        tools(KnowledgeBaseTools(storage))
+    }
+
+    return AIAgent(
+        promptExecutor = executor,
+        llmModel = OpenAIModels.Chat.GPT4oMini,
+        strategy = singleRunStrategy(),
+        toolRegistry = toolRegistry,
+        systemPrompt = """
+            You answer questions using only the provided knowledge base.
+            Always use the search_knowledge_base tool before answering.
+            If the tool returns no relevant documents, say you could not find supporting information in the knowledge base.
+        """.trimIndent(),
+        maxIterations = 4,
+        installFeatures = installExtraFeatures,
+    )
+}
+
+exec
+/bin/bash -lc 'git -C /workspace/koog-bench diff -- /workspace/koog-bench/tasks/15-rag-knowledge-base/submission/src/main/kotlin/koogbench/task15/Agent.kt' in /workspace/koog-bench
+ exited 129 in 0ms:
+warning: Not a git repository. Use --no-index to compare two paths outside a working tree
+usage: git diff --no-index [<options>] <path> <path>
+
+Diff output format options
+    -p, --patch           generate patch
+    -s, --no-patch        suppress diff output
+    -u                    generate patch
+    -U, --unified[=<n>]   generate diffs with <n> lines context
+    -W, --function-context
+                          generate diffs with <n> lines context
+    --raw                 generate the diff in raw format
+    --patch-with-raw      synonym for '-p --raw'
+    --patch-with-stat     synonym for '-p --stat'
+    --numstat             machine friendly --stat
+    --shortstat           output only the last line of --stat
+    -X, --dirstat[=<param1,param2>...]
+                          output the distribution of relative amount of changes for each sub-directory
+    --cumulative          synonym for --dirstat=cumulative
+    --dirstat-by-file[=<param1,param2>...]
+                          synonym for --dirstat=files,param1,param2...
+    --check               warn if changes introduce conflict markers or whitespace errors
+    --summary             condensed summary such as creations, renames and mode changes
+    --name-only           show only names of changed files
+    --name-status         show only names and status of changed files
+    --stat[=<width>[,<name-width>[,<count>]]]
+                          generate diffstat
+    --stat-width <width>  generate diffstat with a given width
+    --stat-name-width <width>
+                          generate diffstat with a given name width
+    --stat-graph-width <width>
+                          generate diffstat with a given graph width
+    --stat-count <count>  generate diffstat with limited lines
+    --compact-summary     generate compact summary in diffstat
+    --binary              output a binary diff that can be applied
+    --full-index          show full pre- and post-image object names on the "index" lines
+    --color[=<when>]      show colored diff
+    --ws-error-highlight <kind>
+                          highlight whitespace errors in the 'context', 'old' or 'new' lines in the diff
+    -z                    do not munge pathnames and use NULs as output field terminators in --raw or --numstat
+    --abbrev[=<n>]        use <n> digits to display object names
+    --src-prefix <prefix>
+                          show the given source prefix instead of "a/"
+    --dst-prefix <prefix>
+                          show the given destination prefix instead of "b/"
+    --line-prefix <prefix>
+                          prepend an additional prefix to every line of output
+    --no-prefix           do not show any source or destination prefix
+    --inter-hunk-context <n>
+                          show context between diff hunks up to the specified number of lines
+    --output-indicator-new <char>
+                          specify the character to indicate a new line instead of '+'
+    --output-indicator-old <char>
+                          specify the character to indicate an old line instead of '-'
+    --output-indicator-context <char>
+                          specify the character to indicate a context instead of ' '
+
+Diff rename options
+    -B, --break-rewrites[=<n>[/<m>]]
+                          break complete rewrite changes into pairs of delete and create
+    -M, --find-renames[=<n>]
+                          detect renames
+    -D, --irreversible-delete
+                          omit the preimage for deletes
+    -C, --find-copies[=<n>]
+                          detect copies
+    --find-copies-harder  use unmodified files as source to find copies
+    --no-renames          disable rename detection
+    --rename-empty        use empty blobs as rename source
+    --follow              continue listing the history of a file beyond renames
+    -l <n>                prevent rename/copy detection if the number of rename/copy targets exceeds given limit
+
+Diff algorithm options
+    --minimal             produce the smallest possible diff
+    -w, --ignore-all-space
+                          ignore whitespace when comparing lines
+    -b, --ignore-space-change
+                          ignore changes in amount of whitespace
+    --ignore-space-at-eol
+                          ignore changes in whitespace at EOL
+    --ignore-cr-at-eol    ignore carrier-return at the end of line
+    --ignore-blank-lines  ignore changes whose lines are all blank
+    -I, --ignore-matching-lines <regex>
+                          ignore changes whose all lines match <regex>
+    --indent-heuristic    heuristic to shift diff hunk boundaries for easy reading
+    --patience            generate diff using the "patience diff" algorithm
+    --histogram           generate diff using the "histogram diff" algorithm
+    --diff-algorithm <algorithm>
+                          choose a diff algorithm
+    --anchored <text>     generate diff using the "anchored diff" algorithm
+    --word-diff[=<mode>]  show word diff, using <mode> to delimit changed words
+    --word-diff-regex <regex>
+                          use <regex> to decide what a word is
+    --color-words[=<regex>]
+                          equivalent to --word-diff=color --word-diff-regex=<regex>
+    --color-moved[=<mode>]
+                          moved lines of code are colored differently
+    --color-moved-ws <mode>
+                          how white spaces are ignored in --color-moved
+
+Other diff options
+    --relative[=<prefix>]
+                          when run from subdir, exclude changes outside and show relative paths
+    -a, --text            treat all files as text
+    -R                    swap two inputs, reverse the diff
+    --exit-code           exit with 1 if there were differences, 0 otherwise
+    --quiet               disable all output of the program
+    --ext-diff            allow an external diff helper to be executed
+    --textconv            run external text conversion filters when comparing binary files
+    --ignore-submodules[=<when>]
+                          ignore changes to submodules in the diff generation
+    --submodule[=<format>]
+                          specify how differences in submodules are shown
+    --ita-invisible-in-index
+                          hide 'git add -N' entries from the index
+    --ita-visible-in-index
+                          treat 'git add -N' entries as real in the index
+    -S <string>           look for differences that change the number of occurrences of the specified string
+    -G <regex>            look for differences that change the number of occurrences of the specified regex
+    --pickaxe-all         show all changes in the changeset with -S or -G
+    --pickaxe-regex       treat <string> in -S as extended POSIX regular expression
+    -O <file>             control the order in which files appear in the output
+    --rotate-to <path>    show the change in the specified path first
+    --skip-to <path>      skip the output to the specified path
+    --find-object <object-id>
+                          look for differences that change the number of occurrences of the specified object
+    --diff-filter [(A|C|D|M|R|T|U|X|B)...[*]]
+                          select files by diff type
+    --output <file>       Output to a specific file
+
+
+diff --git a//workspace/koog-bench/tasks/15-rag-knowledge-base/submission/src/main/kotlin/koogbench/task15/Agent.kt b//workspace/koog-bench/tasks/15-rag-knowledge-base/submission/src/main/kotlin/koogbench/task15/Agent.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..b65966d3b126f0b834747b087dacc02828e23651
+--- /dev/null
++++ b//workspace/koog-bench/tasks/15-rag-knowledge-base/submission/src/main/kotlin/koogbench/task15/Agent.kt
+@@ -0,0 +1,202 @@
++package koogbench.task15
++
++import ai.koog.agents.core.agent.AIAgent
++import ai.koog.agents.core.agent.GraphAIAgent
++import ai.koog.agents.core.agent.singleRunStrategy
++import ai.koog.agents.core.tools.ToolRegistry
++import ai.koog.agents.core.tools.annotations.LLMDescription
++import ai.koog.agents.core.tools.annotations.Tool
++import ai.koog.agents.core.tools.reflect.ToolSet
++import ai.koog.embeddings.base.Embedder
++import ai.koog.embeddings.base.Vector
++import ai.koog.prompt.executor.clients.openai.OpenAIModels
++import ai.koog.prompt.executor.model.PromptExecutor
++import ai.koog.rag.base.mostRelevantDocuments
++import ai.koog.rag.vector.DocumentEmbedder
++import ai.koog.rag.vector.InMemoryDocumentEmbeddingStorage
++import kotlin.math.sqrt
++
++data class KnowledgeDocument(val id: String, val text: String)
++
++private const val EMBEDDING_DIMENSION = 256
++private val STOP_WORDS = setOf(
++    "a",
++    "an",
++    "and",
++    "are",
++    "as",
++    "at",
++    "be",
++    "by",
++    "for",
++    "from",
++    "had",
++    "has",
++    "have",
++    "he",
++    "her",
++    "his",
++    "i",
++    "in",
++    "is",
++    "it",
++    "its",
++    "me",
++    "of",
++    "on",
++    "or",
++    "our",
++    "she",
++    "that",
++    "the",
++    "their",
++    "them",
++    "there",
++    "they",
++    "this",
++    "to",
++    "was",
++    "we",
++    "were",
++    "what",
++    "when",
++    "where",
++    "which",
++    "who",
++    "why",
++    "with",
++    "you",
++    "your",
++)
++
++private fun normalizeToken(raw: String): String? {
++    var token = raw.lowercase()
++    if (token.isBlank() || token in STOP_WORDS) return null
++
++    token = when {
++        token.length > 4 && token.endsWith("ies") -> token.dropLast(3) + "y"
++        token.length > 4 && token.endsWith("ing") -> token.dropLast(3)
++        token.length > 3 && token.endsWith("ed") -> token.dropLast(2)
++        token.length > 3 && token.endsWith("s") && !token.endsWith("ss") && !token.endsWith("us") -> token.dropLast(1)
++        else -> token
++    }
++
++    return token.takeIf { it.isNotBlank() && it !in STOP_WORDS }
++}
++
++private fun tokenize(text: String): List<String> =
++    Regex("[A-Za-z0-9]+")
++        .findAll(text)
++        .mapNotNull { match -> normalizeToken(match.value) }
++        .toList()
++
++private fun hashedVector(text: String): Vector {
++    val counts = DoubleArray(EMBEDDING_DIMENSION)
++    val tokens = tokenize(text)
++    if (tokens.isEmpty()) {
++        return Vector(List(EMBEDDING_DIMENSION) { 0.0 })
++    }
++
++    for (token in tokens) {
++        val index = token.hashCode().floorMod(EMBEDDING_DIMENSION)
++        counts[index] += 1.0
++    }
++
++    val norm = sqrt(counts.sumOf { it * it })
++    if (norm == 0.0) {
++        return Vector(List(EMBEDDING_DIMENSION) { 0.0 })
++    }
++
++    return Vector(counts.map { it / norm })
++}
++
++private fun Int.floorMod(modulus: Int): Int = ((this % modulus) + modulus) % modulus
++
++private object KnowledgeDocumentEmbedder : DocumentEmbedder<KnowledgeDocument>, Embedder {
++    override suspend fun embed(document: KnowledgeDocument): Vector = embed(document.text)
++
++    override suspend fun embed(text: String): Vector = hashedVector(text)
++
++    override fun diff(embedding1: Vector, embedding2: Vector): Double {
++        val left = embedding1.values
++        val right = embedding2.values
++        val size = minOf(left.size, right.size)
++        if (size == 0) return 1.0
++
++        var dot = 0.0
++        var leftNorm = 0.0
++        var rightNorm = 0.0
++        for (index in 0 until size) {
++            val l = left[index]
++            val r = right[index]
++            dot += l * r
++            leftNorm += l * l
++            rightNorm += r * r
++        }
++
++        if (leftNorm == 0.0 || rightNorm == 0.0) return 1.0
++
++        val similarity = dot / (sqrt(leftNorm) * sqrt(rightNorm))
++        return 1.0 - similarity.coerceIn(-1.0, 1.0)
++    }
++}
++
++@LLMDescription("Searches a knowledge base of embedded documents and returns the most relevant matches.")
++class KnowledgeBaseTools(
++    private val storage: InMemoryDocumentEmbeddingStorage<KnowledgeDocument>,
++) : ToolSet {
++    @Tool(customName = "search_knowledge_base")
++    @LLMDescription("Search the knowledge base for documents relevant to the query.")
++    suspend fun searchKnowledgeBase(
++        @LLMDescription("The user question or search text.")
++        query: String,
++        @LLMDescription("Maximum number of documents to return.")
++        count: Int,
++    ): String {
++        val limit = count.coerceAtLeast(0)
++        if (limit == 0) return "No relevant documents"
++
++        val matches = storage.mostRelevantDocuments(
++            query = query,
++            count = limit,
++            similarityThreshold = 0.1,
++        ).toList()
++
++        if (matches.isEmpty()) {
++            return "No relevant documents"
++        }
++
++        return matches.joinToString(separator = "\n") { document ->
++            "${document.id}: ${document.text}"
++        }
++    }
++}
++
++suspend fun buildAgent(
++    executor: PromptExecutor,
++    documents: List<KnowledgeDocument>,
++    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit,
++): AIAgent<String, String> {
++    val storage = InMemoryDocumentEmbeddingStorage(KnowledgeDocumentEmbedder)
++    for (document in documents) {
++        storage.store(document)
++    }
++
++    val toolRegistry = ToolRegistry {
++        tools(KnowledgeBaseTools(storage))
++    }
++
++    return AIAgent(
++        promptExecutor = executor,
++        llmModel = OpenAIModels.Chat.GPT4oMini,
++        strategy = singleRunStrategy(),
++        toolRegistry = toolRegistry,
++        systemPrompt = """
++            You answer questions using only the provided knowledge base.
++            Always use the search_knowledge_base tool before answering.
++            If the tool returns no relevant documents, say you could not find supporting information in the knowledge base.
++        """.trimIndent(),
++        maxIterations = 4,
++        installFeatures = installExtraFeatures,
++    )
++}
+
+codex
+I’m doing one final cleanup: matching the exact default callback signature from the task and trimming any leftover unused imports.
+apply patch
+patch: completed
+/workspace/koog-bench/tasks/15-rag-knowledge-base/submission/src/main/kotlin/koogbench/task15/Agent.kt
+diff --git a//workspace/koog-bench/tasks/15-rag-knowledge-base/submission/src/main/kotlin/koogbench/task15/Agent.kt b//workspace/koog-bench/tasks/15-rag-knowledge-base/submission/src/main/kotlin/koogbench/task15/Agent.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..d0aebef9559ef11d6b1a1910f91e8e281a5e920e
+--- /dev/null
++++ b//workspace/koog-bench/tasks/15-rag-knowledge-base/submission/src/main/kotlin/koogbench/task15/Agent.kt
+@@ -0,0 +1,201 @@
++package koogbench.task15
++
++import ai.koog.agents.core.agent.AIAgent
++import ai.koog.agents.core.agent.GraphAIAgent
++import ai.koog.agents.core.agent.singleRunStrategy
++import ai.koog.agents.core.tools.ToolRegistry
++import ai.koog.agents.core.tools.annotations.LLMDescription
++import ai.koog.agents.core.tools.annotations.Tool
++import ai.koog.agents.core.tools.reflect.ToolSet
++import ai.koog.embeddings.base.Embedder
++import ai.koog.embeddings.base.Vector
++import ai.koog.prompt.executor.clients.openai.OpenAIModels
++import ai.koog.prompt.executor.model.PromptExecutor
++import ai.koog.rag.vector.DocumentEmbedder
++import ai.koog.rag.vector.InMemoryDocumentEmbeddingStorage
++import kotlin.math.sqrt
++
++data class KnowledgeDocument(val id: String, val text: String)
++
++private const val EMBEDDING_DIMENSION = 256
++private val STOP_WORDS = setOf(
++    "a",
++    "an",
++    "and",
++    "are",
++    "as",
++    "at",
++    "be",
++    "by",
++    "for",
++    "from",
++    "had",
++    "has",
++    "have",
++    "he",
++    "her",
++    "his",
++    "i",
++    "in",
++    "is",
++    "it",
++    "its",
++    "me",
++    "of",
++    "on",
++    "or",
++    "our",
++    "she",
++    "that",
++    "the",
++    "their",
++    "them",
++    "there",
++    "they",
++    "this",
++    "to",
++    "was",
++    "we",
++    "were",
++    "what",
++    "when",
++    "where",
++    "which",
++    "who",
++    "why",
++    "with",
++    "you",
++    "your",
++)
++
++private fun normalizeToken(raw: String): String? {
++    var token = raw.lowercase()
++    if (token.isBlank() || token in STOP_WORDS) return null
++
++    token = when {
++        token.length > 4 && token.endsWith("ies") -> token.dropLast(3) + "y"
++        token.length > 4 && token.endsWith("ing") -> token.dropLast(3)
++        token.length > 3 && token.endsWith("ed") -> token.dropLast(2)
++        token.length > 3 && token.endsWith("s") && !token.endsWith("ss") && !token.endsWith("us") -> token.dropLast(1)
++        else -> token
++    }
++
++    return token.takeIf { it.isNotBlank() && it !in STOP_WORDS }
++}
++
++private fun tokenize(text: String): List<String> =
++    Regex("[A-Za-z0-9]+")
++        .findAll(text)
++        .mapNotNull { match -> normalizeToken(match.value) }
++        .toList()
++
++private fun hashedVector(text: String): Vector {
++    val counts = DoubleArray(EMBEDDING_DIMENSION)
++    val tokens = tokenize(text)
++    if (tokens.isEmpty()) {
++        return Vector(List(EMBEDDING_DIMENSION) { 0.0 })
++    }
++
++    for (token in tokens) {
++        val index = token.hashCode().floorMod(EMBEDDING_DIMENSION)
++        counts[index] += 1.0
++    }
++
++    val norm = sqrt(counts.sumOf { it * it })
++    if (norm == 0.0) {
++        return Vector(List(EMBEDDING_DIMENSION) { 0.0 })
++    }
++
++    return Vector(counts.map { it / norm })
++}
++
++private fun Int.floorMod(modulus: Int): Int = ((this % modulus) + modulus) % modulus
++
++private object KnowledgeDocumentEmbedder : DocumentEmbedder<KnowledgeDocument>, Embedder {
++    override suspend fun embed(document: KnowledgeDocument): Vector = embed(document.text)
++
++    override suspend fun embed(text: String): Vector = hashedVector(text)
++
++    override fun diff(embedding1: Vector, embedding2: Vector): Double {
++        val left = embedding1.values
++        val right = embedding2.values
++        val size = minOf(left.size, right.size)
++        if (size == 0) return 1.0
++
++        var dot = 0.0
++        var leftNorm = 0.0
++        var rightNorm = 0.0
++        for (index in 0 until size) {
++            val l = left[index]
++            val r = right[index]
++            dot += l * r
++            leftNorm += l * l
++            rightNorm += r * r
++        }
++
++        if (leftNorm == 0.0 || rightNorm == 0.0) return 1.0
++
++        val similarity = dot / (sqrt(leftNorm) * sqrt(rightNorm))
++        return 1.0 - similarity.coerceIn(-1.0, 1.0)
++    }
++}
++
++@LLMDescription("Searches a knowledge base of embedded documents and returns the most relevant matches.")
++class KnowledgeBaseTools(
++    private val storage: InMemoryDocumentEmbeddingStorage<KnowledgeDocument>,
++) : ToolSet {
++    @Tool(customName = "search_knowledge_base")
++    @LLMDescription("Search the knowledge base for documents relevant to the query.")
++    suspend fun searchKnowledgeBase(
++        @LLMDescription("The user question or search text.")
++        query: String,
++        @LLMDescription("Maximum number of documents to return.")
++        count: Int,
++    ): String {
++        val limit = count.coerceAtLeast(0)
++        if (limit == 0) return "No relevant documents"
++
++        val matches = storage.mostRelevantDocuments(
++            query = query,
++            count = limit,
++            similarityThreshold = 0.1,
++        ).toList()
++
++        if (matches.isEmpty()) {
++            return "No relevant documents"
++        }
++
++        return matches.joinToString(separator = "\n") { document ->
++            "${document.id}: ${document.text}"
++        }
++    }
++}
++
++suspend fun buildAgent(
++    executor: PromptExecutor,
++    documents: List<KnowledgeDocument>,
++    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
++): AIAgent<String, String> {
++    val storage = InMemoryDocumentEmbeddingStorage(KnowledgeDocumentEmbedder)
++    for (document in documents) {
++        storage.store(document)
++    }
++
++    val toolRegistry = ToolRegistry {
++        tools(KnowledgeBaseTools(storage))
++    }
++
++    return AIAgent(
++        promptExecutor = executor,
++        llmModel = OpenAIModels.Chat.GPT4oMini,
++        strategy = singleRunStrategy(),
++        toolRegistry = toolRegistry,
++        systemPrompt = """
++            You answer questions using only the provided knowledge base.
++            Always use the search_knowledge_base tool before answering.
++            If the tool returns no relevant documents, say you could not find supporting information in the knowledge base.
++        """.trimIndent(),
++        maxIterations = 4,
++        installFeatures = installExtraFeatures,
++    )
++}
+
+diff --git a//workspace/koog-bench/tasks/15-rag-knowledge-base/submission/src/main/kotlin/koogbench/task15/Agent.kt b//workspace/koog-bench/tasks/15-rag-knowledge-base/submission/src/main/kotlin/koogbench/task15/Agent.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..d0aebef9559ef11d6b1a1910f91e8e281a5e920e
+--- /dev/null
++++ b//workspace/koog-bench/tasks/15-rag-knowledge-base/submission/src/main/kotlin/koogbench/task15/Agent.kt
+@@ -0,0 +1,201 @@
++package koogbench.task15
++
++import ai.koog.agents.core.agent.AIAgent
++import ai.koog.agents.core.agent.GraphAIAgent
++import ai.koog.agents.core.agent.singleRunStrategy
++import ai.koog.agents.core.tools.ToolRegistry
++import ai.koog.agents.core.tools.annotations.LLMDescription
++import ai.koog.agents.core.tools.annotations.Tool
++import ai.koog.agents.core.tools.reflect.ToolSet
++import ai.koog.embeddings.base.Embedder
++import ai.koog.embeddings.base.Vector
++import ai.koog.prompt.executor.clients.openai.OpenAIModels
++import ai.koog.prompt.executor.model.PromptExecutor
++import ai.koog.rag.vector.DocumentEmbedder
++import ai.koog.rag.vector.InMemoryDocumentEmbeddingStorage
++import kotlin.math.sqrt
++
++data class KnowledgeDocument(val id: String, val text: String)
++
++private const val EMBEDDING_DIMENSION = 256
++private val STOP_WORDS = setOf(
++    "a",
++    "an",
++    "and",
++    "are",
++    "as",
++    "at",
++    "be",
++    "by",
++    "for",
++    "from",
++    "had",
++    "has",
++    "have",
++    "he",
++    "her",
++    "his",
++    "i",
++    "in",
++    "is",
++    "it",
++    "its",
++    "me",
++    "of",
++    "on",
++    "or",
++    "our",
++    "she",
++    "that",
++    "the",
++    "their",
++    "them",
++    "there",
++    "they",
++    "this",
++    "to",
++    "was",
++    "we",
++    "were",
++    "what",
++    "when",
++    "where",
++    "which",
++    "who",
++    "why",
++    "with",
++    "you",
++    "your",
++)
++
++private fun normalizeToken(raw: String): String? {
++    var token = raw.lowercase()
++    if (token.isBlank() || token in STOP_WORDS) return null
++
++    token = when {
++        token.length > 4 && token.endsWith("ies") -> token.dropLast(3) + "y"
++        token.length > 4 && token.endsWith("ing") -> token.dropLast(3)
++        token.length > 3 && token.endsWith("ed") -> token.dropLast(2)
++        token.length > 3 && token.endsWith("s") && !token.endsWith("ss") && !token.endsWith("us") -> token.dropLast(1)
++        else -> token
++    }
++
++    return token.takeIf { it.isNotBlank() && it !in STOP_WORDS }
++}
++
++private fun tokenize(text: String): List<String> =
++    Regex("[A-Za-z0-9]+")
++        .findAll(text)
++        .mapNotNull { match -> normalizeToken(match.value) }
++        .toList()
++
++private fun hashedVector(text: String): Vector {
++    val counts = DoubleArray(EMBEDDING_DIMENSION)
++    val tokens = tokenize(text)
++    if (tokens.isEmpty()) {
++        return Vector(List(EMBEDDING_DIMENSION) { 0.0 })
++    }
++
++    for (token in tokens) {
++        val index = token.hashCode().floorMod(EMBEDDING_DIMENSION)
++        counts[index] += 1.0
++    }
++
++    val norm = sqrt(counts.sumOf { it * it })
++    if (norm == 0.0) {
++        return Vector(List(EMBEDDING_DIMENSION) { 0.0 })
++    }
++
++    return Vector(counts.map { it / norm })
++}
++
++private fun Int.floorMod(modulus: Int): Int = ((this % modulus) + modulus) % modulus
++
++private object KnowledgeDocumentEmbedder : DocumentEmbedder<KnowledgeDocument>, Embedder {
++    override suspend fun embed(document: KnowledgeDocument): Vector = embed(document.text)
++
++    override suspend fun embed(text: String): Vector = hashedVector(text)
++
++    override fun diff(embedding1: Vector, embedding2: Vector): Double {
++        val left = embedding1.values
++        val right = embedding2.values
++        val size = minOf(left.size, right.size)
++        if (size == 0) return 1.0
++
++        var dot = 0.0
++        var leftNorm = 0.0
++        var rightNorm = 0.0
++        for (index in 0 until size) {
++            val l = left[index]
++            val r = right[index]
++            dot += l * r
++            leftNorm += l * l
++            rightNorm += r * r
++        }
++
++        if (leftNorm == 0.0 || rightNorm == 0.0) return 1.0
++
++        val similarity = dot / (sqrt(leftNorm) * sqrt(rightNorm))
++        return 1.0 - similarity.coerceIn(-1.0, 1.0)
++    }
++}
++
++@LLMDescription("Searches a knowledge base of embedded documents and returns the most relevant matches.")
++class KnowledgeBaseTools(
++    private val storage: InMemoryDocumentEmbeddingStorage<KnowledgeDocument>,
++) : ToolSet {
++    @Tool(customName = "search_knowledge_base")
++    @LLMDescription("Search the knowledge base for documents relevant to the query.")
++    suspend fun searchKnowledgeBase(
++        @LLMDescription("The user question or search text.")
++        query: String,
++        @LLMDescription("Maximum number of documents to return.")
++        count: Int,
++    ): String {
++        val limit = count.coerceAtLeast(0)
++        if (limit == 0) return "No relevant documents"
++
++        val matches = storage.mostRelevantDocuments(
++            query = query,
++            count = limit,
++            similarityThreshold = 0.1,
++        ).toList()
++
++        if (matches.isEmpty()) {
++            return "No relevant documents"
++        }
++
++        return matches.joinToString(separator = "\n") { document ->
++            "${document.id}: ${document.text}"
++        }
++    }
++}
++
++suspend fun buildAgent(
++    executor: PromptExecutor,
++    documents: List<KnowledgeDocument>,
++    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
++): AIAgent<String, String> {
++    val storage = InMemoryDocumentEmbeddingStorage(KnowledgeDocumentEmbedder)
++    for (document in documents) {
++        storage.store(document)
++    }
++
++    val toolRegistry = ToolRegistry {
++        tools(KnowledgeBaseTools(storage))
++    }
++
++    return AIAgent(
++        promptExecutor = executor,
++        llmModel = OpenAIModels.Chat.GPT4oMini,
++        strategy = singleRunStrategy(),
++        toolRegistry = toolRegistry,
++        systemPrompt = """
++            You answer questions using only the provided knowledge base.
++            Always use the search_knowledge_base tool before answering.
++            If the tool returns no relevant documents, say you could not find supporting information in the knowledge base.
++        """.trimIndent(),
++        maxIterations = 4,
++        installFeatures = installExtraFeatures,
++    )
++}
+
+codex
+I removed the extension import too aggressively. Putting that back now so the ranked-storage call resolves correctly.
+apply patch
+patch: completed
+/workspace/koog-bench/tasks/15-rag-knowledge-base/submission/src/main/kotlin/koogbench/task15/Agent.kt
+diff --git a//workspace/koog-bench/tasks/15-rag-knowledge-base/submission/src/main/kotlin/koogbench/task15/Agent.kt b//workspace/koog-bench/tasks/15-rag-knowledge-base/submission/src/main/kotlin/koogbench/task15/Agent.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..14f32a512c183f1b33504d4617dcbc11baaa127e
+--- /dev/null
++++ b//workspace/koog-bench/tasks/15-rag-knowledge-base/submission/src/main/kotlin/koogbench/task15/Agent.kt
+@@ -0,0 +1,202 @@
++package koogbench.task15
++
++import ai.koog.agents.core.agent.AIAgent
++import ai.koog.agents.core.agent.GraphAIAgent
++import ai.koog.agents.core.agent.singleRunStrategy
++import ai.koog.agents.core.tools.ToolRegistry
++import ai.koog.agents.core.tools.annotations.LLMDescription
++import ai.koog.agents.core.tools.annotations.Tool
++import ai.koog.agents.core.tools.reflect.ToolSet
++import ai.koog.embeddings.base.Embedder
++import ai.koog.embeddings.base.Vector
++import ai.koog.prompt.executor.clients.openai.OpenAIModels
++import ai.koog.prompt.executor.model.PromptExecutor
++import ai.koog.rag.base.mostRelevantDocuments
++import ai.koog.rag.vector.DocumentEmbedder
++import ai.koog.rag.vector.InMemoryDocumentEmbeddingStorage
++import kotlin.math.sqrt
++
++data class KnowledgeDocument(val id: String, val text: String)
++
++private const val EMBEDDING_DIMENSION = 256
++private val STOP_WORDS = setOf(
++    "a",
++    "an",
++    "and",
++    "are",
++    "as",
++    "at",
++    "be",
++    "by",
++    "for",
++    "from",
++    "had",
++    "has",
++    "have",
++    "he",
++    "her",
++    "his",
++    "i",
++    "in",
++    "is",
++    "it",
++    "its",
++    "me",
++    "of",
++    "on",
++    "or",
++    "our",
++    "she",
++    "that",
++    "the",
++    "their",
++    "them",
++    "there",
++    "they",
++    "this",
++    "to",
++    "was",
++    "we",
++    "were",
++    "what",
++    "when",
++    "where",
++    "which",
++    "who",
++    "why",
++    "with",
++    "you",
++    "your",
++)
++
++private fun normalizeToken(raw: String): String? {
++    var token = raw.lowercase()
++    if (token.isBlank() || token in STOP_WORDS) return null
++
++    token = when {
++        token.length > 4 && token.endsWith("ies") -> token.dropLast(3) + "y"
++        token.length > 4 && token.endsWith("ing") -> token.dropLast(3)
++        token.length > 3 && token.endsWith("ed") -> token.dropLast(2)
++        token.length > 3 && token.endsWith("s") && !token.endsWith("ss") && !token.endsWith("us") -> token.dropLast(1)
++        else -> token
++    }
++
++    return token.takeIf { it.isNotBlank() && it !in STOP_WORDS }
++}
++
++private fun tokenize(text: String): List<String> =
++    Regex("[A-Za-z0-9]+")
++        .findAll(text)
++        .mapNotNull { match -> normalizeToken(match.value) }
++        .toList()
++
++private fun hashedVector(text: String): Vector {
++    val counts = DoubleArray(EMBEDDING_DIMENSION)
++    val tokens = tokenize(text)
++    if (tokens.isEmpty()) {
++        return Vector(List(EMBEDDING_DIMENSION) { 0.0 })
++    }
++
++    for (token in tokens) {
++        val index = token.hashCode().floorMod(EMBEDDING_DIMENSION)
++        counts[index] += 1.0
++    }
++
++    val norm = sqrt(counts.sumOf { it * it })
++    if (norm == 0.0) {
++        return Vector(List(EMBEDDING_DIMENSION) { 0.0 })
++    }
++
++    return Vector(counts.map { it / norm })
++}
++
++private fun Int.floorMod(modulus: Int): Int = ((this % modulus) + modulus) % modulus
++
++private object KnowledgeDocumentEmbedder : DocumentEmbedder<KnowledgeDocument>, Embedder {
++    override suspend fun embed(document: KnowledgeDocument): Vector = embed(document.text)
++
++    override suspend fun embed(text: String): Vector = hashedVector(text)
++
++    override fun diff(embedding1: Vector, embedding2: Vector): Double {
++        val left = embedding1.values
++        val right = embedding2.values
++        val size = minOf(left.size, right.size)
++        if (size == 0) return 1.0
++
++        var dot = 0.0
++        var leftNorm = 0.0
++        var rightNorm = 0.0
++        for (index in 0 until size) {
++            val l = left[index]
++            val r = right[index]
++            dot += l * r
++            leftNorm += l * l
++            rightNorm += r * r
++        }
++
++        if (leftNorm == 0.0 || rightNorm == 0.0) return 1.0
++
++        val similarity = dot / (sqrt(leftNorm) * sqrt(rightNorm))
++        return 1.0 - similarity.coerceIn(-1.0, 1.0)
++    }
++}
++
++@LLMDescription("Searches a knowledge base of embedded documents and returns the most relevant matches.")
++class KnowledgeBaseTools(
++    private val storage: InMemoryDocumentEmbeddingStorage<KnowledgeDocument>,
++) : ToolSet {
++    @Tool(customName = "search_knowledge_base")
++    @LLMDescription("Search the knowledge base for documents relevant to the query.")
++    suspend fun searchKnowledgeBase(
++        @LLMDescription("The user question or search text.")
++        query: String,
++        @LLMDescription("Maximum number of documents to return.")
++        count: Int,
++    ): String {
++        val limit = count.coerceAtLeast(0)
++        if (limit == 0) return "No relevant documents"
++
++        val matches = storage.mostRelevantDocuments(
++            query = query,
++            count = limit,
++            similarityThreshold = 0.1,
++        ).toList()
++
++        if (matches.isEmpty()) {
++            return "No relevant documents"
++        }
++
++        return matches.joinToString(separator = "\n") { document ->
++            "${document.id}: ${document.text}"
++        }
++    }
++}
++
++suspend fun buildAgent(
++    executor: PromptExecutor,
++    documents: List<KnowledgeDocument>,
++    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
++): AIAgent<String, String> {
++    val storage = InMemoryDocumentEmbeddingStorage(KnowledgeDocumentEmbedder)
++    for (document in documents) {
++        storage.store(document)
++    }
++
++    val toolRegistry = ToolRegistry {
++        tools(KnowledgeBaseTools(storage))
++    }
++
++    return AIAgent(
++        promptExecutor = executor,
++        llmModel = OpenAIModels.Chat.GPT4oMini,
++        strategy = singleRunStrategy(),
++        toolRegistry = toolRegistry,
++        systemPrompt = """
++            You answer questions using only the provided knowledge base.
++            Always use the search_knowledge_base tool before answering.
++            If the tool returns no relevant documents, say you could not find supporting information in the knowledge base.
++        """.trimIndent(),
++        maxIterations = 4,
++        installFeatures = installExtraFeatures,
++    )
++}
+
+diff --git a//workspace/koog-bench/tasks/15-rag-knowledge-base/submission/src/main/kotlin/koogbench/task15/Agent.kt b//workspace/koog-bench/tasks/15-rag-knowledge-base/submission/src/main/kotlin/koogbench/task15/Agent.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..14f32a512c183f1b33504d4617dcbc11baaa127e
+--- /dev/null
++++ b//workspace/koog-bench/tasks/15-rag-knowledge-base/submission/src/main/kotlin/koogbench/task15/Agent.kt
+@@ -0,0 +1,202 @@
++package koogbench.task15
++
++import ai.koog.agents.core.agent.AIAgent
++import ai.koog.agents.core.agent.GraphAIAgent
++import ai.koog.agents.core.agent.singleRunStrategy
++import ai.koog.agents.core.tools.ToolRegistry
++import ai.koog.agents.core.tools.annotations.LLMDescription
++import ai.koog.agents.core.tools.annotations.Tool
++import ai.koog.agents.core.tools.reflect.ToolSet
++import ai.koog.embeddings.base.Embedder
++import ai.koog.embeddings.base.Vector
++import ai.koog.prompt.executor.clients.openai.OpenAIModels
++import ai.koog.prompt.executor.model.PromptExecutor
++import ai.koog.rag.base.mostRelevantDocuments
++import ai.koog.rag.vector.DocumentEmbedder
++import ai.koog.rag.vector.InMemoryDocumentEmbeddingStorage
++import kotlin.math.sqrt
++
++data class KnowledgeDocument(val id: String, val text: String)
++
++private const val EMBEDDING_DIMENSION = 256
++private val STOP_WORDS = setOf(
++    "a",
++    "an",
++    "and",
++    "are",
++    "as",
++    "at",
++    "be",
++    "by",
++    "for",
++    "from",
++    "had",
++    "has",
++    "have",
++    "he",
++    "her",
++    "his",
++    "i",
++    "in",
++    "is",
++    "it",
++    "its",
++    "me",
++    "of",
++    "on",
++    "or",
++    "our",
++    "she",
++    "that",
++    "the",
++    "their",
++    "them",
++    "there",
++    "they",
++    "this",
++    "to",
++    "was",
++    "we",
++    "were",
++    "what",
++    "when",
++    "where",
++    "which",
++    "who",
++    "why",
++    "with",
++    "you",
++    "your",
++)
++
++private fun normalizeToken(raw: String): String? {
++    var token = raw.lowercase()
++    if (token.isBlank() || token in STOP_WORDS) return null
++
++    token = when {
++        token.length > 4 && token.endsWith("ies") -> token.dropLast(3) + "y"
++        token.length > 4 && token.endsWith("ing") -> token.dropLast(3)
++        token.length > 3 && token.endsWith("ed") -> token.dropLast(2)
++        token.length > 3 && token.endsWith("s") && !token.endsWith("ss") && !token.endsWith("us") -> token.dropLast(1)
++        else -> token
++    }
++
++    return token.takeIf { it.isNotBlank() && it !in STOP_WORDS }
++}
++
++private fun tokenize(text: String): List<String> =
++    Regex("[A-Za-z0-9]+")
++        .findAll(text)
++        .mapNotNull { match -> normalizeToken(match.value) }
++        .toList()
++
++private fun hashedVector(text: String): Vector {
++    val counts = DoubleArray(EMBEDDING_DIMENSION)
++    val tokens = tokenize(text)
++    if (tokens.isEmpty()) {
++        return Vector(List(EMBEDDING_DIMENSION) { 0.0 })
++    }
++
++    for (token in tokens) {
++        val index = token.hashCode().floorMod(EMBEDDING_DIMENSION)
++        counts[index] += 1.0
++    }
++
++    val norm = sqrt(counts.sumOf { it * it })
++    if (norm == 0.0) {
++        return Vector(List(EMBEDDING_DIMENSION) { 0.0 })
++    }
++
++    return Vector(counts.map { it / norm })
++}
++
++private fun Int.floorMod(modulus: Int): Int = ((this % modulus) + modulus) % modulus
++
++private object KnowledgeDocumentEmbedder : DocumentEmbedder<KnowledgeDocument>, Embedder {
++    override suspend fun embed(document: KnowledgeDocument): Vector = embed(document.text)
++
++    override suspend fun embed(text: String): Vector = hashedVector(text)
++
++    override fun diff(embedding1: Vector, embedding2: Vector): Double {
++        val left = embedding1.values
++        val right = embedding2.values
++        val size = minOf(left.size, right.size)
++        if (size == 0) return 1.0
++
++        var dot = 0.0
++        var leftNorm = 0.0
++        var rightNorm = 0.0
++        for (index in 0 until size) {
++            val l = left[index]
++            val r = right[index]
++            dot += l * r
++            leftNorm += l * l
++            rightNorm += r * r
++        }
++
++        if (leftNorm == 0.0 || rightNorm == 0.0) return 1.0
++
++        val similarity = dot / (sqrt(leftNorm) * sqrt(rightNorm))
++        return 1.0 - similarity.coerceIn(-1.0, 1.0)
++    }
++}
++
++@LLMDescription("Searches a knowledge base of embedded documents and returns the most relevant matches.")
++class KnowledgeBaseTools(
++    private val storage: InMemoryDocumentEmbeddingStorage<KnowledgeDocument>,
++) : ToolSet {
++    @Tool(customName = "search_knowledge_base")
++    @LLMDescription("Search the knowledge base for documents relevant to the query.")
++    suspend fun searchKnowledgeBase(
++        @LLMDescription("The user question or search text.")
++        query: String,
++        @LLMDescription("Maximum number of documents to return.")
++        count: Int,
++    ): String {
++        val limit = count.coerceAtLeast(0)
++        if (limit == 0) return "No relevant documents"
++
++        val matches = storage.mostRelevantDocuments(
++            query = query,
++            count = limit,
++            similarityThreshold = 0.1,
++        ).toList()
++
++        if (matches.isEmpty()) {
++            return "No relevant documents"
++        }
++
++        return matches.joinToString(separator = "\n") { document ->
++            "${document.id}: ${document.text}"
++        }
++    }
++}
++
++suspend fun buildAgent(
++    executor: PromptExecutor,
++    documents: List<KnowledgeDocument>,
++    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
++): AIAgent<String, String> {
++    val storage = InMemoryDocumentEmbeddingStorage(KnowledgeDocumentEmbedder)
++    for (document in documents) {
++        storage.store(document)
++    }
++
++    val toolRegistry = ToolRegistry {
++        tools(KnowledgeBaseTools(storage))
++    }
++
++    return AIAgent(
++        promptExecutor = executor,
++        llmModel = OpenAIModels.Chat.GPT4oMini,
++        strategy = singleRunStrategy(),
++        toolRegistry = toolRegistry,
++        systemPrompt = """
++            You answer questions using only the provided knowledge base.
++            Always use the search_knowledge_base tool before answering.
++            If the tool returns no relevant documents, say you could not find supporting information in the knowledge base.
++        """.trimIndent(),
++        maxIterations = 4,
++        installFeatures = installExtraFeatures,
++    )
++}
+
+codex
+I’m tightening one small implementation detail to keep the embedder fully conservative on compiler compatibility: replacing a convenience sum with an explicit loop.
+apply patch
+patch: completed
+/workspace/koog-bench/tasks/15-rag-knowledge-base/submission/src/main/kotlin/koogbench/task15/Agent.kt
+diff --git a//workspace/koog-bench/tasks/15-rag-knowledge-base/submission/src/main/kotlin/koogbench/task15/Agent.kt b//workspace/koog-bench/tasks/15-rag-knowledge-base/submission/src/main/kotlin/koogbench/task15/Agent.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..61731a985eaaddbddd9e7ccbdc92308eec62da87
+--- /dev/null
++++ b//workspace/koog-bench/tasks/15-rag-knowledge-base/submission/src/main/kotlin/koogbench/task15/Agent.kt
+@@ -0,0 +1,206 @@
++package koogbench.task15
++
++import ai.koog.agents.core.agent.AIAgent
++import ai.koog.agents.core.agent.GraphAIAgent
++import ai.koog.agents.core.agent.singleRunStrategy
++import ai.koog.agents.core.tools.ToolRegistry
++import ai.koog.agents.core.tools.annotations.LLMDescription
++import ai.koog.agents.core.tools.annotations.Tool
++import ai.koog.agents.core.tools.reflect.ToolSet
++import ai.koog.embeddings.base.Embedder
++import ai.koog.embeddings.base.Vector
++import ai.koog.prompt.executor.clients.openai.OpenAIModels
++import ai.koog.prompt.executor.model.PromptExecutor
++import ai.koog.rag.base.mostRelevantDocuments
++import ai.koog.rag.vector.DocumentEmbedder
++import ai.koog.rag.vector.InMemoryDocumentEmbeddingStorage
++import kotlin.math.sqrt
++
++data class KnowledgeDocument(val id: String, val text: String)
++
++private const val EMBEDDING_DIMENSION = 256
++private val STOP_WORDS = setOf(
++    "a",
++    "an",
++    "and",
++    "are",
++    "as",
++    "at",
++    "be",
++    "by",
++    "for",
++    "from",
++    "had",
++    "has",
++    "have",
++    "he",
++    "her",
++    "his",
++    "i",
++    "in",
++    "is",
++    "it",
++    "its",
++    "me",
++    "of",
++    "on",
++    "or",
++    "our",
++    "she",
++    "that",
++    "the",
++    "their",
++    "them",
++    "there",
++    "they",
++    "this",
++    "to",
++    "was",
++    "we",
++    "were",
++    "what",
++    "when",
++    "where",
++    "which",
++    "who",
++    "why",
++    "with",
++    "you",
++    "your",
++)
++
++private fun normalizeToken(raw: String): String? {
++    var token = raw.lowercase()
++    if (token.isBlank() || token in STOP_WORDS) return null
++
++    token = when {
++        token.length > 4 && token.endsWith("ies") -> token.dropLast(3) + "y"
++        token.length > 4 && token.endsWith("ing") -> token.dropLast(3)
++        token.length > 3 && token.endsWith("ed") -> token.dropLast(2)
++        token.length > 3 && token.endsWith("s") && !token.endsWith("ss") && !token.endsWith("us") -> token.dropLast(1)
++        else -> token
++    }
++
++    return token.takeIf { it.isNotBlank() && it !in STOP_WORDS }
++}
++
++private fun tokenize(text: String): List<String> =
++    Regex("[A-Za-z0-9]+")
++        .findAll(text)
++        .mapNotNull { match -> normalizeToken(match.value) }
++        .toList()
++
++private fun hashedVector(text: String): Vector {
++    val counts = DoubleArray(EMBEDDING_DIMENSION)
++    val tokens = tokenize(text)
++    if (tokens.isEmpty()) {
++        return Vector(List(EMBEDDING_DIMENSION) { 0.0 })
++    }
++
++    for (token in tokens) {
++        val index = token.hashCode().floorMod(EMBEDDING_DIMENSION)
++        counts[index] += 1.0
++    }
++
++    var squaredSum = 0.0
++    for (value in counts) {
++        squaredSum += value * value
++    }
++    val norm = sqrt(squaredSum)
++    if (norm == 0.0) {
++        return Vector(List(EMBEDDING_DIMENSION) { 0.0 })
++    }
++
++    return Vector(counts.map { it / norm })
++}
++
++private fun Int.floorMod(modulus: Int): Int = ((this % modulus) + modulus) % modulus
++
++private object KnowledgeDocumentEmbedder : DocumentEmbedder<KnowledgeDocument>, Embedder {
++    override suspend fun embed(document: KnowledgeDocument): Vector = embed(document.text)
++
++    override suspend fun embed(text: String): Vector = hashedVector(text)
++
++    override fun diff(embedding1: Vector, embedding2: Vector): Double {
++        val left = embedding1.values
++        val right = embedding2.values
++        val size = minOf(left.size, right.size)
++        if (size == 0) return 1.0
++
++        var dot = 0.0
++        var leftNorm = 0.0
++        var rightNorm = 0.0
++        for (index in 0 until size) {
++            val l = left[index]
++            val r = right[index]
++            dot += l * r
++            leftNorm += l * l
++            rightNorm += r * r
++        }
++
++        if (leftNorm == 0.0 || rightNorm == 0.0) return 1.0
++
++        val similarity = dot / (sqrt(leftNorm) * sqrt(rightNorm))
++        return 1.0 - similarity.coerceIn(-1.0, 1.0)
++    }
++}
++
++@LLMDescription("Searches a knowledge base of embedded documents and returns the most relevant matches.")
++class KnowledgeBaseTools(
++    private val storage: InMemoryDocumentEmbeddingStorage<KnowledgeDocument>,
++) : ToolSet {
++    @Tool(customName = "search_knowledge_base")
++    @LLMDescription("Search the knowledge base for documents relevant to the query.")
++    suspend fun searchKnowledgeBase(
++        @LLMDescription("The user question or search text.")
++        query: String,
++        @LLMDescription("Maximum number of documents to return.")
++        count: Int,
++    ): String {
++        val limit = count.coerceAtLeast(0)
++        if (limit == 0) return "No relevant documents"
++
++        val matches = storage.mostRelevantDocuments(
++            query = query,
++            count = limit,
++            similarityThreshold = 0.1,
++        ).toList()
++
++        if (matches.isEmpty()) {
++            return "No relevant documents"
++        }
++
++        return matches.joinToString(separator = "\n") { document ->
++            "${document.id}: ${document.text}"
++        }
++    }
++}
++
++suspend fun buildAgent(
++    executor: PromptExecutor,
++    documents: List<KnowledgeDocument>,
++    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
++): AIAgent<String, String> {
++    val storage = InMemoryDocumentEmbeddingStorage(KnowledgeDocumentEmbedder)
++    for (document in documents) {
++        storage.store(document)
++    }
++
++    val toolRegistry = ToolRegistry {
++        tools(KnowledgeBaseTools(storage))
++    }
++
++    return AIAgent(
++        promptExecutor = executor,
++        llmModel = OpenAIModels.Chat.GPT4oMini,
++        strategy = singleRunStrategy(),
++        toolRegistry = toolRegistry,
++        systemPrompt = """
++            You answer questions using only the provided knowledge base.
++            Always use the search_knowledge_base tool before answering.
++            If the tool returns no relevant documents, say you could not find supporting information in the knowledge base.
++        """.trimIndent(),
++        maxIterations = 4,
++        installFeatures = installExtraFeatures,
++    )
++}
+
+diff --git a//workspace/koog-bench/tasks/15-rag-knowledge-base/submission/src/main/kotlin/koogbench/task15/Agent.kt b//workspace/koog-bench/tasks/15-rag-knowledge-base/submission/src/main/kotlin/koogbench/task15/Agent.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..61731a985eaaddbddd9e7ccbdc92308eec62da87
+--- /dev/null
++++ b//workspace/koog-bench/tasks/15-rag-knowledge-base/submission/src/main/kotlin/koogbench/task15/Agent.kt
+@@ -0,0 +1,206 @@
++package koogbench.task15
++
++import ai.koog.agents.core.agent.AIAgent
++import ai.koog.agents.core.agent.GraphAIAgent
++import ai.koog.agents.core.agent.singleRunStrategy
++import ai.koog.agents.core.tools.ToolRegistry
++import ai.koog.agents.core.tools.annotations.LLMDescription
++import ai.koog.agents.core.tools.annotations.Tool
++import ai.koog.agents.core.tools.reflect.ToolSet
++import ai.koog.embeddings.base.Embedder
++import ai.koog.embeddings.base.Vector
++import ai.koog.prompt.executor.clients.openai.OpenAIModels
++import ai.koog.prompt.executor.model.PromptExecutor
++import ai.koog.rag.base.mostRelevantDocuments
++import ai.koog.rag.vector.DocumentEmbedder
++import ai.koog.rag.vector.InMemoryDocumentEmbeddingStorage
++import kotlin.math.sqrt
++
++data class KnowledgeDocument(val id: String, val text: String)
++
++private const val EMBEDDING_DIMENSION = 256
++private val STOP_WORDS = setOf(
++    "a",
++    "an",
++    "and",
++    "are",
++    "as",
++    "at",
++    "be",
++    "by",
++    "for",
++    "from",
++    "had",
++    "has",
++    "have",
++    "he",
++    "her",
++    "his",
++    "i",
++    "in",
++    "is",
++    "it",
++    "its",
++    "me",
++    "of",
++    "on",
++    "or",
++    "our",
++    "she",
++    "that",
++    "the",
++    "their",
++    "them",
++    "there",
++    "they",
++    "this",
++    "to",
++    "was",
++    "we",
++    "were",
++    "what",
++    "when",
++    "where",
++    "which",
++    "who",
++    "why",
++    "with",
++    "you",
++    "your",
++)
++
++private fun normalizeToken(raw: String): String? {
++    var token = raw.lowercase()
++    if (token.isBlank() || token in STOP_WORDS) return null
++
++    token = when {
++        token.length > 4 && token.endsWith("ies") -> token.dropLast(3) + "y"
++        token.length > 4 && token.endsWith("ing") -> token.dropLast(3)
++        token.length > 3 && token.endsWith("ed") -> token.dropLast(2)
++        token.length > 3 && token.endsWith("s") && !token.endsWith("ss") && !token.endsWith("us") -> token.dropLast(1)
++        else -> token
++    }
++
++    return token.takeIf { it.isNotBlank() && it !in STOP_WORDS }
++}
++
++private fun tokenize(text: String): List<String> =
++    Regex("[A-Za-z0-9]+")
++        .findAll(text)
++        .mapNotNull { match -> normalizeToken(match.value) }
++        .toList()
++
++private fun hashedVector(text: String): Vector {
++    val counts = DoubleArray(EMBEDDING_DIMENSION)
++    val tokens = tokenize(text)
++    if (tokens.isEmpty()) {
++        return Vector(List(EMBEDDING_DIMENSION) { 0.0 })
++    }
++
++    for (token in tokens) {
++        val index = token.hashCode().floorMod(EMBEDDING_DIMENSION)
++        counts[index] += 1.0
++    }
++
++    var squaredSum = 0.0
++    for (value in counts) {
++        squaredSum += value * value
++    }
++    val norm = sqrt(squaredSum)
++    if (norm == 0.0) {
++        return Vector(List(EMBEDDING_DIMENSION) { 0.0 })
++    }
++
++    return Vector(counts.map { it / norm })
++}
++
++private fun Int.floorMod(modulus: Int): Int = ((this % modulus) + modulus) % modulus
++
++private object KnowledgeDocumentEmbedder : DocumentEmbedder<KnowledgeDocument>, Embedder {
++    override suspend fun embed(document: KnowledgeDocument): Vector = embed(document.text)
++
++    override suspend fun embed(text: String): Vector = hashedVector(text)
++
++    override fun diff(embedding1: Vector, embedding2: Vector): Double {
++        val left = embedding1.values
++        val right = embedding2.values
++        val size = minOf(left.size, right.size)
++        if (size == 0) return 1.0
++
++        var dot = 0.0
++        var leftNorm = 0.0
++        var rightNorm = 0.0
++        for (index in 0 until size) {
++            val l = left[index]
++            val r = right[index]
++            dot += l * r
++            leftNorm += l * l
++            rightNorm += r * r
++        }
++
++        if (leftNorm == 0.0 || rightNorm == 0.0) return 1.0
++
++        val similarity = dot / (sqrt(leftNorm) * sqrt(rightNorm))
++        return 1.0 - similarity.coerceIn(-1.0, 1.0)
++    }
++}
++
++@LLMDescription("Searches a knowledge base of embedded documents and returns the most relevant matches.")
++class KnowledgeBaseTools(
++    private val storage: InMemoryDocumentEmbeddingStorage<KnowledgeDocument>,
++) : ToolSet {
++    @Tool(customName = "search_knowledge_base")
++    @LLMDescription("Search the knowledge base for documents relevant to the query.")
++    suspend fun searchKnowledgeBase(
++        @LLMDescription("The user question or search text.")
++        query: String,
++        @LLMDescription("Maximum number of documents to return.")
++        count: Int,
++    ): String {
++        val limit = count.coerceAtLeast(0)
++        if (limit == 0) return "No relevant documents"
++
++        val matches = storage.mostRelevantDocuments(
++            query = query,
++            count = limit,
++            similarityThreshold = 0.1,
++        ).toList()
++
++        if (matches.isEmpty()) {
++            return "No relevant documents"
++        }
++
++        return matches.joinToString(separator = "\n") { document ->
++            "${document.id}: ${document.text}"
++        }
++    }
++}
++
++suspend fun buildAgent(
++    executor: PromptExecutor,
++    documents: List<KnowledgeDocument>,
++    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
++): AIAgent<String, String> {
++    val storage = InMemoryDocumentEmbeddingStorage(KnowledgeDocumentEmbedder)
++    for (document in documents) {
++        storage.store(document)
++    }
++
++    val toolRegistry = ToolRegistry {
++        tools(KnowledgeBaseTools(storage))
++    }
++
++    return AIAgent(
++        promptExecutor = executor,
++        llmModel = OpenAIModels.Chat.GPT4oMini,
++        strategy = singleRunStrategy(),
++        toolRegistry = toolRegistry,
++        systemPrompt = """
++            You answer questions using only the provided knowledge base.
++            Always use the search_knowledge_base tool before answering.
++            If the tool returns no relevant documents, say you could not find supporting information in the knowledge base.
++        """.trimIndent(),
++        maxIterations = 4,
++        installFeatures = installExtraFeatures,
++    )
++}
+
+exec
+/bin/bash -lc "sed -n '1,260p' /workspace/koog-bench/tasks/15-rag-knowledge-base/submission/src/main/kotlin/koogbench/task15/Agent.kt" in /workspace/koog-bench
+ succeeded in 0ms:
+package koogbench.task15
+
+import ai.koog.agents.core.agent.AIAgent
+import ai.koog.agents.core.agent.GraphAIAgent
+import ai.koog.agents.core.agent.singleRunStrategy
+import ai.koog.agents.core.tools.ToolRegistry
+import ai.koog.agents.core.tools.annotations.LLMDescription
+import ai.koog.agents.core.tools.annotations.Tool
+import ai.koog.agents.core.tools.reflect.ToolSet
+import ai.koog.embeddings.base.Embedder
+import ai.koog.embeddings.base.Vector
+import ai.koog.prompt.executor.clients.openai.OpenAIModels
+import ai.koog.prompt.executor.model.PromptExecutor
+import ai.koog.rag.base.mostRelevantDocuments
+import ai.koog.rag.vector.DocumentEmbedder
+import ai.koog.rag.vector.InMemoryDocumentEmbeddingStorage
+import kotlin.math.sqrt
+
+data class KnowledgeDocument(val id: String, val text: String)
+
+private const val EMBEDDING_DIMENSION = 256
+private val STOP_WORDS = setOf(
+    "a",
+    "an",
+    "and",
+    "are",
+    "as",
+    "at",
+    "be",
+    "by",
+    "for",
+    "from",
+    "had",
+    "has",
+    "have",
+    "he",
+    "her",
+    "his",
+    "i",
+    "in",
+    "is",
+    "it",
+    "its",
+    "me",
+    "of",
+    "on",
+    "or",
+    "our",
+    "she",
+    "that",
+    "the",
+    "their",
+    "them",
+    "there",
+    "they",
+    "this",
+    "to",
+    "was",
+    "we",
+    "were",
+    "what",
+    "when",
+    "where",
+    "which",
+    "who",
+    "why",
+    "with",
+    "you",
+    "your",
+)
+
+private fun normalizeToken(raw: String): String? {
+    var token = raw.lowercase()
+    if (token.isBlank() || token in STOP_WORDS) return null
+
+    token = when {
+        token.length > 4 && token.endsWith("ies") -> token.dropLast(3) + "y"
+        token.length > 4 && token.endsWith("ing") -> token.dropLast(3)
+        token.length > 3 && token.endsWith("ed") -> token.dropLast(2)
+        token.length > 3 && token.endsWith("s") && !token.endsWith("ss") && !token.endsWith("us") -> token.dropLast(1)
+        else -> token
+    }
+
+    return token.takeIf { it.isNotBlank() && it !in STOP_WORDS }
+}
+
+private fun tokenize(text: String): List<String> =
+    Regex("[A-Za-z0-9]+")
+        .findAll(text)
+        .mapNotNull { match -> normalizeToken(match.value) }
+        .toList()
+
+private fun hashedVector(text: String): Vector {
+    val counts = DoubleArray(EMBEDDING_DIMENSION)
+    val tokens = tokenize(text)
+    if (tokens.isEmpty()) {
+        return Vector(List(EMBEDDING_DIMENSION) { 0.0 })
+    }
+
+    for (token in tokens) {
+        val index = token.hashCode().floorMod(EMBEDDING_DIMENSION)
+        counts[index] += 1.0
+    }
+
+    var squaredSum = 0.0
+    for (value in counts) {
+        squaredSum += value * value
+    }
+    val norm = sqrt(squaredSum)
+    if (norm == 0.0) {
+        return Vector(List(EMBEDDING_DIMENSION) { 0.0 })
+    }
+
+    return Vector(counts.map { it / norm })
+}
+
+private fun Int.floorMod(modulus: Int): Int = ((this % modulus) + modulus) % modulus
+
+private object KnowledgeDocumentEmbedder : DocumentEmbedder<KnowledgeDocument>, Embedder {
+    override suspend fun embed(document: KnowledgeDocument): Vector = embed(document.text)
+
+    override suspend fun embed(text: String): Vector = hashedVector(text)
+
+    override fun diff(embedding1: Vector, embedding2: Vector): Double {
+        val left = embedding1.values
+        val right = embedding2.values
+        val size = minOf(left.size, right.size)
+        if (size == 0) return 1.0
+
+        var dot = 0.0
+        var leftNorm = 0.0
+        var rightNorm = 0.0
+        for (index in 0 until size) {
+            val l = left[index]
+            val r = right[index]
+            dot += l * r
+            leftNorm += l * l
+            rightNorm += r * r
+        }
+
+        if (leftNorm == 0.0 || rightNorm == 0.0) return 1.0
+
+        val similarity = dot / (sqrt(leftNorm) * sqrt(rightNorm))
+        return 1.0 - similarity.coerceIn(-1.0, 1.0)
+    }
+}
+
+@LLMDescription("Searches a knowledge base of embedded documents and returns the most relevant matches.")
+class KnowledgeBaseTools(
+    private val storage: InMemoryDocumentEmbeddingStorage<KnowledgeDocument>,
+) : ToolSet {
+    @Tool(customName = "search_knowledge_base")
+    @LLMDescription("Search the knowledge base for documents relevant to the query.")
+    suspend fun searchKnowledgeBase(
+        @LLMDescription("The user question or search text.")
+        query: String,
+        @LLMDescription("Maximum number of documents to return.")
+        count: Int,
+    ): String {
+        val limit = count.coerceAtLeast(0)
+        if (limit == 0) return "No relevant documents"
+
+        val matches = storage.mostRelevantDocuments(
+            query = query,
+            count = limit,
+            similarityThreshold = 0.1,
+        ).toList()
+
+        if (matches.isEmpty()) {
+            return "No relevant documents"
+        }
+
+        return matches.joinToString(separator = "\n") { document ->
+            "${document.id}: ${document.text}"
+        }
+    }
+}
+
+suspend fun buildAgent(
+    executor: PromptExecutor,
+    documents: List<KnowledgeDocument>,
+    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
+): AIAgent<String, String> {
+    val storage = InMemoryDocumentEmbeddingStorage(KnowledgeDocumentEmbedder)
+    for (document in documents) {
+        storage.store(document)
+    }
+
+    val toolRegistry = ToolRegistry {
+        tools(KnowledgeBaseTools(storage))
+    }
+
+    return AIAgent(
+        promptExecutor = executor,
+        llmModel = OpenAIModels.Chat.GPT4oMini,
+        strategy = singleRunStrategy(),
+        toolRegistry = toolRegistry,
+        systemPrompt = """
+            You answer questions using only the provided knowledge base.
+            Always use the search_knowledge_base tool before answering.
+            If the tool returns no relevant documents, say you could not find supporting information in the knowledge base.
+        """.trimIndent(),
+        maxIterations = 4,
+        installFeatures = installExtraFeatures,
+    )
+}
+
+diff --git a//workspace/koog-bench/tasks/15-rag-knowledge-base/submission/src/main/kotlin/koogbench/task15/Agent.kt b//workspace/koog-bench/tasks/15-rag-knowledge-base/submission/src/main/kotlin/koogbench/task15/Agent.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..61731a985eaaddbddd9e7ccbdc92308eec62da87
+--- /dev/null
++++ b//workspace/koog-bench/tasks/15-rag-knowledge-base/submission/src/main/kotlin/koogbench/task15/Agent.kt
+@@ -0,0 +1,206 @@
++package koogbench.task15
++
++import ai.koog.agents.core.agent.AIAgent
++import ai.koog.agents.core.agent.GraphAIAgent
++import ai.koog.agents.core.agent.singleRunStrategy
++import ai.koog.agents.core.tools.ToolRegistry
++import ai.koog.agents.core.tools.annotations.LLMDescription
++import ai.koog.agents.core.tools.annotations.Tool
++import ai.koog.agents.core.tools.reflect.ToolSet
++import ai.koog.embeddings.base.Embedder
++import ai.koog.embeddings.base.Vector
++import ai.koog.prompt.executor.clients.openai.OpenAIModels
++import ai.koog.prompt.executor.model.PromptExecutor
++import ai.koog.rag.base.mostRelevantDocuments
++import ai.koog.rag.vector.DocumentEmbedder
++import ai.koog.rag.vector.InMemoryDocumentEmbeddingStorage
++import kotlin.math.sqrt
++
++data class KnowledgeDocument(val id: String, val text: String)
++
++private const val EMBEDDING_DIMENSION = 256
++private val STOP_WORDS = setOf(
++    "a",
++    "an",
++    "and",
++    "are",
++    "as",
++    "at",
++    "be",
++    "by",
++    "for",
++    "from",
++    "had",
++    "has",
++    "have",
++    "he",
++    "her",
++    "his",
++    "i",
++    "in",
++    "is",
++    "it",
++    "its",
++    "me",
++    "of",
++    "on",
++    "or",
++    "our",
++    "she",
++    "that",
++    "the",
++    "their",
++    "them",
++    "there",
++    "they",
++    "this",
++    "to",
++    "was",
++    "we",
++    "were",
++    "what",
++    "when",
++    "where",
++    "which",
++    "who",
++    "why",
++    "with",
++    "you",
++    "your",
++)
++
++private fun normalizeToken(raw: String): String? {
++    var token = raw.lowercase()
++    if (token.isBlank() || token in STOP_WORDS) return null
++
++    token = when {
++        token.length > 4 && token.endsWith("ies") -> token.dropLast(3) + "y"
++        token.length > 4 && token.endsWith("ing") -> token.dropLast(3)
++        token.length > 3 && token.endsWith("ed") -> token.dropLast(2)
++        token.length > 3 && token.endsWith("s") && !token.endsWith("ss") && !token.endsWith("us") -> token.dropLast(1)
++        else -> token
++    }
++
++    return token.takeIf { it.isNotBlank() && it !in STOP_WORDS }
++}
++
++private fun tokenize(text: String): List<String> =
++    Regex("[A-Za-z0-9]+")
++        .findAll(text)
++        .mapNotNull { match -> normalizeToken(match.value) }
++        .toList()
++
++private fun hashedVector(text: String): Vector {
++    val counts = DoubleArray(EMBEDDING_DIMENSION)
++    val tokens = tokenize(text)
++    if (tokens.isEmpty()) {
++        return Vector(List(EMBEDDING_DIMENSION) { 0.0 })
++    }
++
++    for (token in tokens) {
++        val index = token.hashCode().floorMod(EMBEDDING_DIMENSION)
++        counts[index] += 1.0
++    }
++
++    var squaredSum = 0.0
++    for (value in counts) {
++        squaredSum += value * value
++    }
++    val norm = sqrt(squaredSum)
++    if (norm == 0.0) {
++        return Vector(List(EMBEDDING_DIMENSION) { 0.0 })
++    }
++
++    return Vector(counts.map { it / norm })
++}
++
++private fun Int.floorMod(modulus: Int): Int = ((this % modulus) + modulus) % modulus
++
++private object KnowledgeDocumentEmbedder : DocumentEmbedder<KnowledgeDocument>, Embedder {
++    override suspend fun embed(document: KnowledgeDocument): Vector = embed(document.text)
++
++    override suspend fun embed(text: String): Vector = hashedVector(text)
++
++    override fun diff(embedding1: Vector, embedding2: Vector): Double {
++        val left = embedding1.values
++        val right = embedding2.values
++        val size = minOf(left.size, right.size)
++        if (size == 0) return 1.0
++
++        var dot = 0.0
++        var leftNorm = 0.0
++        var rightNorm = 0.0
++        for (index in 0 until size) {
++            val l = left[index]
++            val r = right[index]
++            dot += l * r
++            leftNorm += l * l
++            rightNorm += r * r
++        }
++
++        if (leftNorm == 0.0 || rightNorm == 0.0) return 1.0
++
++        val similarity = dot / (sqrt(leftNorm) * sqrt(rightNorm))
++        return 1.0 - similarity.coerceIn(-1.0, 1.0)
++    }
++}
++
++@LLMDescription("Searches a knowledge base of embedded documents and returns the most relevant matches.")
++class KnowledgeBaseTools(
++    private val storage: InMemoryDocumentEmbeddingStorage<KnowledgeDocument>,
++) : ToolSet {
++    @Tool(customName = "search_knowledge_base")
++    @LLMDescription("Search the knowledge base for documents relevant to the query.")
++    suspend fun searchKnowledgeBase(
++        @LLMDescription("The user question or search text.")
++        query: String,
++        @LLMDescription("Maximum number of documents to return.")
++        count: Int,
++    ): String {
++        val limit = count.coerceAtLeast(0)
++        if (limit == 0) return "No relevant documents"
++
++        val matches = storage.mostRelevantDocuments(
++            query = query,
++            count = limit,
++            similarityThreshold = 0.1,
++        ).toList()
++
++        if (matches.isEmpty()) {
++            return "No relevant documents"
++        }
++
++        return matches.joinToString(separator = "\n") { document ->
++            "${document.id}: ${document.text}"
++        }
++    }
++}
++
++suspend fun buildAgent(
++    executor: PromptExecutor,
++    documents: List<KnowledgeDocument>,
++    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
++): AIAgent<String, String> {
++    val storage = InMemoryDocumentEmbeddingStorage(KnowledgeDocumentEmbedder)
++    for (document in documents) {
++        storage.store(document)
++    }
++
++    val toolRegistry = ToolRegistry {
++        tools(KnowledgeBaseTools(storage))
++    }
++
++    return AIAgent(
++        promptExecutor = executor,
++        llmModel = OpenAIModels.Chat.GPT4oMini,
++        strategy = singleRunStrategy(),
++        toolRegistry = toolRegistry,
++        systemPrompt = """
++            You answer questions using only the provided knowledge base.
++            Always use the search_knowledge_base tool before answering.
++            If the tool returns no relevant documents, say you could not find supporting information in the knowledge base.
++        """.trimIndent(),
++        maxIterations = 4,
++        installFeatures = installExtraFeatures,
++    )
++}
+
+codex
+I’m lowering the relevance cutoff a bit so a short query still retrieves a long but relevant policy document; with the stop-word filter, unrelated docs still stay at zero.
+apply patch
+patch: completed
+/workspace/koog-bench/tasks/15-rag-knowledge-base/submission/src/main/kotlin/koogbench/task15/Agent.kt
+diff --git a//workspace/koog-bench/tasks/15-rag-knowledge-base/submission/src/main/kotlin/koogbench/task15/Agent.kt b//workspace/koog-bench/tasks/15-rag-knowledge-base/submission/src/main/kotlin/koogbench/task15/Agent.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..5ec00bc34b3523bb1f84e5bbb0a6a70c620b0262
+--- /dev/null
++++ b//workspace/koog-bench/tasks/15-rag-knowledge-base/submission/src/main/kotlin/koogbench/task15/Agent.kt
+@@ -0,0 +1,206 @@
++package koogbench.task15
++
++import ai.koog.agents.core.agent.AIAgent
++import ai.koog.agents.core.agent.GraphAIAgent
++import ai.koog.agents.core.agent.singleRunStrategy
++import ai.koog.agents.core.tools.ToolRegistry
++import ai.koog.agents.core.tools.annotations.LLMDescription
++import ai.koog.agents.core.tools.annotations.Tool
++import ai.koog.agents.core.tools.reflect.ToolSet
++import ai.koog.embeddings.base.Embedder
++import ai.koog.embeddings.base.Vector
++import ai.koog.prompt.executor.clients.openai.OpenAIModels
++import ai.koog.prompt.executor.model.PromptExecutor
++import ai.koog.rag.base.mostRelevantDocuments
++import ai.koog.rag.vector.DocumentEmbedder
++import ai.koog.rag.vector.InMemoryDocumentEmbeddingStorage
++import kotlin.math.sqrt
++
++data class KnowledgeDocument(val id: String, val text: String)
++
++private const val EMBEDDING_DIMENSION = 256
++private val STOP_WORDS = setOf(
++    "a",
++    "an",
++    "and",
++    "are",
++    "as",
++    "at",
++    "be",
++    "by",
++    "for",
++    "from",
++    "had",
++    "has",
++    "have",
++    "he",
++    "her",
++    "his",
++    "i",
++    "in",
++    "is",
++    "it",
++    "its",
++    "me",
++    "of",
++    "on",
++    "or",
++    "our",
++    "she",
++    "that",
++    "the",
++    "their",
++    "them",
++    "there",
++    "they",
++    "this",
++    "to",
++    "was",
++    "we",
++    "were",
++    "what",
++    "when",
++    "where",
++    "which",
++    "who",
++    "why",
++    "with",
++    "you",
++    "your",
++)
++
++private fun normalizeToken(raw: String): String? {
++    var token = raw.lowercase()
++    if (token.isBlank() || token in STOP_WORDS) return null
++
++    token = when {
++        token.length > 4 && token.endsWith("ies") -> token.dropLast(3) + "y"
++        token.length > 4 && token.endsWith("ing") -> token.dropLast(3)
++        token.length > 3 && token.endsWith("ed") -> token.dropLast(2)
++        token.length > 3 && token.endsWith("s") && !token.endsWith("ss") && !token.endsWith("us") -> token.dropLast(1)
++        else -> token
++    }
++
++    return token.takeIf { it.isNotBlank() && it !in STOP_WORDS }
++}
++
++private fun tokenize(text: String): List<String> =
++    Regex("[A-Za-z0-9]+")
++        .findAll(text)
++        .mapNotNull { match -> normalizeToken(match.value) }
++        .toList()
++
++private fun hashedVector(text: String): Vector {
++    val counts = DoubleArray(EMBEDDING_DIMENSION)
++    val tokens = tokenize(text)
++    if (tokens.isEmpty()) {
++        return Vector(List(EMBEDDING_DIMENSION) { 0.0 })
++    }
++
++    for (token in tokens) {
++        val index = token.hashCode().floorMod(EMBEDDING_DIMENSION)
++        counts[index] += 1.0
++    }
++
++    var squaredSum = 0.0
++    for (value in counts) {
++        squaredSum += value * value
++    }
++    val norm = sqrt(squaredSum)
++    if (norm == 0.0) {
++        return Vector(List(EMBEDDING_DIMENSION) { 0.0 })
++    }
++
++    return Vector(counts.map { it / norm })
++}
++
++private fun Int.floorMod(modulus: Int): Int = ((this % modulus) + modulus) % modulus
++
++private object KnowledgeDocumentEmbedder : DocumentEmbedder<KnowledgeDocument>, Embedder {
++    override suspend fun embed(document: KnowledgeDocument): Vector = embed(document.text)
++
++    override suspend fun embed(text: String): Vector = hashedVector(text)
++
++    override fun diff(embedding1: Vector, embedding2: Vector): Double {
++        val left = embedding1.values
++        val right = embedding2.values
++        val size = minOf(left.size, right.size)
++        if (size == 0) return 1.0
++
++        var dot = 0.0
++        var leftNorm = 0.0
++        var rightNorm = 0.0
++        for (index in 0 until size) {
++            val l = left[index]
++            val r = right[index]
++            dot += l * r
++            leftNorm += l * l
++            rightNorm += r * r
++        }
++
++        if (leftNorm == 0.0 || rightNorm == 0.0) return 1.0
++
++        val similarity = dot / (sqrt(leftNorm) * sqrt(rightNorm))
++        return 1.0 - similarity.coerceIn(-1.0, 1.0)
++    }
++}
++
++@LLMDescription("Searches a knowledge base of embedded documents and returns the most relevant matches.")
++class KnowledgeBaseTools(
++    private val storage: InMemoryDocumentEmbeddingStorage<KnowledgeDocument>,
++) : ToolSet {
++    @Tool(customName = "search_knowledge_base")
++    @LLMDescription("Search the knowledge base for documents relevant to the query.")
++    suspend fun searchKnowledgeBase(
++        @LLMDescription("The user question or search text.")
++        query: String,
++        @LLMDescription("Maximum number of documents to return.")
++        count: Int,
++    ): String {
++        val limit = count.coerceAtLeast(0)
++        if (limit == 0) return "No relevant documents"
++
++        val matches = storage.mostRelevantDocuments(
++            query = query,
++            count = limit,
++            similarityThreshold = 0.01,
++        ).toList()
++
++        if (matches.isEmpty()) {
++            return "No relevant documents"
++        }
++
++        return matches.joinToString(separator = "\n") { document ->
++            "${document.id}: ${document.text}"
++        }
++    }
++}
++
++suspend fun buildAgent(
++    executor: PromptExecutor,
++    documents: List<KnowledgeDocument>,
++    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
++): AIAgent<String, String> {
++    val storage = InMemoryDocumentEmbeddingStorage(KnowledgeDocumentEmbedder)
++    for (document in documents) {
++        storage.store(document)
++    }
++
++    val toolRegistry = ToolRegistry {
++        tools(KnowledgeBaseTools(storage))
++    }
++
++    return AIAgent(
++        promptExecutor = executor,
++        llmModel = OpenAIModels.Chat.GPT4oMini,
++        strategy = singleRunStrategy(),
++        toolRegistry = toolRegistry,
++        systemPrompt = """
++            You answer questions using only the provided knowledge base.
++            Always use the search_knowledge_base tool before answering.
++            If the tool returns no relevant documents, say you could not find supporting information in the knowledge base.
++        """.trimIndent(),
++        maxIterations = 4,
++        installFeatures = installExtraFeatures,
++    )
++}
+
+diff --git a//workspace/koog-bench/tasks/15-rag-knowledge-base/submission/src/main/kotlin/koogbench/task15/Agent.kt b//workspace/koog-bench/tasks/15-rag-knowledge-base/submission/src/main/kotlin/koogbench/task15/Agent.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..5ec00bc34b3523bb1f84e5bbb0a6a70c620b0262
+--- /dev/null
++++ b//workspace/koog-bench/tasks/15-rag-knowledge-base/submission/src/main/kotlin/koogbench/task15/Agent.kt
+@@ -0,0 +1,206 @@
++package koogbench.task15
++
++import ai.koog.agents.core.agent.AIAgent
++import ai.koog.agents.core.agent.GraphAIAgent
++import ai.koog.agents.core.agent.singleRunStrategy
++import ai.koog.agents.core.tools.ToolRegistry
++import ai.koog.agents.core.tools.annotations.LLMDescription
++import ai.koog.agents.core.tools.annotations.Tool
++import ai.koog.agents.core.tools.reflect.ToolSet
++import ai.koog.embeddings.base.Embedder
++import ai.koog.embeddings.base.Vector
++import ai.koog.prompt.executor.clients.openai.OpenAIModels
++import ai.koog.prompt.executor.model.PromptExecutor
++import ai.koog.rag.base.mostRelevantDocuments
++import ai.koog.rag.vector.DocumentEmbedder
++import ai.koog.rag.vector.InMemoryDocumentEmbeddingStorage
++import kotlin.math.sqrt
++
++data class KnowledgeDocument(val id: String, val text: String)
++
++private const val EMBEDDING_DIMENSION = 256
++private val STOP_WORDS = setOf(
++    "a",
++    "an",
++    "and",
++    "are",
++    "as",
++    "at",
++    "be",
++    "by",
++    "for",
++    "from",
++    "had",
++    "has",
++    "have",
++    "he",
++    "her",
++    "his",
++    "i",
++    "in",
++    "is",
++    "it",
++    "its",
++    "me",
++    "of",
++    "on",
++    "or",
++    "our",
++    "she",
++    "that",
++    "the",
++    "their",
++    "them",
++    "there",
++    "they",
++    "this",
++    "to",
++    "was",
++    "we",
++    "were",
++    "what",
++    "when",
++    "where",
++    "which",
++    "who",
++    "why",
++    "with",
++    "you",
++    "your",
++)
++
++private fun normalizeToken(raw: String): String? {
++    var token = raw.lowercase()
++    if (token.isBlank() || token in STOP_WORDS) return null
++
++    token = when {
++        token.length > 4 && token.endsWith("ies") -> token.dropLast(3) + "y"
++        token.length > 4 && token.endsWith("ing") -> token.dropLast(3)
++        token.length > 3 && token.endsWith("ed") -> token.dropLast(2)
++        token.length > 3 && token.endsWith("s") && !token.endsWith("ss") && !token.endsWith("us") -> token.dropLast(1)
++        else -> token
++    }
++
++    return token.takeIf { it.isNotBlank() && it !in STOP_WORDS }
++}
++
++private fun tokenize(text: String): List<String> =
++    Regex("[A-Za-z0-9]+")
++        .findAll(text)
++        .mapNotNull { match -> normalizeToken(match.value) }
++        .toList()
++
++private fun hashedVector(text: String): Vector {
++    val counts = DoubleArray(EMBEDDING_DIMENSION)
++    val tokens = tokenize(text)
++    if (tokens.isEmpty()) {
++        return Vector(List(EMBEDDING_DIMENSION) { 0.0 })
++    }
++
++    for (token in tokens) {
++        val index = token.hashCode().floorMod(EMBEDDING_DIMENSION)
++        counts[index] += 1.0
++    }
++
++    var squaredSum = 0.0
++    for (value in counts) {
++        squaredSum += value * value
++    }
++    val norm = sqrt(squaredSum)
++    if (norm == 0.0) {
++        return Vector(List(EMBEDDING_DIMENSION) { 0.0 })
++    }
++
++    return Vector(counts.map { it / norm })
++}
++
++private fun Int.floorMod(modulus: Int): Int = ((this % modulus) + modulus) % modulus
++
++private object KnowledgeDocumentEmbedder : DocumentEmbedder<KnowledgeDocument>, Embedder {
++    override suspend fun embed(document: KnowledgeDocument): Vector = embed(document.text)
++
++    override suspend fun embed(text: String): Vector = hashedVector(text)
++
++    override fun diff(embedding1: Vector, embedding2: Vector): Double {
++        val left = embedding1.values
++        val right = embedding2.values
++        val size = minOf(left.size, right.size)
++        if (size == 0) return 1.0
++
++        var dot = 0.0
++        var leftNorm = 0.0
++        var rightNorm = 0.0
++        for (index in 0 until size) {
++            val l = left[index]
++            val r = right[index]
++            dot += l * r
++            leftNorm += l * l
++            rightNorm += r * r
++        }
++
++        if (leftNorm == 0.0 || rightNorm == 0.0) return 1.0
++
++        val similarity = dot / (sqrt(leftNorm) * sqrt(rightNorm))
++        return 1.0 - similarity.coerceIn(-1.0, 1.0)
++    }
++}
++
++@LLMDescription("Searches a knowledge base of embedded documents and returns the most relevant matches.")
++class KnowledgeBaseTools(
++    private val storage: InMemoryDocumentEmbeddingStorage<KnowledgeDocument>,
++) : ToolSet {
++    @Tool(customName = "search_knowledge_base")
++    @LLMDescription("Search the knowledge base for documents relevant to the query.")
++    suspend fun searchKnowledgeBase(
++        @LLMDescription("The user question or search text.")
++        query: String,
++        @LLMDescription("Maximum number of documents to return.")
++        count: Int,
++    ): String {
++        val limit = count.coerceAtLeast(0)
++        if (limit == 0) return "No relevant documents"
++
++        val matches = storage.mostRelevantDocuments(
++            query = query,
++            count = limit,
++            similarityThreshold = 0.01,
++        ).toList()
++
++        if (matches.isEmpty()) {
++            return "No relevant documents"
++        }
++
++        return matches.joinToString(separator = "\n") { document ->
++            "${document.id}: ${document.text}"
++        }
++    }
++}
++
++suspend fun buildAgent(
++    executor: PromptExecutor,
++    documents: List<KnowledgeDocument>,
++    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
++): AIAgent<String, String> {
++    val storage = InMemoryDocumentEmbeddingStorage(KnowledgeDocumentEmbedder)
++    for (document in documents) {
++        storage.store(document)
++    }
++
++    val toolRegistry = ToolRegistry {
++        tools(KnowledgeBaseTools(storage))
++    }
++
++    return AIAgent(
++        promptExecutor = executor,
++        llmModel = OpenAIModels.Chat.GPT4oMini,
++        strategy = singleRunStrategy(),
++        toolRegistry = toolRegistry,
++        systemPrompt = """
++            You answer questions using only the provided knowledge base.
++            Always use the search_knowledge_base tool before answering.
++            If the tool returns no relevant documents, say you could not find supporting information in the knowledge base.
++        """.trimIndent(),
++        maxIterations = 4,
++        installFeatures = installExtraFeatures,
++    )
++}
+
+codex
+Wrote [`/workspace/koog-bench/tasks/15-rag-knowledge-base/submission/src/main/kotlin/koogbench/task15/Agent.kt`]( /workspace/koog-bench/tasks/15-rag-knowledge-base/submission/src/main/kotlin/koogbench/task15/Agent.kt ) with:
+- `KnowledgeDocument`
+- an in-memory Koog RAG index using `InMemoryDocumentEmbeddingStorage`
+- a deterministic local embedder over token-hashed vectors
+- the public `search_knowledge_base` tool
+- `buildAgent(...)` returning a graph-style `AIAgent<String, String>` with the extra features installed
+diff --git a//workspace/koog-bench/tasks/15-rag-knowledge-base/submission/src/main/kotlin/koogbench/task15/Agent.kt b//workspace/koog-bench/tasks/15-rag-knowledge-base/submission/src/main/kotlin/koogbench/task15/Agent.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..5ec00bc34b3523bb1f84e5bbb0a6a70c620b0262
+--- /dev/null
++++ b//workspace/koog-bench/tasks/15-rag-knowledge-base/submission/src/main/kotlin/koogbench/task15/Agent.kt
+@@ -0,0 +1,206 @@
++package koogbench.task15
++
++import ai.koog.agents.core.agent.AIAgent
++import ai.koog.agents.core.agent.GraphAIAgent
++import ai.koog.agents.core.agent.singleRunStrategy
++import ai.koog.agents.core.tools.ToolRegistry
++import ai.koog.agents.core.tools.annotations.LLMDescription
++import ai.koog.agents.core.tools.annotations.Tool
++import ai.koog.agents.core.tools.reflect.ToolSet
++import ai.koog.embeddings.base.Embedder
++import ai.koog.embeddings.base.Vector
++import ai.koog.prompt.executor.clients.openai.OpenAIModels
++import ai.koog.prompt.executor.model.PromptExecutor
++import ai.koog.rag.base.mostRelevantDocuments
++import ai.koog.rag.vector.DocumentEmbedder
++import ai.koog.rag.vector.InMemoryDocumentEmbeddingStorage
++import kotlin.math.sqrt
++
++data class KnowledgeDocument(val id: String, val text: String)
++
++private const val EMBEDDING_DIMENSION = 256
++private val STOP_WORDS = setOf(
++    "a",
++    "an",
++    "and",
++    "are",
++    "as",
++    "at",
++    "be",
++    "by",
++    "for",
++    "from",
++    "had",
++    "has",
++    "have",
++    "he",
++    "her",
++    "his",
++    "i",
++    "in",
++    "is",
++    "it",
++    "its",
++    "me",
++    "of",
++    "on",
++    "or",
++    "our",
++    "she",
++    "that",
++    "the",
++    "their",
++    "them",
++    "there",
++    "they",
++    "this",
++    "to",
++    "was",
++    "we",
++    "were",
++    "what",
++    "when",
++    "where",
++    "which",
++    "who",
++    "why",
++    "with",
++    "you",
++    "your",
++)
++
++private fun normalizeToken(raw: String): String? {
++    var token = raw.lowercase()
++    if (token.isBlank() || token in STOP_WORDS) return null
++
++    token = when {
++        token.length > 4 && token.endsWith("ies") -> token.dropLast(3) + "y"
++        token.length > 4 && token.endsWith("ing") -> token.dropLast(3)
++        token.length > 3 && token.endsWith("ed") -> token.dropLast(2)
++        token.length > 3 && token.endsWith("s") && !token.endsWith("ss") && !token.endsWith("us") -> token.dropLast(1)
++        else -> token
++    }
++
++    return token.takeIf { it.isNotBlank() && it !in STOP_WORDS }
++}
++
++private fun tokenize(text: String): List<String> =
++    Regex("[A-Za-z0-9]+")
++        .findAll(text)
++        .mapNotNull { match -> normalizeToken(match.value) }
++        .toList()
++
++private fun hashedVector(text: String): Vector {
++    val counts = DoubleArray(EMBEDDING_DIMENSION)
++    val tokens = tokenize(text)
++    if (tokens.isEmpty()) {
++        return Vector(List(EMBEDDING_DIMENSION) { 0.0 })
++    }
++
++    for (token in tokens) {
++        val index = token.hashCode().floorMod(EMBEDDING_DIMENSION)
++        counts[index] += 1.0
++    }
++
++    var squaredSum = 0.0
++    for (value in counts) {
++        squaredSum += value * value
++    }
++    val norm = sqrt(squaredSum)
++    if (norm == 0.0) {
++        return Vector(List(EMBEDDING_DIMENSION) { 0.0 })
++    }
++
++    return Vector(counts.map { it / norm })
++}
++
++private fun Int.floorMod(modulus: Int): Int = ((this % modulus) + modulus) % modulus
++
++private object KnowledgeDocumentEmbedder : DocumentEmbedder<KnowledgeDocument>, Embedder {
++    override suspend fun embed(document: KnowledgeDocument): Vector = embed(document.text)
++
++    override suspend fun embed(text: String): Vector = hashedVector(text)
++
++    override fun diff(embedding1: Vector, embedding2: Vector): Double {
++        val left = embedding1.values
++        val right = embedding2.values
++        val size = minOf(left.size, right.size)
++        if (size == 0) return 1.0
++
++        var dot = 0.0
++        var leftNorm = 0.0
++        var rightNorm = 0.0
++        for (index in 0 until size) {
++            val l = left[index]
++            val r = right[index]
++            dot += l * r
++            leftNorm += l * l
++            rightNorm += r * r
++        }
++
++        if (leftNorm == 0.0 || rightNorm == 0.0) return 1.0
++
++        val similarity = dot / (sqrt(leftNorm) * sqrt(rightNorm))
++        return 1.0 - similarity.coerceIn(-1.0, 1.0)
++    }
++}
++
++@LLMDescription("Searches a knowledge base of embedded documents and returns the most relevant matches.")
++class KnowledgeBaseTools(
++    private val storage: InMemoryDocumentEmbeddingStorage<KnowledgeDocument>,
++) : ToolSet {
++    @Tool(customName = "search_knowledge_base")
++    @LLMDescription("Search the knowledge base for documents relevant to the query.")
++    suspend fun searchKnowledgeBase(
++        @LLMDescription("The user question or search text.")
++        query: String,
++        @LLMDescription("Maximum number of documents to return.")
++        count: Int,
++    ): String {
++        val limit = count.coerceAtLeast(0)
++        if (limit == 0) return "No relevant documents"
++
++        val matches = storage.mostRelevantDocuments(
++            query = query,
++            count = limit,
++            similarityThreshold = 0.01,
++        ).toList()
++
++        if (matches.isEmpty()) {
++            return "No relevant documents"
++        }
++
++        return matches.joinToString(separator = "\n") { document ->
++            "${document.id}: ${document.text}"
++        }
++    }
++}
++
++suspend fun buildAgent(
++    executor: PromptExecutor,
++    documents: List<KnowledgeDocument>,
++    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
++): AIAgent<String, String> {
++    val storage = InMemoryDocumentEmbeddingStorage(KnowledgeDocumentEmbedder)
++    for (document in documents) {
++        storage.store(document)
++    }
++
++    val toolRegistry = ToolRegistry {
++        tools(KnowledgeBaseTools(storage))
++    }
++
++    return AIAgent(
++        promptExecutor = executor,
++        llmModel = OpenAIModels.Chat.GPT4oMini,
++        strategy = singleRunStrategy(),
++        toolRegistry = toolRegistry,
++        systemPrompt = """
++            You answer questions using only the provided knowledge base.
++            Always use the search_knowledge_base tool before answering.
++            If the tool returns no relevant documents, say you could not find supporting information in the knowledge base.
++        """.trimIndent(),
++        maxIterations = 4,
++        installFeatures = installExtraFeatures,
++    )
++}
+
+tokens used
+281,770
+Wrote [`/workspace/koog-bench/tasks/15-rag-knowledge-base/submission/src/main/kotlin/koogbench/task15/Agent.kt`]( /workspace/koog-bench/tasks/15-rag-knowledge-base/submission/src/main/kotlin/koogbench/task15/Agent.kt ) with:
+- `KnowledgeDocument`
+- an in-memory Koog RAG index using `InMemoryDocumentEmbeddingStorage`
+- a deterministic local embedder over token-hashed vectors
+- the public `search_knowledge_base` tool
+- `buildAgent(...)` returning a graph-style `AIAgent<String, String>` with the extra features installed
+
+--- stderr ---
+Reading API key from stdin...
+Successfully logged in

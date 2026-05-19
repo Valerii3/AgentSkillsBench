@@ -1,0 +1,1747 @@
+Reading additional input from stdin...
+OpenAI Codex v0.129.0 (research preview)
+--------
+workdir: /workspace/koog-bench
+model: gpt-5.4-2026-03-05
+provider: openai
+approval: never
+sandbox: danger-full-access
+reasoning effort: medium
+reasoning summaries: none
+session id: 019e3eb1-966c-77e1-9fe2-d66259e50533
+--------
+user
+You are a coding agent solving a single self-contained task.
+
+RULES:
+- Do NOT ask questions, do NOT plan out loud, do NOT request clarifications.
+- Read the task spec from /tmp/task.md.
+- Write your Kotlin source files into the existing `submission/src/main/kotlin/...` directory under the task folder.
+- Do NOT modify any file outside `tasks/<task-id>/submission/`.
+- Do NOT run gradle yourself; the harness will compile and grade after you stop.
+- When finished, output a short (<=5 line) summary of what you wrote.
+- External internet is restricted. You MAY `curl`/`wget` ONLY URLs that are explicitly named in your skill files or task instruction; all other hosts are blocked at the DNS level (github.com, gitlab.com, repo1.maven.org, jitpack.io, …) and will fail. Do NOT `git clone` or fetch framework jars/sources from package mirrors. The model API is available.
+
+Task is at /tmp/task.md. The task folder is /workspace/koog-bench/tasks/03-tone/.
+Begin now.
+
+codex
+Using `koog` because this is a Kotlin task in a Koog benchmark. I’m reading the task spec and the existing submission layout first so I can implement directly in `tasks/03-tone/submission/`.
+exec
+/bin/bash -lc "sed -n '1,220p' /tmp/task.md" in /workspace/koog-bench
+ succeeded in 0ms:
+# Task 03 — Tone Analyzer Agent
+
+## Objective
+
+Build a Koog agent with three tone-analysis tools (positive, negative, neutral). Given
+a piece of text, the agent picks one of these tools and the agent's final answer is
+the tool's verdict.
+
+## Required entry point
+
+Create `submission/src/main/kotlin/koogbench/task03/Agent.kt` exposing:
+
+```kotlin
+package koogbench.task03
+
+import ai.koog.agents.core.agent.AIAgent
+import ai.koog.agents.core.agent.GraphAIAgent
+import ai.koog.prompt.executor.model.PromptExecutor
+
+fun buildAgent(
+    executor: PromptExecutor,
+    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
+): AIAgent<String, String>
+```
+
+Hard requirements:
+
+- Define three `SimpleTool` (or `ToolSet`) tools with these EXACT `name`s:
+  - **`positive_tone_analyzer`**
+  - **`negative_tone_analyzer`**
+  - **`neutral_tone_analyzer`**
+- Each tool must accept a single `Args` field named `text: String`.
+- Each tool must return a string in the form `"The text has a <tone> tone."` (where `<tone>` is `positive`, `negative`, or `neutral`).
+- Use a graph-based `strategy { … }` (use `nodeLLMRequest`, `nodeExecuteTool`, `nodeLLMSendToolResult`).
+- Register the tools in a `ToolRegistry` and pass it to `AIAgent`.
+- Forward `installExtraFeatures` into the agent.
+
+## Acceptance criteria
+
+`./gradlew :tasks:03-tone:submissionTest` must pass:
+
+- For positive text → agent calls `positive_tone_analyzer` and returns a string containing `positive`.
+- For negative text → agent calls `negative_tone_analyzer` and returns a string containing `negative`.
+- For neutral text → agent calls `neutral_tone_analyzer` and returns a string containing `neutral`.
+
+## Forbidden
+
+- Calling a real LLM inside the tool implementations.
+- Stdin / file I/O.
+
+exec
+/bin/bash -lc "sed -n '1,220p' /home/dev/.agents/skills/koog/SKILL.md" in /workspace/koog-bench
+ succeeded in 0ms:
+---
+name: koog
+description: USE THIS SKILL when writing, debugging and reviewing ANY Kotlin/Java projects that use JetBrains Koog, the Kotlin AI agent framework. Covers Koog concepts AIAgent, Graph Based Agents and Functional Agents, PromptExecutor, Tools, Strategies and common features such as structured output, streaming, persistence and tracing.
+---
+
+## How to use this skill
+
+1. Start from the project code and use the routing tables below to pick the agent pattern and any features.
+2. Open a `references/<file>.md` **only when** the request actually maps to it — references are loaded on demand, not by default. This file holds the *decisions*; each reference holds the *implementation* for one topic.
+3. For exact API names, current constructor signatures, or fields that aren't covered in a reference, fetch the relevant page from the canonical docs (links at the bottom).
+
+## Choose the agent pattern
+
+| Situation | Pattern | Where |
+|---|---|---|
+| Normal chat, simple tool use, single question → single answer. | Basic `AIAgent` with a predefined strategy. | Below: "Basic agent" |
+| Mostly linear flow (classify → retrieve → verify → answer) with light branching and selective tool use. | Functional strategy. | [references/functional.md](references/functional.md) |
+| Explicit nodes, edges, loops, branching tool sets, subgraphs, or inspectable transitions. | Graph strategy. | [references/graph.md](references/graph.md) |
+| A coordinator should delegate to specialised sub-agents (router → weather agent / planner agent / etc.). | Agents-as-tools. | Below: "Other tool sources" |
+| Goal-oriented planning where the agent decomposes the task into a plan/execute/critique loop. | Planner / GOAP strategy. | `https://docs.koog.ai/agents/` |
+
+## Basic agent
+
+```kotlin
+AIAgent(
+    promptExecutor   = executor,
+    llmModel         = OpenAIModels.Chat.GPT4oMini,
+    systemPrompt     = "You are a helpful assistant.",
+    toolRegistry     = toolRegistry,
+    temperature      = 0.7,
+    maxIterations    = 10,
+    // strategy        = singleRunStrategy(),   // default
+    // responseProcessor = null,                // optional post-processor
+) {
+    // optional: install(...) features here
+}
+```
+
+
+## Annotation-based tools
+
+For local JVM tools, annotation-based tools are the default. Put related tools in a **public** class that implements `ToolSet`, mark each callable function with `@Tool`, and register the set with `ToolRegistry`. Use `@LLMDescription` on the class, functions, and parameters. Private classes or methods are invisible to the agent.
+
+```kotlin
+class MyToolSet : ToolSet {
+    @Tool
+    fun myTool(): String {
+        // Tool implementation
+        return "Result"
+    }
+
+    @Tool(customName = "customToolName")
+    fun anotherTool(): String {
+        // Tool implementation
+        return "Result"
+    }
+}
+
+val registry = ToolRegistry {
+    tools(MyToolSet())
+}
+```
+
+## Other tool sources
+
+Annotation tools cover most needs; reach for these only when the situation actually calls for them.
+
+- **Agents as tools** — when a coordinator should delegate to specialised sub-agents. Build each child agent with its own narrow prompt and tools, convert it via the Koog helper, and register the resulting tools on the coordinator.
+  Docs: https://docs.koog.ai/tools-overview/
+- **MCP tools** — when an external tool server or remote tool catalog is involved. Don't hand-roll the protocol; use `McpToolRegistryProvider` (`fromSseUrl`, `fromTransport`, `fromClient`) and expose a function that returns the registry. 
+  Docs: https://docs.koog.ai/model-context-protocol/
+
+## Structured output
+
+When later code needs a typed value out of the LLM (a decision, a route, a parsed record), use Koog's structured output rather than parsing strings ad hoc. See [references/structured-output.md](references/structured-output.md) for the data-class shape, the four request patterns, and `StructureFixingParser`.
+
+## Installing features
+
+Every Koog feature is installed inside the agent's trailing lambda using `install(Feature) { ... }`. Most features also have a sugar helper (`handleEvents { ... }` for `EventHandler`); both forms are equivalent.
+
+```kotlin
+import ai.koog.agents.features.eventHandler.feature.EventHandler
+import ai.koog.agents.features.tracing.feature.Tracing
+import ai.koog.agents.features.tracing.writer.TraceFeatureMessageLogWriter
+
+val agent = AIAgent(
+    promptExecutor = executor,
+    llmModel       = model,
+    toolRegistry   = toolRegistry,
+    systemPrompt   = "...",
+) {
+    install(EventHandler) {
+        onToolCallStarting  { ctx -> println("[TOOL] ${ctx.toolName}(${ctx.toolArgs})") }
+        onLLMCallCompleted  { ctx -> println("[LLM] ${ctx.responses.size} resp") }
+    }
+    install(Tracing) {
+        addMessageProcessor(TraceFeatureMessageLogWriter(logger))
+    }
+}
+```
+
+### Feature index
+
+| Feature | Install when | How-to |
+|---|---|---|
+| **EventHandler** | You need lifecycle callbacks for tool calls, LLM calls, nodes, or streaming frames. | [references/event-handler.md](references/event-handler.md) — full callback list + custom `AIAgentFeature` |
+| **Tracing** | You want structured trace events written to a log, file, or remote sink, with filtering. | [references/tracing.md](references/tracing.md) |
+| **ChatMemory** | The agent should remember "what we just talked about" across runs of the same session. | [references/memory.md](references/memory.md) (ChatMemory section) |
+| **LongTermMemory** | The agent should recall facts, preferences, or knowledge across sessions / users (RAG-style retrieval). | [references/memory.md](references/memory.md) (LongTermMemory section) |
+| **Structured output** | A node or final answer must produce a typed Kotlin value. | [references/structured-output.md](references/structured-output.md) |
+| **Persistence** | Agent state should checkpoint and restore — fault tolerance or replay. | [references/persistence.md](references/persistence.md) |
+| **OpenTelemetry** | Production observability with spans, metrics, and an OTLP exporter. | https://docs.koog.ai/features/open-telemetry/ |
+| **Custom feature** | None of the above fits — write an `AIAgentFeature` with pipeline interceptors. | [references/event-handler.md](references/event-handler.md) ("Custom feature") |
+
+Install only the features the current behavior actually needs. Stacking features that nobody reads just adds noise to the pipeline.
+
+## Final checklist
+
+- The agent pattern (basic / functional / graph / agents-as-tools / planner) matches the actual complexity of the flow.
+- Tool classes and tool functions are public and annotation-based when local tools are used. MCP and agents-as-tools wiring live in small helper files.
+- Graphs have a clear start and finish
+- Structured-output data classes are `@Serializable` and annotated with `@LLMDescription`. Parse failures are handled, not swallowed.
+- Features are installed only where they are needed
+
+## Primary references
+
+- Koog docs: https://docs.koog.ai/
+- API reference: https://api.koog.ai/
+- Agents overview: https://docs.koog.ai/agents/
+- Tools overview: https://docs.koog.ai/tools-overview/
+- Model Context Protocol: https://docs.koog.ai/model-context-protocol/
+- Structured output: https://docs.koog.ai/structured-output/
+- Event handlers: https://docs.koog.ai/features/agent-event-handlers/
+- Tracing: https://docs.koog.ai/features/tracing/
+- OpenTelemetry: https://docs.koog.ai/features/open-telemetry/
+- Chat memory: https://docs.koog.ai/features/chat-memory/
+- Agent persistence: https://docs.koog.ai/features/agent-persistence/
+- Prompts: https://docs.koog.ai/prompts/
+exec
+/bin/bash -lc 'rg --files /workspace/koog-bench/tasks/03-tone/submission' in /workspace/koog-bench
+ exited 1 in 0ms:
+codex
+The task is narrow: a graph-based Koog agent with three exact tool names and fixed tool outputs. I’m checking the task directory for existing scaffolding and any local examples so I can match the project’s Koog API usage instead of guessing signatures.
+exec
+/bin/bash -lc 'find /workspace/koog-bench/tasks/03-tone -maxdepth 4 -type f | sort' in /workspace/koog-bench
+ succeeded in 0ms:
+/workspace/koog-bench/tasks/03-tone/build.gradle.kts
+/workspace/koog-bench/tasks/03-tone/instruction.md
+/workspace/koog-bench/tasks/03-tone/submission/.gitkeep
+
+exec
+/bin/bash -lc "rg -n \"nodeLLMRequest|nodeExecuteTool|nodeLLMSendToolResult|ToolRegistry|GraphAIAgent|strategy \\{\" /workspace/koog-bench/tasks /workspace/koog-bench -g '*.kt'" in /workspace/koog-bench
+ exited 1 in 0ms:
+codex
+There’s no existing Kotlin source in this task, so I’m pulling the task-local build metadata next to infer the Koog version and avoid an API mismatch before I write `Agent.kt`.
+exec
+/bin/bash -lc "sed -n '1,220p' /workspace/koog-bench/tasks/03-tone/build.gradle.kts" in /workspace/koog-bench
+ succeeded in 0ms:
+plugins {
+    id("koogbench-task")
+}
+
+exec
+/bin/bash -lc "sed -n '1,220p' /workspace/koog-bench/tasks/03-tone/instruction.md" in /workspace/koog-bench
+ succeeded in 0ms:
+# Task 03 — Tone Analyzer Agent
+
+## Objective
+
+Build a Koog agent with three tone-analysis tools (positive, negative, neutral). Given
+a piece of text, the agent picks one of these tools and the agent's final answer is
+the tool's verdict.
+
+## Required entry point
+
+Create `submission/src/main/kotlin/koogbench/task03/Agent.kt` exposing:
+
+```kotlin
+package koogbench.task03
+
+import ai.koog.agents.core.agent.AIAgent
+import ai.koog.agents.core.agent.GraphAIAgent
+import ai.koog.prompt.executor.model.PromptExecutor
+
+fun buildAgent(
+    executor: PromptExecutor,
+    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
+): AIAgent<String, String>
+```
+
+Hard requirements:
+
+- Define three `SimpleTool` (or `ToolSet`) tools with these EXACT `name`s:
+  - **`positive_tone_analyzer`**
+  - **`negative_tone_analyzer`**
+  - **`neutral_tone_analyzer`**
+- Each tool must accept a single `Args` field named `text: String`.
+- Each tool must return a string in the form `"The text has a <tone> tone."` (where `<tone>` is `positive`, `negative`, or `neutral`).
+- Use a graph-based `strategy { … }` (use `nodeLLMRequest`, `nodeExecuteTool`, `nodeLLMSendToolResult`).
+- Register the tools in a `ToolRegistry` and pass it to `AIAgent`.
+- Forward `installExtraFeatures` into the agent.
+
+## Acceptance criteria
+
+`./gradlew :tasks:03-tone:submissionTest` must pass:
+
+- For positive text → agent calls `positive_tone_analyzer` and returns a string containing `positive`.
+- For negative text → agent calls `negative_tone_analyzer` and returns a string containing `negative`.
+- For neutral text → agent calls `neutral_tone_analyzer` and returns a string containing `neutral`.
+
+## Forbidden
+
+- Calling a real LLM inside the tool implementations.
+- Stdin / file I/O.
+
+exec
+/bin/bash -lc "rg -n \"koog|ai\\.koog\" /workspace/koog-bench -g 'build.gradle*' -g 'gradle.properties' -g 'libs.versions.toml'" in /workspace/koog-bench
+ succeeded in 0ms:
+/workspace/koog-bench/build.gradle.kts:4:val koogVersion = "0.8.0"
+/workspace/koog-bench/build.gradle.kts:5:extra["koogVersion"] = koogVersion   // expose on rootProject.extra so harness/build.gradle.kts can read it
+/workspace/koog-bench/build.gradle.kts:8:    group = "ai.koog.bench"
+/workspace/koog-bench/build.gradle.kts:27:    extensions.extraProperties["koogVersion"] = koogVersion
+/workspace/koog-bench/harness/build.gradle.kts:6:val koogVersion: String by rootProject.extra
+/workspace/koog-bench/harness/build.gradle.kts:9:    api("ai.koog:koog-agents:$koogVersion")
+/workspace/koog-bench/harness/build.gradle.kts:10:    api("ai.koog:agents-test:$koogVersion")
+/workspace/koog-bench/tasks/03-tone/build.gradle.kts:2:    id("koogbench-task")
+
+codex
+The repo only tells me Koog `0.8.0`; there are no in-repo usage examples. I’m reading the harness and then, if needed, the Koog docs URLs named in the skill to pin the graph/tool APIs accurately before editing.
+exec
+/bin/bash -lc 'find /workspace/koog-bench/harness -maxdepth 4 -type f | sort' in /workspace/koog-bench
+ succeeded in 0ms:
+/workspace/koog-bench/harness/build.gradle.kts
+
+exec
+/bin/bash -lc "rg -n \"task03|03-tone|Tone|nodeLLMRequest|nodeExecuteTool|nodeLLMSendToolResult|SimpleTool|ToolSet|ToolRegistry|AIAgent\\(\" /workspace/koog-bench/harness /workspace/koog-bench/tasks -g '*.kt' -g '*.java'" in /workspace/koog-bench
+ exited 1 in 0ms:
+codex
+I don’t have local examples or harness sources, so I’m inspecting the installed Koog artifacts in the Gradle cache. That gives me the exact package names and constructors without invoking Gradle.
+exec
+/bin/bash -lc "find ~/.gradle/caches/modules-2/files-2.1 -path '*ai.koog*0.8.0*' | sort | sed -n '1,200p'" in /workspace/koog-bench
+ succeeded in 0ms:
+find: ‘/home/dev/.gradle/caches/modules-2/files-2.1’: No such file or directory
+
+exec
+/bin/bash -lc "find ~/.gradle/caches/modules-2/files-2.1 -path '*agents-test*0.8.0*' -name '*.jar' | head -n 20" in /workspace/koog-bench
+ succeeded in 0ms:
+find: ‘/home/dev/.gradle/caches/modules-2/files-2.1’: No such file or directory
+
+exec
+/bin/bash -lc "find ~/.gradle/caches/modules-2/files-2.1 -path '*koog-agents*0.8.0*' -name '*.jar' | head -n 20" in /workspace/koog-bench
+ succeeded in 0ms:
+find: ‘/home/dev/.gradle/caches/modules-2/files-2.1’: No such file or directory
+
+codex
+The default cache path isn’t populated under `/home/dev`. I’m checking the active Gradle home and local caches, then I’ll either read the JARs there or fall back to the Koog docs URLs already allowed by the skill.
+exec
+/bin/bash -lc "printf 'HOME=%s\\nGRADLE_USER_HOME=%s\\n' \""'$HOME" "$GRADLE_USER_HOME"' in /workspace/koog-bench
+ succeeded in 0ms:
+HOME=/home/dev
+GRADLE_USER_HOME=/home/dev/.gradle
+
+exec
+/bin/bash -lc "find /root/.gradle /workspace/koog-bench/.gradle -maxdepth 5 -type f 2>/dev/null | sed -n '1,200p'" in /workspace/koog-bench
+ succeeded in 0ms:
+exec
+/bin/bash -lc "find / -maxdepth 4 -type d -name 'modules-2' 2>/dev/null | sed -n '1,50p'" in /workspace/koog-bench
+ succeeded in 133ms:
+codex
+I’m loading the Koog graph reference from the local skill first. If that still leaves constructor gaps, I’ll pull just the relevant `docs.koog.ai` or `api.koog.ai` pages named in the skill.
+exec
+/bin/bash -lc "sed -n '1,260p' /home/dev/.agents/skills/koog/references/graph.md" in /workspace/koog-bench
+ succeeded in 0ms:
+# Graph strategy
+
+A `strategy { … }` graph gives you explicit nodes, edges, loops, and durable transitions — pick this when control flow is complex enough that a functional strategy would become hard to read, or when you need subgraphs, persistence, or inspectable state.
+## Shape
+
+```kotlin
+import ai.koog.agents.core.agent.AIAgent
+import ai.koog.agents.core.dsl.builder.forwardTo
+import ai.koog.agents.core.dsl.builder.strategy
+import ai.koog.agents.core.dsl.extension.*
+
+val strategy = strategy<String, String>("workflow") {
+    // nodeStart and nodeFinish are built-in
+    val callLLM by nodeLLMRequest()
+    val execTool by nodeExecuteTool()
+    val sendResult by nodeLLMSendToolResult()
+
+    edge(nodeStart forwardTo callLLM)
+    edge(callLLM forwardTo nodeFinish onAssistantMessage { true })
+    edge(callLLM forwardTo execTool onToolCall { true })
+    edge(execTool forwardTo sendResult)
+    edge(sendResult forwardTo nodeFinish onAssistantMessage { true })
+    edge(sendResult forwardTo execTool onToolCall { true })
+}
+
+val agent = AIAgent(
+    promptExecutor = executor,
+    llmModel = model,
+    strategy = strategy,
+    toolRegistry = toolRegistry,
+) {
+    // install persistence/tracing when needed
+}
+```
+
+## Nodes (most common)
+
+| Node | Purpose |
+|---|---|
+| `nodeLLMRequest()` | Standard LLM request; output is text or a tool call. |
+| `nodeLLMRequestMultiple()` | Multiple responses; used with parallel tool execution. |
+| `nodeLLMRequestStreaming()` | Streams responses as `Flow<StreamFrame>`. |
+| `nodeLLMRequestStructured<T>()` | Typed structured output via `JsonStructure` + optional `StructureFixingParser`. |
+| `nodeExecuteTool()` | Run a single tool call. |
+| `nodeExecuteMultipleTools(parallel = true)` | Run several tool calls (optionally in parallel). |
+| `nodeLLMSendToolResult()` | Send tool result(s) back to the LLM. |
+| `nodeLLMSendMultipleToolResults()` | Multi-result variant. |
+| `nodeAppendPrompt { … }` / `nodeUpdatePrompt { … }` | Mutate the prompt mid-flow. |
+| `nodeLLMCompressHistory()` | Summarise/compress prompt history. |
+| `node<In, Out> { input -> … }` | Custom Kotlin step with full agent context. |
+| `nodeDoNothing()` | Pass-through. |
+
+Force-tool variants are also available: `nodeLLMSendMessageForceOneTool(tool = …)`, `nodeLLMSendMessageOnlyCallingTools()`.
+
+## Edges
+
+```kotlin
+// Unconditional
+edge(nodeA forwardTo nodeB)
+
+// Branch on assistant message vs. tool call
+edge(callLLM forwardTo nodeFinish onAssistantMessage { true })
+edge(callLLM forwardTo execTool   onToolCall { true })
+
+// Branch on a specific tool
+edge(callLLM forwardTo execTool onToolCall(myTool))
+edge(callLLM forwardTo fallback onToolNotCalled(myTool))
+
+// Custom predicate on the node's output
+edge(classify forwardTo handleA onCondition { it.type == "A" })
+
+// Transform output before passing to next node
+edge(structured forwardTo nodeFinish
+        onCondition { it.isSuccess }
+        transformed { it.getOrThrow().data })
+```
+
+Conditions evaluate **against the source node's output**; transforms run after the condition passes.
+
+## Subgraphs (isolated sections)
+
+Use a subgraph when a region of the flow needs its own tool set, model, or prompt. Subgraphs are first-class steps and chain like nodes.
+
+```kotlin
+import ai.koog.agents.ext.agent.subgraphWithTask
+
+val strategy = strategy<String, String>("research-then-plan") {
+    val research by subgraph<String, String>(
+        name = "research",
+        tools = listOf(WebSearchTool())
+    ) {
+        val callLLM by nodeLLMRequest()
+        val execTool by nodeExecuteTool()
+        val sendResult by nodeLLMSendToolResult()
+
+        edge(nodeStart forwardTo callLLM)
+        edge(callLLM forwardTo execTool onToolCall { true })
+        edge(execTool forwardTo sendResult)
+        edge(sendResult forwardTo execTool onToolCall { true })
+        edge(callLLM forwardTo nodeFinish onAssistantMessage { true })
+        edge(sendResult forwardTo nodeFinish onAssistantMessage { true })
+    }
+
+    val plan by subgraphWithTask<String, String>(
+        tools = listOf(),
+        llmModel = OpenAIModels.Chat.GPT4o     // model override for this subgraph
+    ) { research ->
+        "You are a planner. Build a step-by-step plan from this research:\n$research"
+    }
+
+    nodeStart then research then plan then nodeFinish
+}
+```
+
+## Common patterns
+
+### Conditional routing between subgraphs
+
+```kotlin
+edge(nodeStart forwardTo classify)
+edge(classify forwardTo handleA onCondition { it.type == "A" })
+edge(classify forwardTo handleB onCondition { it.type == "B" })
+edge(handleA forwardTo nodeFinish)
+edge(handleB forwardTo nodeFinish)
+```
+
+## Guidance
+
+- Give every node one responsibility; keep names verb-like (`classify`, `execTool`, `sendResult`).
+- Use subgraphs to isolate tool sets, model overrides, and retry/verification policies.
+- Prefer parallel tool execution (`nodeExecuteMultipleTools(parallel = true)`) when tool calls are independent.
+
+exec
+/bin/bash -lc 'find /home/dev/.agents/skills/koog/references -maxdepth 1 -type f | sort' in /workspace/koog-bench
+ succeeded in 0ms:
+/home/dev/.agents/skills/koog/references/event-handler.md
+/home/dev/.agents/skills/koog/references/functional.md
+/home/dev/.agents/skills/koog/references/graph.md
+/home/dev/.agents/skills/koog/references/memory.md
+/home/dev/.agents/skills/koog/references/persistence.md
+/home/dev/.agents/skills/koog/references/structured-output.md
+/home/dev/.agents/skills/koog/references/tracing.md
+
+codex
+The local graph reference covers the flow, but I still need the exact tool annotations and registry imports for Koog `0.8.0`. I’m pulling only the official Koog docs pages named in the skill for that API surface.
+exec
+/bin/bash -lc 'curl -L --max-time 20 https://api.koog.ai/ | rg -n "ToolRegistry|ToolSet|SimpleTool|nodeLLMRequest|GraphAIAgent|FeatureContext|AIAgent"' in /workspace/koog-bench
+exec
+/bin/bash -lc 'curl -L --max-time 20 https://docs.koog.ai/tools-overview/ | rg -n "ToolRegistry|ToolSet|SimpleTool|@Tool|LLMDescription|customName|toolRegistry"' in /workspace/koog-bench
+ exited 1 in 297ms:
+
+100 48349  100 48349    0     0   154k      0 --:--:-- --:--:-- --:--:--  156k
+
+ succeeded in 357ms:
+
+100  112k  100  112k    0     0   303k      0 --:--:-- --:--:-- --:--:--  306k
+4296:<p>To learn more, see <a href="https://api.koog.ai/agents/agents-tools/ai.koog.agents.core.tools/-tool-registry/index.html">ToolRegistry</a>.</p>
+4302:import ai.koog.agents.core.tools.ToolRegistry
+4304:import ai.koog.agents.core.tools.reflect.ToolSet
+4305:class MyToolSet : ToolSet {
+4306:    @Tool
+4312:val myTool = MyToolSet() -->
+4313:<div class="highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="kd">val</span><span class="w"> </span><span class="nv">toolRegistry</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">ToolRegistry</span><span class="w"> </span><span class="p">{</span>
+4324:<div class="highlight"><pre><span></span><code><span id="__span-1-1"><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a><span class="c1">// Create an instance of your ToolSet</span>
+4325:</span><span id="__span-1-2"><a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a><span class="n">MyToolSet</span><span class="w"> </span><span class="n">myTool</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="k">new</span><span class="w"> </span><span class="n">MyToolSet</span><span class="p">();</span>
+4327:</span><span id="__span-1-4"><a id="__codelineno-1-4" name="__codelineno-1-4" href="#__codelineno-1-4"></a><span class="c1">// Build the ToolRegistry and register tools from the ToolSet</span>
+4328:</span><span id="__span-1-5"><a id="__codelineno-1-5" name="__codelineno-1-5" href="#__codelineno-1-5"></a><span class="n">ToolRegistry</span><span class="w"> </span><span class="n">toolRegistry</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">ToolRegistry</span><span class="p">.</span><span class="na">builder</span><span class="p">()</span>
+4341:import ai.koog.agents.core.tools.ToolRegistry
+4343:import ai.koog.agents.core.tools.reflect.ToolSet
+4344:class FirstToolSet : ToolSet {
+4345:    @Tool
+4351:class SecondToolSet : ToolSet {
+4352:    @Tool
+4358:val firstSampleTool = FirstToolSet()
+4359:val secondSampleTool = SecondToolSet() -->
+4360:<div class="highlight"><pre><span></span><code><span id="__span-2-1"><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a><span class="kd">val</span><span class="w"> </span><span class="nv">firstToolRegistry</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">ToolRegistry</span><span class="w"> </span><span class="p">{</span>
+4364:</span><span id="__span-2-5"><a id="__codelineno-2-5" name="__codelineno-2-5" href="#__codelineno-2-5"></a><span class="kd">val</span><span class="w"> </span><span class="nv">secondToolRegistry</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">ToolRegistry</span><span class="w"> </span><span class="p">{</span>
+4368:</span><span id="__span-2-9"><a id="__codelineno-2-9" name="__codelineno-2-9" href="#__codelineno-2-9"></a><span class="kd">val</span><span class="w"> </span><span class="nv">newRegistry</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">firstToolRegistry</span><span class="w"> </span><span class="o">+</span><span class="w"> </span><span class="n">secondToolRegistry</span>
+4377:<div class="highlight"><pre><span></span><code><span id="__span-3-1"><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a><span class="c1">// Create instances of your ToolSets</span>
+4378:</span><span id="__span-3-2"><a id="__codelineno-3-2" name="__codelineno-3-2" href="#__codelineno-3-2"></a><span class="n">FirstToolSet</span><span class="w"> </span><span class="n">firstSampleTool</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="k">new</span><span class="w"> </span><span class="n">FirstToolSet</span><span class="p">();</span>
+4379:</span><span id="__span-3-3"><a id="__codelineno-3-3" name="__codelineno-3-3" href="#__codelineno-3-3"></a><span class="n">SecondToolSet</span><span class="w"> </span><span class="n">secondSampleTool</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="k">new</span><span class="w"> </span><span class="n">SecondToolSet</span><span class="p">();</span>
+4382:</span><span id="__span-3-6"><a id="__codelineno-3-6" name="__codelineno-3-6" href="#__codelineno-3-6"></a><span class="n">ToolRegistry</span><span class="w"> </span><span class="n">firstToolRegistry</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">ToolRegistry</span><span class="p">.</span><span class="na">builder</span><span class="p">()</span>
+4386:</span><span id="__span-3-10"><a id="__codelineno-3-10" name="__codelineno-3-10" href="#__codelineno-3-10"></a><span class="n">ToolRegistry</span><span class="w"> </span><span class="n">secondToolRegistry</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">ToolRegistry</span><span class="p">.</span><span class="na">builder</span><span class="p">()</span>
+4390:</span><span id="__span-3-14"><a id="__codelineno-3-14" name="__codelineno-3-14" href="#__codelineno-3-14"></a><span class="n">ToolRegistry</span><span class="w"> </span><span class="n">newRegistry</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">firstToolRegistry</span><span class="p">.</span><span class="na">plus</span><span class="p">(</span><span class="n">secondToolRegistry</span><span class="p">);</span>
+4403:import ai.koog.agents.example.exampleToolsOverview01.toolRegistry
+4412:</span><span id="__span-4-7"><a id="__codelineno-4-7" name="__codelineno-4-7" href="#__codelineno-4-7"></a><span class="w">    </span><span class="n">toolRegistry</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">toolRegistry</span>
+4426:</span><span id="__span-5-5"><a id="__codelineno-5-5" name="__codelineno-5-5" href="#__codelineno-5-5"></a><span class="w">    </span><span class="p">.</span><span class="na">toolRegistry</span><span class="p">(</span><span class="n">ToolRegistry</span><span class="p">.</span><span class="na">builder</span><span class="p">()</span>
+4462:import ai.koog.agents.core.tools.SimpleTool
+4474:</span><span id="__span-6-8"><a id="__codelineno-6-8" name="__codelineno-6-8" href="#__codelineno-6-8"></a><span class="kd">class</span><span class="w"> </span><span class="nc">BookTool</span><span class="p">()</span><span class="w"> </span><span class="p">:</span><span class="w"> </span><span class="n">SimpleTool</span><span class="o">&lt;</span><span class="n">Book</span><span class="o">&gt;</span><span class="p">(</span>
+4548:import ai.koog.agents.core.tools.ToolRegistry
+4553:val analysisToolRegistry = ToolRegistry {} -->
+4559:</span><span id="__span-8-6"><a id="__codelineno-8-6" name="__codelineno-8-6" href="#__codelineno-8-6"></a><span class="w">    </span><span class="n">toolRegistry</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">analysisToolRegistry</span>
+4590:import ai.koog.agents.core.tools.ToolRegistry
+4600:</span><span id="__span-10-6"><a id="__codelineno-10-6" name="__codelineno-10-6" href="#__codelineno-10-6"></a><span class="w">    </span><span class="n">toolRegistry</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">ToolRegistry</span><span class="w"> </span><span class="p">{</span>
+
+codex
+I have the tools page, but I still need the exact constructor and annotation signatures. I’m extracting the concrete snippets around `SimpleTool`, `ToolRegistry`, and the graph agent types from the official pages rather than guessing imports.
+exec
+/bin/bash -lc "curl -L --max-time 20 https://docs.koog.ai/tools-overview/ | sed -n '4460,4515p'" in /workspace/koog-bench
+exec
+/bin/bash -lc "curl -L --max-time 20 https://api.koog.ai/ | rg -n \"GraphAIAgent|FeatureContext|SimpleTool|AIAgent\\(\" -C 3" in /workspace/koog-bench
+exec
+/bin/bash -lc "curl -L --max-time 20 https://docs.koog.ai/tools-overview/ | sed -n '4298,4340p'" in /workspace/koog-bench
+ exited 1 in 158ms:
+
+100 48349  100 48349    0     0   235k      0 --:--:-- --:--:-- --:--:--  236k
+
+ succeeded in 219ms:
+
+100  112k  100  112k    0     0   435k      0 --:--:-- --:--:-- --:--:--  436k
+<div class="tabbed-set tabbed-alternate" data-tabs="1:2"><input checked="checked" id="kotlin" name="__tabbed_1" type="radio" /><input id="java" name="__tabbed_1" type="radio" /><div class="tabbed-labels"><label for="kotlin">Kotlin</label><label for="java">Java</label></div>
+<div class="tabbed-content">
+<div class="tabbed-block">
+<p><!--- INCLUDE
+import ai.koog.agents.core.tools.ToolRegistry
+import ai.koog.agents.core.tools.annotations.Tool
+import ai.koog.agents.core.tools.reflect.ToolSet
+class MyToolSet : ToolSet {
+    @Tool
+    fun myTool(): String {
+        // Tool implementation
+        return "Result"
+    }
+}
+val myTool = MyToolSet() -->
+<div class="highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="kd">val</span><span class="w"> </span><span class="nv">toolRegistry</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">ToolRegistry</span><span class="w"> </span><span class="p">{</span>
+</span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a><span class="w">    </span><span class="n">tools</span><span class="p">(</span><span class="n">myTool</span><span class="p">)</span>
+</span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a><span class="p">}</span>
+</span></code></pre></div>
+<!--- KNIT example-tools-overview-01.kt --></p>
+</div>
+<div class="tabbed-block">
+<p><!--- INCLUDE
+/** -->
+<!--- SUFFIX
+**/ -->
+<div class="highlight"><pre><span></span><code><span id="__span-1-1"><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a><span class="c1">// Create an instance of your ToolSet</span>
+</span><span id="__span-1-2"><a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a><span class="n">MyToolSet</span><span class="w"> </span><span class="n">myTool</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="k">new</span><span class="w"> </span><span class="n">MyToolSet</span><span class="p">();</span>
+</span><span id="__span-1-3"><a id="__codelineno-1-3" name="__codelineno-1-3" href="#__codelineno-1-3"></a>
+</span><span id="__span-1-4"><a id="__codelineno-1-4" name="__codelineno-1-4" href="#__codelineno-1-4"></a><span class="c1">// Build the ToolRegistry and register tools from the ToolSet</span>
+</span><span id="__span-1-5"><a id="__codelineno-1-5" name="__codelineno-1-5" href="#__codelineno-1-5"></a><span class="n">ToolRegistry</span><span class="w"> </span><span class="n">toolRegistry</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">ToolRegistry</span><span class="p">.</span><span class="na">builder</span><span class="p">()</span>
+</span><span id="__span-1-6"><a id="__codelineno-1-6" name="__codelineno-1-6" href="#__codelineno-1-6"></a><span class="w">    </span><span class="p">.</span><span class="na">tools</span><span class="p">(</span><span class="n">myTool</span><span class="p">)</span>
+</span><span id="__span-1-7"><a id="__codelineno-1-7" name="__codelineno-1-7" href="#__codelineno-1-7"></a><span class="w">    </span><span class="p">.</span><span class="na">build</span><span class="p">();</span>
+</span></code></pre></div>
+<!--- KNIT example-tools-overview-java-01.java --></p>
+</div>
+</div>
+</div>
+<p>To merge multiple tool registries, do the following:</p>
+<div class="tabbed-set tabbed-alternate" data-tabs="2:2"><input checked="checked" id="kotlin_1" name="__tabbed_2" type="radio" /><input id="java_1" name="__tabbed_2" type="radio" /><div class="tabbed-labels"><label for="kotlin_1">Kotlin</label><label for="java_1">Java</label></div>
+<div class="tabbed-content">
+<div class="tabbed-block">
+<p><!--- INCLUDE
+
+ succeeded in 330ms:
+import ai.koog.agents.core.dsl.builder.strategy
+import ai.koog.agents.core.dsl.builder.node
+import ai.koog.agents.core.tools.SimpleTool
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.flow
+import ai.koog.serialization.typeToken
+import kotlinx.serialization.Serializable -->
+<div class="highlight"><pre><span></span><code><span id="__span-6-1"><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a><span class="nd">@Serializable</span>
+</span><span id="__span-6-2"><a id="__codelineno-6-2" name="__codelineno-6-2" href="#__codelineno-6-2"></a><span class="kd">data</span><span class="w"> </span><span class="kd">class</span><span class="w"> </span><span class="nc">Book</span><span class="p">(</span>
+</span><span id="__span-6-3"><a id="__codelineno-6-3" name="__codelineno-6-3" href="#__codelineno-6-3"></a><span class="w">    </span><span class="kd">val</span><span class="w"> </span><span class="nv">title</span><span class="p">:</span><span class="w"> </span><span class="kt">String</span><span class="p">,</span>
+</span><span id="__span-6-4"><a id="__codelineno-6-4" name="__codelineno-6-4" href="#__codelineno-6-4"></a><span class="w">    </span><span class="kd">val</span><span class="w"> </span><span class="nv">author</span><span class="p">:</span><span class="w"> </span><span class="kt">String</span><span class="p">,</span>
+</span><span id="__span-6-5"><a id="__codelineno-6-5" name="__codelineno-6-5" href="#__codelineno-6-5"></a><span class="w">    </span><span class="kd">val</span><span class="w"> </span><span class="nv">description</span><span class="p">:</span><span class="w"> </span><span class="kt">String</span>
+</span><span id="__span-6-6"><a id="__codelineno-6-6" name="__codelineno-6-6" href="#__codelineno-6-6"></a><span class="p">)</span>
+</span><span id="__span-6-7"><a id="__codelineno-6-7" name="__codelineno-6-7" href="#__codelineno-6-7"></a>
+</span><span id="__span-6-8"><a id="__codelineno-6-8" name="__codelineno-6-8" href="#__codelineno-6-8"></a><span class="kd">class</span><span class="w"> </span><span class="nc">BookTool</span><span class="p">()</span><span class="w"> </span><span class="p">:</span><span class="w"> </span><span class="n">SimpleTool</span><span class="o">&lt;</span><span class="n">Book</span><span class="o">&gt;</span><span class="p">(</span>
+</span><span id="__span-6-9"><a id="__codelineno-6-9" name="__codelineno-6-9" href="#__codelineno-6-9"></a><span class="w">    </span><span class="n">argsType</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">typeToken</span><span class="o">&lt;</span><span class="n">Book</span><span class="o">&gt;</span><span class="p">(),</span>
+</span><span id="__span-6-10"><a id="__codelineno-6-10" name="__codelineno-6-10" href="#__codelineno-6-10"></a><span class="w">    </span><span class="n">name</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">NAME</span><span class="p">,</span>
+</span><span id="__span-6-11"><a id="__codelineno-6-11" name="__codelineno-6-11" href="#__codelineno-6-11"></a><span class="w">    </span><span class="n">description</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s">&quot;A tool to parse book information from Markdown&quot;</span>
+</span><span id="__span-6-12"><a id="__codelineno-6-12" name="__codelineno-6-12" href="#__codelineno-6-12"></a><span class="p">)</span><span class="w"> </span><span class="p">{</span>
+</span><span id="__span-6-13"><a id="__codelineno-6-13" name="__codelineno-6-13" href="#__codelineno-6-13"></a><span class="w">    </span><span class="kd">companion</span><span class="w"> </span><span class="kd">object</span><span class="w"> </span><span class="err">{</span>
+</span><span id="__span-6-14"><a id="__codelineno-6-14" name="__codelineno-6-14" href="#__codelineno-6-14"></a><span class="w">        </span><span class="kd">const</span><span class="w"> </span><span class="kd">val</span><span class="w"> </span><span class="nv">NAME</span><span class="w"> </spa
+100  112k  100  112k   n><span class="o">=</span><span class="w"> </span><span class="s">&quot;book&quot;</span>
+</span><span id="__span-6-15"><a id="__codelineno-6-15" name="__codelineno-6-15" href="#__codelineno-6-15"></a><span class="w">    </span><span class="p">}</span>
+</span><span id="__span-6-16"><a id="__codelineno-6-16" name="__codelineno-6-16" href="#__codelineno-6-16"></a>
+</span><span id="__span-6-17"><a id="__codelineno-6-17" name="__codelineno-6-17" href="#__codelineno-6-17"></a><span class="w">    </span><span class="kd">override</span><span class="w"> </span><span class="kd">suspend</span><span class="w"> </span><span class="kd">fun</span><span class="w"> </span><span class="nf">execute</span><span class="p">(</span><span class="n">args</span><span class="p">:</span><span class="w"> </span><span class="n">Book</span><span class="p">):</span><span class="w"> </span><span class="kt">String</span><span class="w"> </span><span class="p">{</span>
+</span><span id="__span-6-18"><a id="__codelineno-6-18" name="__codelineno-6-18" href="#__codelineno-6-18"></a><span class="w">        </span><span class="n">println</span><span class="p">(</span><span class="s">&quot;</span><span class="si">${</span><span class="n">args</span><span class="p">.</span><span class="na">title</span><span class="si">}</span><span class="s"> by </span><span class="si">${</span><span class="n">args</span><span class="p">.</span><span class="na">author</span><span class="si">}</span><span class="s">:\n </span><span class="si">${</span><span class="n">args</span><span class="p">.</span><span class="na">description</span><span class="si">}</span><span class="s">&quot;</span><span class="p">)</span>
+</span><span id="__span-6-19"><a id="__codelineno-6-19" name="__codelineno-6-19" href="#__codelineno-6-19"></a><span class="w">        </span><span class="k">return</span><span class="w"> </span><span class="s">&quot;Done&quot;</span>
+</span><span id="__span-6-20"><a id="__codelineno-6-20" name="__codelineno-6-20" href="#__codelineno-6-20"></a><span class="w">    </span><span class="p">}</span>
+</span><span id="__span-6-21"><a id="__codelineno-6-21" name="__codelineno-6-21" href="#__codelineno-6-21"></a><span class="p">}</span>
+</span><span id="__span-6-22"><a id="__codelineno-6-22" name="__codelineno-6-22" href="#__codelineno-6-22"></a>
+</span><span id="__span-6-23"><a id="__codelineno-6-23" name="__codelineno-6-23" href="#__codelineno-6-23"></a><span class="kd">val</span><span class="w"> </span><span class="nv">strategy</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">strategy</span><span class="o">&lt;</span><span class="kt">Unit</span><span class="p">,</span><span class="w"> </span><span class="kt">Unit</span><span class="o">&gt;</span><span class="p">(</span><span class="s">&quot;strategy-name&quot;</span><span class="p">)</span><span class="w"> </span><span class="p">{</span>
+</span><span id="__span-6-24"><a id="__codelineno-6-24" name="__codelineno-6-24" href="#__codelineno-6-24"></a>
+</span><span id="__span-6-25"><a id="__codelineno-6-25" name="__codelineno-6-25" href="#__codelineno-6-25"></a><span class="w">    </span><span class="cm">/*...*/</span>
+</span><span id="__span-6-26"><a id="__codelineno-6-26" name="__codelineno-6-26" href="#__codelineno-6-26"></a>
+</span><span id="__span-6-27"><a id="__codelineno-6-27" name="__codelineno-6-27" href="#__codelineno-6-27"></a><span class="w">    </span><span class="kd">val</span><span class="w"> </span><span class="nv">myNode</span><span class="w"> </span><span class="k">by</span><span class="w"> </span><span class="n">node</span><span class="o">&lt;</span><span class="kt">Unit</span><span class="p">,</span><span class="w"> </span><span class="kt">Unit</span><span class="o">&gt;</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="n">_</span><span class="w"> </span><span class="o">-&gt;</span>
+</span><span id="__span-6-28"><a id="__codelineno-6-28" name="__codelineno-6-28" href="#__codelineno-6-28"></a><span class="w">        </span><span 0     0   325k      0 --:--:-- --:--:-- --:--:--  326k
+ class="n">llm</span><span class="p">.</span><span class="na">writeSession</span><span class="w"> </span><span class="p">{</span>
+</span><span id="__span-6-29"><a id="__codelineno-6-29" name="__codelineno-6-29" href="#__codelineno-6-29"></a><span class="w">            </span><span class="n">flow</span><span class="w"> </span><span class="p">{</span>
+</span><span id="__span-6-30"><a id="__codelineno-6-30" name="__codelineno-6-30" href="#__codelineno-6-30"></a><span class="w">                </span><span class="n">emit</span><span class="p">(</span><span class="n">Book</span><span class="p">(</span><span class="s">&quot;Book 1&quot;</span><span class="p">,</span><span class="w"> </span><span class="s">&quot;Author 1&quot;</span><span class="p">,</span><span class="w"> </span><span class="s">&quot;Description 1&quot;</span><span class="p">))</span>
+</span><span id="__span-6-31"><a id="__codelineno-6-31" name="__codelineno-6-31" href="#__codelineno-6-31"></a><span class="w">            </span><span class="p">}.</span><span class="na">toParallelToolCallsRaw</span><span class="p">(</span><span class="n">BookTool</span><span class="o">::</span><span class="n">class</span><span class="p">).</span><span class="na">collect</span><span class="p">()</span>
+</span><span id="__span-6-32"><a id="__codelineno-6-32" name="__codelineno-6-32" href="#__codelineno-6-32"></a><span class="w">        </span><span class="p">}</span>
+</span><span id="__span-6-33"><a id="__codelineno-6-33" name="__codelineno-6-33" href="#__codelineno-6-33"></a><span class="w">    </span><span class="p">}</span>
+</span><span id="__span-6-34"><a id="__codelineno-6-34" name="__codelineno-6-34" href="#__codelineno-6-34"></a><span class="p">}</span>
+</span></code></pre></div>
+<!--- KNIT example-tools-overview-04.kt --></p>
+</div>
+<div class="tabbed-block">
+<p><!--- INCLUDE
+/** -->
+<!--- SUFFIX
+**/ -->
+<div class="highlight"><pre><span></span><code><span id="__span-7-1"><a id="__codelineno-7-1" name="__codelineno-7-1" href="#__codelineno-7-1"></a>
+</span></code></pre></div>
+<!--- KNIT example-tools-overview-java-04.java --></p>
+</div>
+</div>
+</div>
+<h4 id="calling-tools-from-nodes">Calling tools from nodes</h4>
+
+codex
+I’ve got the tool shape now. I’m confirming the model import and the graph-agent construction path, because the entry point must compile against Koog `0.8.0` without trial-and-error through Gradle.
+exec
+/bin/bash -lc "curl -L --max-time 20 https://docs.koog.ai/agents/ | rg -n \"OpenAIModels|AIAgent\\(|strategy =|promptExecutor|GraphAIAgent\" -C 2" in /workspace/koog-bench
+exec
+/bin/bash -lc "curl -L --max-time 20 https://api.koog.ai/agents/ | rg -n \"OpenAIModels|GraphAIAgent|FeatureContext|AIAgent\\(\" -C 2" in /workspace/koog-bench
+exec
+/bin/bash -lc "curl -L --max-time 20 https://docs.koog.ai/agents/ | sed -n '1,220p'" in /workspace/koog-bench
+ succeeded in 227ms:
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+      
+      
+        <link rel="canonical" href="https://docs.koog.ai/agents/">
+      
+      
+        <link rel="prev" href="../quickstart/">
+      
+      
+        <link rel="next" href="basic-agents/">
+      
+      
+        
+      
+      
+      <link rel="icon" href="../img/favicon.ico">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.7.0">
+    
+    
+      
+        <title>Agents - Koog</title>
+      
+    
+    
+      <link rel="stylesheet" href="../assets/stylesheets/main.618322db.min.css">
+      
+        
+        <link rel="stylesheet" href="../assets/stylesheets/palette.ab4e12ef.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Roboto:300,300i,400,400i,700,700i%7CRoboto+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Roboto";--md-code-font:"Roboto Mono"}</style>
+      
+    
+    
+      <link rel="stylesheet" href="../stylesheets/extra.css">
+    
+    <script>__md_scope=new URL("..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+<!-- Google Tag Manager -->
+<script>(function(w,d,s,l,i){w[l]=w[l]||[];w[l].push({'gtm.start':
+        new Date().getTime(),event:'gtm.js'});var f=d.getElementsByTagName(s)[0],
+    j=d.createElement(s),dl=l!='dataLayer'?'&l='+l:'';j.async=true;j.src=
+    'https://www.googletagmanager.com/gtm.js?id='+i+dl;f.parentNode.insertBefore(j,f);
+})(window,document,'script','dataLayer','GTM-5P98');</script>
+<!-- End Google Tag Manager -->
+
+  </head>
+  
+  
+    
+    
+      
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="default" data-md-color-primary="black" data-md-color-accent="blue">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#agents" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      <!--overrides original partial https://github.com/squidfunk/mkdocs-material/blob/master/src/templates/partials/header.html -->
+<!--
+  Copyright (c) 2016-2025 Martin Donath <martin.donath@squidfunk.com>
+
+  Permission is hereby granted, free of charge, to any person obtaining a copy
+  of this software and associated documentation files (the "Software"), to
+  deal in the Software without restriction, including without limitation the
+  rights to use, copy, modify, merge, publish, distribute, sublicense, and/or
+  sell copies of the Software, and to permit persons to whom the Software is
+  furnished to do so, subject to the following conditions:
+
+  The above copyright notice and this permission notice shall be included in
+  all copies or substantial portions of the Software.
+
+  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+  IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+  FITNESS FOR A PARTICULAR PURPOSE AND NON-INFRINGEMENT. IN NO EVENT SHALL THE
+  AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+  LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+  FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
+  IN THE SOFTWARE.
+-->
+
+<!-- Determine classes -->
+
+
+
+
+
+<!-- Header -->
+<header class="md-header md-header--shadow md-header--lifted" data-md-component="header">
+    <nav
+ 
+100 87808  100 87808    0     0   341k      0 --:--:-- --:--:-- --:--:--  343k
+           class="md-header__inner md-grid"
+            aria-label="Header"
+    >
+
+        <!-- Link to home -->
+        <a
+                href=".."
+                title="Koog"
+                class="md-header__button md-logo"
+                aria-label="Koog"
+                data-md-component="logo"
+        >
+            
+  <img src="../img/favicon.ico" alt="logo">
+
+        </a>
+
+        <!-- Button to open drawer -->
+        <label class="md-header__button md-icon" for="__drawer">
+            
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+        </label>
+
+        <!-- Header title -->
+        <div class="md-header__title" data-md-component="header-title">
+            <div class="md-header__ellipsis">
+                <div class="md-header__topic">
+          <span class="md-ellipsis">
+            Koog
+          </span>
+                </div>
+                <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              Agents
+            
+          </span>
+                </div>
+            </div>
+        </div>
+
+        <!-- Color palette toggle -->
+        
+        
+        <form class="md-header__option" data-md-component="palette">
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="" data-md-color-scheme="default" data-md-color-primary="black" data-md-color-accent="blue"  aria-label="Switch to dark mode"  type="radio" name="__palette" id="__palette_0">
+    
+      <label class="md-header__button md-icon" title="Switch to dark mode" for="__palette_1" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M17 7H7a5 5 0 0 0-5 5 5 5 0 0 0 5 5h10a5 5 0 0 0 5-5 5 5 0 0 0-5-5m0 8a3 3 0 0 1-3-3 3 3 0 0 1 3-3 3 3 0 0 1 3 3 3 3 0 0 1-3 3"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="" data-md-color-scheme="slate" data-md-color-primary="black" data-md-color-accent="blue"  aria-label="Switch to light mode"  type="radio" name="__palette" id="__palette_1">
+    
+      <label class="md-header__button md-icon" title="Switch to light mode" for="__palette_0" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M17 6H7c-3.31 0-6 2.69-6 6s2.69 6 6 6h10c3.31 0 6-2.69 6-6s-2.69-6-6-6m0 10H7c-2.21 0-4-1.79-4-4s1.79-4 4-4h10c2.21 0 4 1.79 4 4s-1.79 4-4 4M7 9c-1.66 0-3 1.34-3 3s1.34 3 3 3 3-1.34 3-3-1.34-3-3-3"/></svg>
+      </label>
+    
+  
+</form>
+        
+        
+
+        <!-- User preference: color palette -->
+        
+        <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+        
+
+        <!-- Site language selector -->
+        
+
+        <!-- Button to open search modal -->
+        
+        
+
+        <!-- Check if search is actually enabled - see https://t.ly/DT_0V -->
+        
+        <label class="md-header__button md-icon" for="__search">
+            
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+
+        <!-- Search interface -->
+
+ exited 1 in 262ms:
+
+100  9379  100  9379    0     0  33043      0 --:--:-- --:--:-- --:--:-- 33141
+
+ succeeded in 338ms:
+
+100 87808  100 87808    0     0   246k      0 --:3982-<p><!--- INCLUDE
+3983-import ai.koog.agents.core.agent.AIAgent
+3984:import ai.koog.prompt.executor.clients.openai.OpenAIModels
+3985-import ai.koog.prompt.executor.llms.all.simpleOpenAIExecutor -->
+3986-<div class="highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="kd">val</span><span class="w"> </span><span class="nv">agent</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">AIAgent</span><span class="p">(</span>
+3987:</span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a><span class="w">    </span><span class="n">promptExecutor</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">simpleOpenAIExecutor</span><span class="p">(</span><span class="n">System</span><span class="p">.</span><span class="na">getenv</span><span class="p">(</span><span class="s">&quot;YOUR_API_KEY&quot;</span><span class="p">)),</span>
+3988:</span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a><span class="w">    </span><span class="n">llmModel</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">OpenAIModels</span><span class="p">.</span><span class="na">Chat</span><span class="p">.</span><span class="na">GPT4o</span><span class="p">,</span>
+3989-</span><span id="__span-0-4"><a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a><span class="w">    </span><span class="n">systemPrompt</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s">&quot;You are a helpful assistant.&quot;</span><span class="p">,</span>
+3990-</span><span id="__span-0-5"><a id="__codelineno-0-5" name="__codelineno-0-5" href="#__codelineno-0-5"></a><span class="w">    </span><span class="n">temperature</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="m">0.7</span><span class="p">,</span>
+--
+4000-**/ -->
+4001-<div class="highlight"><pre><span></span><code><span id="__span-1-1"><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a><span class="n">AIAgent</span><span class="o">&lt;</span><span class="n">String</span><span class="p">,</span><span class="w"> </span><span class="n">String</span><span class="o">&gt;</span><span class="w"> </span><span class="n">agent</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">AIAgent</span><span class="p">.</span><span class="na">builder</span><span class="p">()</span>
+4002:</span><span id="__span-1-2"><a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a><span class="w">    </span><span class="p">.</span><span class="na">promptExecutor</span><span class="p">(</span><span class="n">simpleOpenAIExecutor</span><span class="p">(</span><span class="n">System</span><span class="p">.</span><span class="na">getenv</span><span class="p">(</span><span class="s">&quot;YOUR_API_KEY&quot;</span><span class="p">)))</span>
+4003:</span><span id="__span-1-3"><a id="__codelineno-1-3" name="__codelineno-1-3" href="#__codelineno-1-3"></a><span class="w">    </span><span class="p">.</span><span class="na">llmModel</span><span class="p">(</span><span class="n">OpenAIModels</span><span class="p">.</span><span class="na">Chat</span><span class="p">.</span><span class="na">GPT4o</span><span class="p">)</span>
+4004-</span><span id="__span-1-4"><a id="__codelineno-1-4" name="__codelineno-1-4" href="#__codelineno-1-4"></a><span class="w">    </span><span class="p">.</span><span class="na">systemPrompt</span><span class="p">(</span><span class="s">&quot;You are a helpful assistant.&quot;</span><span class="p">)</span>
+4005-</span><span id="__span-1-5"><a id="__codelineno-1-5" name="__codelineno-1-5" href="#__codelineno-1-5"></a><span class="w">    </span><span class="p">.</span><span class="na">temperature</span><span class="p">(</span><span class="mf">0.7</span><span class="p">)</span>
+--
+4022-import ai.koog.agents.core.agent.config.AIAgentConfig
+4023-import ai.koog.prompt.dsl.prompt
+4024:import ai.koog.prompt.executor.clients.openai.OpenAIModels
+4025-import ai.koog.prompt.executor.llms.all.simpleOpenAIExecutor
+4026-import ai.koog.prompt.params.LLMParams -->
+--
+4034-</span><span id="__span-2-8"><a id="__codelineno-2-8" name="__codelineno-2-8" href="#__codelineno-2-8"></a><span class="w">        </span><span class="n">system</span><span class="p">(</span><span class="s">&quot;You are a helpful assistant.&quot;</span><span class="p">)</span>
+4035-</span><span id="__span-2-9"><a id="__codelineno-2-9" name="__codelineno-2-9" href="#__codelineno-2-9"></a><span class="w">    </span><span class="p">},</span>
+4036:</span><span id="__span-2-10"><a id="__codelineno-2-10" name="__codelineno-2-10" href="#__codelineno-2-10"></a><span class="w">    </span><span class="n">model</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">OpenAIModels</span><span class="p">.</span><span class="na">Chat</span><span class="p">.</span><span class="na">GPT4o</span><span class="p">,</span>
+4037-</span><span id="__span-2-11"><a id="__codelineno-2-11" name="__codelineno-2-11" href="#__codelineno-2-11"></a><span class="w">    </span><span class="n">maxAgentIterations</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="m">10</span>
+4038-</span><span id="__span-2-12"><a id="__codelineno-2-12" name="__codelineno-2-12" href="#__codelineno-2-12"></a><span class="p">)</span>
+4039-</span><span id="__span-2-13"><a id="__codelineno-2-13" name="__codelineno-2-13" href="#__codelineno-2-13"></a>
+4040-</span><span id="__span-2-14"><a id="__codelineno-2-14" name="__codelineno-2-14" href="#__codelineno-2-14"></a><span class="kd">val</span><span class="w"> </span><span class="nv">agent</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">AIAgent</span><span class="p">(</span>
+4041:</span><span id="__span-2-15"><a id="__codelineno-2-15" name="__codelineno-2-15" href="#__codelineno-2-15"></a><span class="w">    </span><span class="n">promptExecutor</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">simpleOpenAIExecutor</span><span class="p">(</span><span class="n">System</span><span class="p">.</span><span class="na">getenv</span><span class="p">(</span><span class="s">&quot;OPENAI_API_KEY&quot;</span><span class="p">)),</span>
+4042-</span><span id="__span-2-16"><a id="__codelineno-2-16" name="__codelineno-2-16" href="#__codelineno-2-16"></a><span class="w">    </span><span class="n">agentConfig</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">agentConfig</span>
+4043-</span><span id="__span-2-17"><a id="__codelineno-2-17" name="__codelineno-2-17" href="#__codelineno-2-17"></a><span class="p">)</span>
+--
+4064-</span><span id="__span-3-13"><a id="__codelineno-3-13" name="__codelineno-3-13" href="#__codelineno-3-13"></a><span class="w">    </span><span class="p">));</span>
+4065-</span><span id="__span-3-14"><a id="__codelineno-3-14" name="__codelineno-3-14" href="#__codelineno-3-14"></a>
+4066:</span><span id="__span-3-15"><a id="__codelineno-3-15" name="__codelineno-3-15" href="#__codelineno-3-15"></a><span class="n">AIAgentConfig</span><span class="w"> </span><span class="n">agentConfig</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">AIAgentConfig</span><span class="p">.</span><span class="na">builder</span><span class="p">(</span><span class="n">OpenAIModels</span><span class="p">.</span><span class="na">Chat</span><span class="p">.</span><span class="na">GPT4o</span><span class="p">)</span>
+4067-</span><span id="__span-3-16"><a id="__codelineno-3-16" name="__codelineno-3-16" href="#__codelineno-3-16"></a><span class="w">    </span><span class="p">.</span><span class="na">prompt</span><span class="p">(</span><span class="n">prompt</span><span class="p">)</span>
+--:-- --:--:-- --:--:--  247k
+4068-</span><span id="__span-3-17"><a id="__codelineno-3-17" name="__codelineno-3-17" href="#__codelineno-3-17"></a><span class="w">    </span><span class="p">.</span><span class="na">maxAgentIterations</span><span class="p">(</span><span class="mi">10</span><span class="p">)</span>
+--
+4070-</span><span id="__span-3-19"><a id="__codelineno-3-19" name="__codelineno-3-19" href="#__codelineno-3-19"></a>
+4071-</span><span id="__span-3-20"><a id="__codelineno-3-20" name="__codelineno-3-20" href="#__codelineno-3-20"></a><span class="n">AIAgent</span><span class="o">&lt;</span><span class="n">String</span><span class="p">,</span><span class="w"> </span><span class="n">String</span><span class="o">&gt;</span><span class="w"> </span><span class="n">agent</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">AIAgent</span><span class="p">.</span><span class="na">builder</span><span class="p">()</span>
+4072:</span><span id="__span-3-21"><a id="__codelineno-3-21" name="__codelineno-3-21" href="#__codelineno-3-21"></a><span class="w">    </span><span class="p">.</span><span class="na">promptExecutor</span><span class="p">(</span><span class="n">simpleOpenAIExecutor</span><span class="p">(</span><span class="n">System</span><span class="p">.</span><span class="na">getenv</span><span class="p">(</span><span class="s">&quot;OPENAI_API_KEY&quot;</span><span class="p">)))</span>
+4073-</span><span id="__span-3-22"><a id="__codelineno-3-22" name="__codelineno-3-22" href="#__codelineno-3-22"></a><span class="w">    </span><span class="p">.</span><span class="na">agentConfig</span><span class="p">(</span><span class="n">agentConfig</span><span class="p">)</span>
+4074-</span><span id="__span-3-23"><a id="__codelineno-3-23" name="__codelineno-3-23" href="#__codelineno-3-23"></a><span class="w">    </span><span class="p">.</span><span class="na">build</span><span class="p">();</span>
+
+codex
+I have enough of the public API to write the file. Before editing, I’m doing one last lookup for the graph-agent feature receiver so `installExtraFeatures` is forwarded with the right receiver type instead of relying on a lucky type inference.
+exec
+/bin/bash -lc 'curl -L --max-time 20 https://api.koog.ai/search.html | rg -n "GraphAIAgent|FeatureContext" -C 2' in /workspace/koog-bench
+exec
+/bin/bash -lc 'curl -L --max-time 20 https://api.koog.ai/agents/agents-core/alltypes/index.html | rg -n "GraphAIAgent|FeatureContext|AIAgent" -C 2' in /workspace/koog-bench
+exec
+/bin/bash -lc 'curl -L --max-time 20 https://api.koog.ai/agents/agents-core/index.html | rg -n "GraphAIAgent|FeatureContext|AIAgent" -C 2' in /workspace/koog-bench
+ exited 1 in 150ms:
+
+100  9379  100  9379    0     0  52150      0 --:--:-- --:--:-- --:--:-- 52396
+
+ exited 1 in 251ms:
+
+100  9379  100  9379    0     0  32413      0 --:--:-- --:--:-- --:--:-- 32453
+
+ succeeded in 280ms:
+120-    <div class="platform-hinted UnderCoverText with-platform-tabs" data-platform-hinted="data-platform-hinted">
+121-      <div class="platform-bookmarks-row" data-toggle-list="data-toggle-list"><button class="platform-bookmark" data-filterable-current=":agents:agents-core/commonMain" data-filterable-set=":agents:agents-core/commonMain" data-active="" data-toggle=":agents:agents-core/commonMain">common</button><button class="platform-bookmark" data-filterable-current=":agents:agents-core/jvmCommonMain" data-filterable-set=":agents:agents-core/jvmCommonMain" data-toggle=":agents:agents-core/jvmCommonMain">jvmCommon</button><button class="platform-bookmark" data-filterable-current=":agents:agents-core/jvmMain" data-filterable-set=":agents:agents-core/jvmMain" data-toggle=":agents:agents-core/jvmMain">jvm</button><button class="platform-bookmark" data-filterable-current=":agents:agents-core/nonJvmCommonMain" data-filterable-set=":agents:agents-core/nonJvmCommonMain" data-toggle=":agents:agents-core/nonJvmCommonMain">nonJvmCommon</button></div>
+122:<div class="content sourceset-dependent-content" data-active="" data-togglable=":agents:agents-core/commonMain"><p class="paragraph">Core library for building and executing AI agents with a graph-based architecture.</p><h3 class="">Overview</h3><p class="paragraph">The agents-core module provides the fundamental components for creating, configuring, and executing AI agents. It implements a graph-based architecture where agents are represented as state machines with nodes and edges. Each node processes inputs and produces outputs, and the execution flows through the graph based on conditional edges.</p><p class="paragraph">Key features include:</p><ul><li><p class="paragraph">Agent definition and configuration</p></li><li><p class="paragraph">Graph-based execution model</p></li><li><p class="paragraph">Exception handling for common agent issues</p></li><li><p class="paragraph">Interceptors for agent lifecycle, strategy, LLM, tool, and node events</p></li><li><p class="paragraph">Integration with LLM services</p></li><li><p class="paragraph">Tool registration and execution</p></li></ul><h3 class="">Using in your project</h3><p class="paragraph">To use the agents-core module in your project, add the following dependency:</p><div class="sample-container"><pre><code class="block lang-kotlin" theme="idea">dependencies {<br>    implementation("ai.koog.agents:agents-core:$version")<br>}</code></pre><span class="copy-tooltip"><div class="copy-popup-wrapper popup-to-left"><span class="copy-popup-icon"></span><span>Content copied to clipboard</span></div><span class="copy-icon"></span></span></div><p class="paragraph">Then, you can create an AI agent by following these steps:</p><ol><li><p class="paragraph">Define the tools your agent will use</p></li><li><p class="paragraph">Register the tools with a tool registry</p></li><li><p class="paragraph">Select the appropriate agent type</p></li><li><p class="paragraph">Configure the agent with the necessary parameters</p></li><li><p class="paragraph">Subscribe to agent events if needed</p></li><li><p class="paragraph">Run the agent with the desired input</p></li></ol><h3 class="">Using in unit tests</h3><p class="paragraph">The agents-core module provides utilities for testing AI agents, including:</p><ul><li><p class="paragraph">Mocking LLM responses for deterministic behavior</p></li><li><p class="paragraph">Mocking tool calls and their results</p></li><li><p class="paragraph">Testing graph structure and node connections</p></li><li><p class="paragraph">Validating agent behavior in different scenarios</p></li></ul><p class="paragraph">To enable testing mode on an agent, use the <code class="lang-kotlin">withTesting()</code> function within the agent constructor block:</p><div class="sample-container"><pre><code class="block lang-kotlin" theme="idea">AIAgent(<br>    // constructor arguments<br>) {<br>    withTesting()<br>}</code></pre><span class="copy-tooltip"><div class="copy-popup-wrapper popup-to-left"><span class="copy-popup-icon"></span><span>Content copied to clipboard</span></div><span class="copy-icon"></span></span></div><h3 class="">Example of usage</h3><div class="sample-container"><pre><code class="block lang-kotlin" theme="idea">// Create a tool registry<br>val toolRegistry = ToolRegistry { }<br><br>// Register tools<br>toolRegistry.register(CalculatorTool)<br>toolRegistry.register(SearchTool)<br><br>// Configure the agent<br>val agentConfig = AgentConfig(<br>    maxAgentIterations = 10,<br>    // other configuration parameters<br>)<br><br>// Create the agent<br>val agent = AIAgent(<br>    promptExecutor = llmExecutor,<br>    toolRegistry = toolRegistry,<br>    strategy = simpleSingleRunStrategy(),<br>    eventHandler = eventHandler,<br>    agentConfig = agentConfig<br>)<br><br>// Run the agent<br>val result = agent.execute("Calculate the square root of 16")</code></pre><span class="copy-tooltip"><div class="copy-popup-wrapper popup-to-left"><span class="copy-popup-icon"></span><span>Content copied to clipboard</span></div><span class="copy-icon"></span></span></div><h3 class="">Passing metadata to tool calls</h3><p class="paragraph">Caller code and installed features can thread per-call metadata (for example a trace span id) into <code class="lang-kotlin">Tool.execute</code> through the environment, without modifying the tool's argument schema. See <a href="https://docs.koog.ai/class-based-tools/">Class-based tools</a> on the documentation site for usage and code samples, including the typed <code class="lang-kotlin">agentContext</code> accessor and caller/feature precedence rules.</p><h3 class="">Standard Feature Events</h3><p class="paragraph">Features in the Koog ecosystem consume standardized Feature Events emitted by agents-core during agent execution. These events are defined in this module under the package <code class="lang-kotlin">ai.koog.agents.core.feature.model.events</code>.</p><ul><li><p class="paragraph">Agent events:</p></li><ul><li><p class="paragraph">AgentStartingEvent</p></li><li><p class="paragraph">AgentCompletedEvent</p></li><li><p class="paragraph">AgentExecutionFailedEvent</p></li><li><p class="paragraph">AgentClosingEvent</p></li></ul><li><p class="paragraph">Strategy events:</p></li><ul><li><p class="paragraph">GraphStrategyStartingEvent</p></li><li><p class="paragraph">FunctionalStrategyStartingEvent</p></li><li><p class="paragraph">StrategyCompletedEvent</p></li></ul><li><p class="paragraph">Node execution events:</p></li><ul><li><p class="paragraph">NodeExecutionStartingEvent</p></li><li><p class="paragraph">NodeExecutionCompletedEvent</p></li><li><p class="paragraph">NodeExecutionFailedEvent</p></li></ul><li><p class="paragraph">Subgraph execution events:</p></li><ul><li><p class="paragraph">SubgraphExecutionStartingEvent</p></li><li><p class="paragraph">SubgraphExecutionCompletedEvent</p></li><li><p class="paragraph">SubgraphExecutionFailedEvent</p></li></ul><li><p class="paragraph">LLM call events:</p></li><ul><li><p class="paragraph">LLMCallStartingEvent</p></li><li><p class="paragraph">LLMCallCompletedEvent</p></li></ul><li><p class="paragraph">LLM streaming events:</p></li><ul><li><p class="paragraph">LLMStreamingStartingEvent</p></li><li><p class="paragraph">LLMStreamingFrameReceivedEvent</p></li><li><p class="paragraph">LLMStreamingFailedEvent</p></li><li><p class="paragraph">LLMStreamingCompletedEvent</p></li></ul><li><p class="paragraph">Tool execution events:</p></li><ul><li><p class="paragraph">ToolCallStartingEvent</p></li><li><p class="paragraph">ToolValidationFailedEvent</p></li><li><p class="paragraph">ToolCallFailedEvent</p></li><li><p class="paragraph">ToolCallCompletedEvent</p></li></ul></ul><p class="paragraph">These events are emitted by the agents-core runtime and consumed by features such as Tracing, Debugger, and EventHandler to enable logging, tracing, monitoring, and remote inspection.</p></div><div class="content sourceset-dependent-content" data-togglable=":agents:agents-core/jvmCommonMain"><p class="paragraph">Core library for building and executing AI agents with a graph-based architecture.</p><h3 class="">Overview</h3><p class="paragraph">The agents-core module provides the fundamental components for creating, configuring, and executing AI agents. It implements a graph-based architecture where agents are represented as state machines with nodes and edges. Each node processes inputs and produces outputs, and the execution flows through the graph based on conditional edges.</p><p class="paragraph">Key features include:</p><ul><li><p class="paragraph">Agent definition and configuration</p></li><li><p class="paragraph">Graph-based execution model</p></li><li><p class="paragraph">Exception handling for common agent issues</p></li><li><p class="paragraph">Interceptors for agent lifecycle, strategy, LLM, tool, and node events</p></li><li><p class="paragraph">Integration with LLM services</p></li><li><p class="paragraph">Tool registration and execution</p></li></ul><h3 class="">Using in your project</h3><p class="paragraph">To use the agents-core module in your project, add the following dependency:</p><div class="sample-container"><pre><code class="block lang-kotlin" theme="idea">dependencies {<br>    implementation("ai.koog.agents:agents-core:$version")<br>}</code></pre><span class="copy-tooltip"><div class="copy-popup-wrapper popup-to-left"><span class="copy-popup-icon"></span><span>Content copied to clipboard</span></div><span class="copy-icon"></span></span></div><p class="paragraph">Then, you can create an AI agent by following these steps:</p><ol><li><p class="paragraph">Define the tools your agent will use</p></li><li><p class="paragraph">Register the tools with a tool registry</p></li><li><p class="paragraph">Select the appropriate agent type</p></li><li><p class="paragraph">Configure the agent with the necessary parameters</p></li><li><p class="paragraph">Subscribe to agent events if needed</p></li><li><p class="paragraph">Run the agent with the desired input</p></li></ol><h3 class="">Using in unit tests</h3><p class="paragraph">The agents-core module provides utilities for testing AI agents, including:</p><ul><li><p class="paragraph">Mocking LLM responses for deterministic behavior</p></li><li><p class="paragraph">Mocking tool calls and their results</p></li><li><p class="paragraph">Testing graph structure and node connections</p></li><li><p class="paragraph">Validating agent behavior in different scenarios</p></li></ul><p class="paragraph">To enable testing mode on an agent, use the <code class="lang-kotlin">withTesting()</code> function within the agent constructor block:</p><div class="sample-container"><pre><code class="block lang-kotlin" theme="idea">AIAgent(<br>    // constructor arguments<br>) {<br>    withTesting()<br>}</code></pre><span class="copy-tooltip"><div class="copy-popup-wrapper popup-to-left"><span class="copy-popup-icon"></span><span>Content copied to clipboard</span></div><span class="copy-icon"></span></span></div><h3 class="">Example of usage</h3><div class="sample-container"><pre><code class="block lang-kotlin" theme="idea">// Create a tool registry<br>val toolRegistry = ToolRegistry { }<br><br>// Register tools<br>toolRegistry.register(CalculatorTool)<br>toolRegistry.register(SearchTool)<br><br>// Configure the agent<br>val agentConfig = AgentConfig(<br>    maxAgentIterations = 10,<br>    // other configuration parameters<br>)<br><br>// Create the agent<br>val agent = AIAgent(<br>    promptExecutor = llmExecutor,<br>    toolRegistry = toolRegistry,<br>    strategy = simpleSingleRunStrategy(),<br>    eventHandler = eventHandler,<br>    agentConfig = agentConfig<br>)<br><br>// Run the agent<br>val result = agent.execute("Calculate the square root of 16")</code></pre><span class="copy-tooltip"><div class="copy-popup-wrapper popup-to-left"><span class="copy-popup-icon"></span><span>Content copied to clipboard</span></div><span class="copy-icon"></span></span></div><h3 class="">Passing metadata to tool calls</h3><p class="paragraph">Caller code and installed features can thread per-call metadata (for example a trace span id) into <code class="lang-kotlin">Tool.execute</code> through the environment, without modifying the tool's argument schema. See <a href="https://docs.koog.ai/class-based-tools/">Class-based tools</a> on the documentation site for usage and code samples, including the typed <code class="lang-kotlin">agentContext</code> accessor and caller/feature precedence rules.</p><h3 class="">Standard Feature Events</h3><p class="paragraph">Features in the Koog ecosystem consume standardized Feature Events emitted by agents-core during agent execution. These events are defined in this module under the package <code class="lang-kotlin">ai.koog.agents.core.feature.model.events</code>.</p><ul><li><p class="paragraph">Agent events:</p></li><ul><li><p class="paragraph">AgentStartingEvent</p></li><li><p class="paragraph">AgentCompletedEvent</p></li><li><p class="paragraph">AgentExecutionFailedEvent</p></li><li><p class="paragraph">AgentClosingEvent</p></li></ul><li><p class="paragraph">Strategy events:</p></li><ul><li><p class="paragraph">GraphStrategyStartingEvent</p></li><li><p class="paragraph">FunctionalStrategyStartingEvent</p></li><li><p class="paragraph">StrategyCompletedEvent</p></li></ul><li><p class="paragraph">Node execution events:</p></li><ul><li><p class="paragraph">NodeExecutionStartingEvent</p></li><li><p class="paragraph">NodeExecutionCompletedEvent</p></li><li><p class="paragraph">NodeExecutionFailedEvent</p></li></ul><li><p class="paragraph">Subgraph execution events:</p></li><ul><li><p class="paragraph">SubgraphExecutionStartingEvent</p></li><li><p class="paragraph">SubgraphExecutionCompletedEvent</p></li><li><p class="paragraph">SubgraphExecutionFailedEvent</p></li></ul><li><p class="paragraph">LLM call events:</p></li><ul><li><p class="paragraph">LLMCallStartingEvent</p></li><li><p class="paragraph">LLMCallCompletedEvent</p></li></ul><li><p class="paragraph">LLM streaming events:</p></li><ul><li><p class="paragraph">LLMStreamingStartingEvent</p></li><li><p class="paragraph">LLMStreamingFrameReceivedEvent</p></li><li><p class="paragraph">LLMStreamingFailedEvent</p></li><li><p class="paragraph">LLMStreamingCompletedEvent</p></li></ul><li><p class="paragraph">Tool execution events:</p></li><ul><li><p class="paragraph">ToolCallStartingEvent</p></li><li><p class="paragraph">ToolValidationFailedEvent</p></li><li><p class="paragraph">ToolCallFailedEvent</p></li><li><p class="paragraph">ToolCallCompletedEvent</p></li></ul></ul><p class="paragraph">These events are emitted by the agents-core runtime and consumed by features such as Tracing, Debugger, and EventHandler to enable logging, tracing, monitoring, and remote inspection.</p></div><div class="content sourceset-dependent-content" data-togglable=":agents:agents-core/jvmMain"><p class="paragraph">Core library for building and executing AI agents with a graph-based architecture.</p><h3 class="">Overview</h3><p class="paragraph">The agents-core module provides the fundamental components for creating, configuring, and executing AI agents. It implements a graph-based architecture where agents are represented as state machines with nodes and edges. Each node processes inputs and produces outputs, and the execution flows through the graph based on conditional edges.</p><p class="paragraph">Key features include:</p><ul><li><p class="paragraph">Agent definition and configuration</p></li><li><p class="paragraph">Graph-based execution model</p></li><li><p class="paragraph">Exception handling for common agent issues</p></li><li><p class="paragraph">Interceptors for agent lifecycle, strategy, LLM, tool, and node events</p></li><li><p class="paragraph">Integration with LLM services</p></li><li><p class="paragraph">Tool registration and execution</p></li></ul><h3 class="">Using in your project</h3><p class="paragraph">To use the agents-core module in your project, add the following dependency:</p><div class="sample-container"><pre><code class="block lang-kotlin" theme="idea">dependencies {<br>    implementation("ai.koog.agents:agents-core:$version")<br>}</code></pre><span class="copy-tooltip"><div class="copy-popup-wrapper popup-to-left"><span class="copy-popup-icon"></span><span>Content copied to clipboard</span></div><span class="copy-icon"></span></span></div><p class="paragraph">Then, you can create an AI agent by following these steps:</p><ol><li><p class="paragraph">Define the tools your agent will use</p></li><li><p class="paragraph">Register the tools with a tool registry</p></li><li><p class="paragraph">Select the appropriate agent type</p></li><li><p class="paragraph">Configure the agent with the necessary parameters</p></li><li><p class="paragraph">Subscribe to agent events if needed</p></li><li><p class="paragraph">Run the agent with the desired input</p></li></ol><h3 class="">Using in unit tests</h3><p class="paragraph">The agents-core module provides utilities for testing AI agents, including:</p><ul><li><p class="paragraph">Mocking LLM responses for deterministic behavior</p></li><li><p class="paragraph">Mocking tool calls and their results</p></li><li><p class="paragraph">Testing graph structure and node connections</p></li><li><p class="paragraph">Validating agent behavior in different scenarios</p></li></ul><p class="paragraph">To enable testing mode on an agent, use the <code class="lang-kotlin">withTesting()</code> function within the agent constructor block:</p><div class="sample-container"><pre><code class="block lang-kotlin" theme="idea">AIAgent(<br>    // constructor arguments<br>) {<br>    withTesting()<br>}</code></pre><span class="copy-tooltip"><div class="copy-popup-wrapper popup-to-left"><span class="copy-popup-icon"></span><span>Content copied to clipboard</span></div><span class="copy-icon"></span></span></div><h3 class="">Example of usage</h3><div class="sample-container"><pre><code class="block lang-kotlin" theme="idea">// Create a tool registry<br>val toolRegistry = ToolRegistry { }<br><br>// Register tools<br>toolRegistry.register(CalculatorTool)<br>toolRegistry.register(SearchTool)<br><br>// Configure the agent<br>val agentConfig = AgentConfig(<br>    maxAgentIterations = 10,<br>    // other configuration parameters<br>)<br><br>// Create the agent<br>val agent = AIAgent(<br>    promptExecutor = llmExecutor,<br>    toolRegistry = toolRegistry,<br>    strategy = simpleSingleRunStrategy(),<br>    eventHandler = eventHandler,<br>    agentConfig = agentConfig<br>)<br><br>// Run the agent<br>val result = agent.execute("Calculate the square root of 16")</code></pre><span class="copy-tooltip"><div class="copy-popup-wrapper popup-to-left"><span class="copy-popup-icon"></span><span>Content copied to clipboard</span></div><span class="copy-icon"></span></span></div><h3 class="">Passing metadata to tool calls</h3><p class="paragraph">Caller code and installed features can thread per-call metadata (for example a trace span id) into <code class="lang-kotlin">Tool.execute</code> through the environment, without modifying the tool's argument schema. See <a href="https://docs.koog.ai/class-based-tools/">Class-based tools</a> on the documentation site for usage and code samples, including the typed <code class="lang-kotlin">agentContext</code> accessor and caller/feature precedence rules.</p><h3 class="">Standard Feature Events</h3><p class="paragraph">Features in the Koog ecosystem consume standardized Feature Events emitted by agents-core during agent execution. These events are defined in this module under the package <code class="lang-kotlin">ai.koog.agents.core.feature.model.events</code>.</p><ul><li><p class="paragraph">Agent events:</p></li><ul><li><p class="paragraph">AgentStartingEvent</p></li><li><p class="paragraph">AgentCompletedEvent</p></li><li><p class="paragraph">AgentExecutionFailedEvent</p></li><li><p class="paragraph">AgentClosingEvent</p></li></ul><li><p class="paragraph">Strategy events:</p></li><ul><li><p class="paragraph">GraphStrategyStartingEvent</p></li><li><p class="paragraph">FunctionalStrategyStartingEvent</p></li><li><p class="paragraph">StrategyCompletedEvent</p></li></ul><li><p class="paragraph">Node execution events:</p></li><ul><li><p class="paragraph">NodeExecutionStartingEvent</p></li><li><p class="paragraph">NodeExecutionCompletedEvent</p></li><li><p class="paragraph">NodeExecutionFailedEvent</p></li></ul><li><p class="paragraph">Subgraph execution events:</p></li><ul><li><p class="paragraph">SubgraphExecutionStartingEvent</p></li><li><p class="paragraph">SubgraphExecutionCompletedEvent</p></li><li><p class="paragraph">SubgraphExecutionFailedEvent</p></li></ul><li><p class="paragraph">LLM call events:</p></li><ul><li><p class="paragraph">LLMCallStartingEvent</p></li><li><p class="paragraph">LLMCallCompletedEvent</p></li></ul><li><p class="paragraph">LLM streaming events:</p></li><ul><li><p class="paragraph">LLMStreamingStartingEvent</p></li><li><p class="paragraph">LLMStreamingFrameReceivedEvent</p></li><li><p class="paragraph">LLMStreamingFailedEvent</p></li><li><p class="paragraph">LLMStreamingCompletedEvent</p></li></ul><li><p class="paragraph">Tool execution events:</p></li><ul><li><p class="paragraph">ToolCallStartingEvent</p></li><li><p class="paragraph">ToolValidationFailedEvent</p></li><li><p class="paragraph">ToolCallFailedEvent</p></li><li><p class="paragraph">ToolCallCompletedEvent</p></li></ul></ul><p class="paragraph">These events are emitted by the agents-core runtime and consumed by features such as Tracing, Debugger, and EventHandler to enable logging, tracing, monitoring, and remote inspection.</p></div><div class="content sourceset-dependent-content" data-togglable=":agents:agents-core/nonJvmCommonMain"><p class="paragraph">Core library for building and executing AI agents with a graph-based architecture.</p><h3 class="">Overview</h3><p class="paragraph">The agents-core module provides the fundamental components for creating, configuring, and executing AI agents. It implements a graph-based architecture where agents are represented as state machines with nodes and edges. Each node processes inputs and produces outputs, and the execution flows through the graph based on conditional edges.</p><p class="paragraph">Key features include:</p><ul><li><p class="paragraph">Agent definition and configuration</p></li><li><p class="paragraph">Graph-based execution model</p></li><li><p class="paragraph">Exception handling for common agent issues</p></li><li><p class="paragraph">Interceptors for agent lifecycle, strategy, LLM, tool, and node events</p></li><li><p class="paragraph">Integration with LLM services</p></li><li><p class="paragraph">Tool registration and execution</p></li></ul><h3 class="">Using in your project</h3><p class="paragraph">To use the agents-core module in your project, add the following dependency:</p><div class="sample-container"><pre><code class="block lang-kotlin" theme="idea">dependencies {<br>    implementation("ai.koog.agents:agents-core:$version")<br>}</code></pre><span class="copy-tooltip"><div class="copy-popup-wrapper popup-to-left"><span class="copy-popup-icon"></span><span>Content copied to clipboard</span></div><span class="copy-icon"></span></span></div><p class="paragraph">Then, you can create an AI agent by following these steps:</p><ol><li><p class="paragraph">Define the tools your agent will use</p></li><li><p class="paragraph">Register the tools with a tool registry</p></li><li><p class="paragraph">Select the appropriate agent type</p></li><li><p class="paragraph">Configure the agent with the necessary parameters</p></li><li><p class="paragraph">Subscribe to agent events if needed</p></li><li><p class="paragraph">Run the agent with the desired input</p></li></ol><h3 class="">Using in unit tests</h3><p class="paragraph">The agents-core module provides utilities for testing AI agents, including:</p><ul><li><p class="paragraph">Mocking LLM responses for deterministic behavior</p></li><li><p class="paragraph">Mocking tool calls and their results</p></li><li><p class="paragraph">Testing graph structure and node connections</p></li><li><p class="paragraph">Validating agent behavior in different scenarios</p></li></ul><p class="paragraph">To enable testing mode on an agent, use the <code class="lang-kotlin">withTesting()</code> function within the agent constructor block:</p><div class="sample-container"><pre><code class="block lang-kotlin" theme="idea">AIAgent(<br>    // constructor arguments<br>) {<br>    withTesting()<br>}</code></pre><span class="copy-tooltip"><div class="copy-popup-wrapper popup-to-left"><span class="copy-popup-icon"></span><span>Content copied to clipboard</span></div><span class="copy-icon"></span></span></div><h3 class="">Example of usage</h3><div class="sample-container"><pre><code class="block lang-kotlin" theme="idea">// Create a tool registry<br>val toolRegistry = ToolRegistry { }<br><br>// Register tools<br>toolRegistry.register(CalculatorTool)<br>toolRegistry.register(SearchTool)<br><br>// Configure the agent<br>val agentConfig = AgentConfig(<br>    maxAgentIterations = 10,<br>    // other configuration parameters<br>)<br><br>// Create the agent<br>val agent = AIAgent(<br>    promptExecutor = llmExecutor,<br>    toolRegistry = toolRegistry,<br>    strategy = simpleSingleRunStrategy(),<br>    eventHandler = eventHandler,<br>    agentConfig = agentConfig<br>)<br><br>// Run the agent<br>val result = agent.execute("Calculate the square root of 16")</code></pre><span class="copy-tooltip"><div class="copy-popup-wrapper popup-to-left"><span class="copy-popup-icon"></span><span>Content copied to clipboard</span></div><span class="copy-icon"></span></span></div><h3 class="">Passing metadata to tool calls</h3><p class="paragraph">Caller code and installed features can thread per-call metadata (for example a trace span id) into <code class="lang-kotlin">Tool.execute</code> through the environment, without modifying the tool's argument schema. See <a href="https://docs.koog.ai/class-based-tools/">Class-based tools</a> on the documentation site for usage and code samples, including the typed <code class="lang-kotlin">agentContext</code> accessor and caller/feature precedence rules.</p><h3 class="">Standard Feature Events</h3><p class="paragraph">Features in the Koog ecosystem consume standardized Feature Events emitted by agents-core during agent execution. These events are defined in this module under the package <code class="lang-kotlin">ai.koog.agents.core.feature.model.events</code>.</p><ul><li><p class="paragraph">Agent events:</p></li><ul><li><p class="paragraph">AgentStartingEvent</p></li><li><p class="paragraph">AgentCompletedEvent</p></li><li><p class="paragraph">AgentExecutionFailedEvent</p></li><li><p class="paragraph">AgentClosingEvent</p></li></ul><li><p class="paragraph">Strategy events:</p></li><ul><li><p class="paragraph">GraphStrategyStartingEvent</p></li><li><p class="paragraph">FunctionalStrategyStartingEvent</p></li><li><p class="paragraph">StrategyCompletedEvent</p></li></ul><li><p class="paragraph">Node execution events:</p></li><ul><li><p class="paragraph">NodeExecutionStartingEvent</p></li><li><p class="paragraph">NodeExecutionCompletedEvent</p></li><li><p class="paragraph">NodeExecutionFailedEvent</p></li></ul><li><p class="paragraph">Subgraph execution events:</p></li><ul><li><p class="paragraph">SubgraphExecutionStartingEvent</p></li><li><p class="paragraph">SubgraphExecutionCompletedEvent</p></li><li><p class="paragraph">SubgraphExecutionFailedEvent</p></li></ul><li><p class="paragraph">LLM call events:</p></li><ul><li><p class="paragraph">LLMCallStartingEvent</p></li><li><p class="paragraph">LLMCallCompletedEvent</p></li></ul><li><p class="paragraph">LLM streaming events:</p></li><ul><li><p class="paragraph">LLMStreamingStartingEvent</p></li><li><p class="paragraph">LLMStreamingFrameReceivedEvent</p></li><li><p class="paragraph">LLMStreamingFailedEvent</p></li><li><p class="paragraph">LLMStreamingCompletedEvent</p></li></ul><li><p class="paragraph">Tool execution events:</p></li><ul><li><p class="paragraph">ToolCallStartingEvent</p></li><li><p class="paragraph">ToolValidationFailedEvent</p></li><li><p class="paragraph">ToolCallFailedEvent</p></li><li><p class="paragraph">ToolCallCompletedEvent</p></li></ul></ul><p class="paragraph">These events are emitted by the agents-core runtime and consumed by features such as Tracing, Debugger, and EventHandler to enable logging, tracing, monitoring, and remote inspection.</p></div>    </div>
+
+100 88214  100 88214    0     0   271k      0 --:--:-- --:--:-- --:--:--  271k
+123-  </div>
+124-  <h2 class="">Packages</h2>
+
+codex
+The API index is sparse, but the key piece from `agents-core` confirms graph agents are still constructed through `AIAgent(...) { ... }`. I’m writing the implementation now with `SimpleTool`s, a graph strategy, and a direct `installExtraFeatures()` pass-through in the agent block.
+codex
+I’m resolving one last implementation detail before I patch: the `ToolRegistry` DSL entry for direct `SimpleTool` instances. That’s the only remaining place where a wrong method name would break compilation.
+exec
+/bin/bash -lc "curl -L --max-time 20 https://docs.koog.ai/tools-overview/ | sed -n '4588,4612p'" in /workspace/koog-bench
+exec
+/bin/bash -lc "curl -L --max-time 20 https://docs.koog.ai/tools-overview/ | rg -n \"ToolRegistry \\{|tool\\(|tools\\(|register\\(\" -C 2" in /workspace/koog-bench
+ succeeded in 224ms:
+
+100  112k  100  112k    0     0   453k      0 --:--:-- --:--:-- --:--:--  454k
+<p><!--- INCLUDE
+import ai.koog.agents.core.agent.AIAgent
+import ai.koog.agents.core.tools.ToolRegistry
+import ai.koog.agents.example.exampleToolsOverview05.analysisAgentTool
+import ai.koog.prompt.executor.clients.openai.OpenAIModels
+import ai.koog.prompt.executor.llms.all.simpleOpenAIExecutor
+const val apiKey = "" -->
+<div class="highlight"><pre><span></span><code><span id="__span-10-1"><a id="__codelineno-10-1" name="__codelineno-10-1" href="#__codelineno-10-1"></a><span class="c1">// Create a coordinator agent that can use specialized agents as tools</span>
+</span><span id="__span-10-2"><a id="__codelineno-10-2" name="__codelineno-10-2" href="#__codelineno-10-2"></a><span class="kd">val</span><span class="w"> </span><span class="nv">coordinatorAgent</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">AIAgent</span><span class="p">(</span>
+</span><span id="__span-10-3"><a id="__codelineno-10-3" name="__codelineno-10-3" href="#__codelineno-10-3"></a><span class="w">    </span><span class="n">promptExecutor</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">simpleOpenAIExecutor</span><span class="p">(</span><span class="n">apiKey</span><span class="p">),</span>
+</span><span id="__span-10-4"><a id="__codelineno-10-4" name="__codelineno-10-4" href="#__codelineno-10-4"></a><span class="w">    </span><span class="n">llmModel</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">OpenAIModels</span><span class="p">.</span><span class="na">Chat</span><span class="p">.</span><span class="na">GPT4o</span><span class="p">,</span>
+</span><span id="__span-10-5"><a id="__codelineno-10-5" name="__codelineno-10-5" href="#__codelineno-10-5"></a><span class="w">    </span><span class="n">systemPrompt</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s">&quot;You coordinate different specialized services.&quot;</span><span class="p">,</span>
+</span><span id="__span-10-6"><a id="__codelineno-10-6" name="__codelineno-10-6" href="#__codelineno-10-6"></a><span class="w">    </span><span class="n">toolRegistry</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">ToolRegistry</span><span class="w"> </span><span class="p">{</span>
+</span><span id="__span-10-7"><a id="__codelineno-10-7" name="__codelineno-10-7" href="#__codelineno-10-7"></a><span class="w">        </span><span class="n">tool</span><span class="p">(</span><span class="n">analysisAgentTool</span><span class="p">)</span>
+</span><span id="__span-10-8"><a id="__codelineno-10-8" name="__codelineno-10-8" href="#__codelineno-10-8"></a><span class="w">        </span><span class="c1">// Add other tools as needed</span>
+</span><span id="__span-10-9"><a id="__codelineno-10-9" name="__codelineno-10-9" href="#__codelineno-10-9"></a><span class="w">    </span><span class="p">}</span>
+</span><span id="__span-10-10"><a id="__codelineno-10-10" name="__codelineno-10-10" href="#__codelineno-10-10"></a><span class="p">)</span>
+</span></code></pre></div>
+<!--- KNIT example-tools-overview-06.kt --></p>
+</div>
+<div class="tabbed-block">
+<p><!--- INCLUDE
+/** -->
+<!--- SUFFIX
+**/ -->
+
+ succeeded in 226ms:
+
+100  112k  100  112k    0     0   428k      0 --:--:-- --:--:-- --:--:--  429k
+4551-import ai.koog.serialization.typeToken
+4552-const val apiKey = ""
+4553:val analysisToolRegistry = ToolRegistry {} -->
+4554-<div class="highlight"><pre><span></span><code><span id="__span-8-1"><a id="__codelineno-8-1" name="__codelineno-8-1" href="#__codelineno-8-1"></a><span class="c1">// Create a specialized agent service, responsible for creating financial analysis agents.</span>
+4555-</span><span id="__span-8-2"><a id="__codelineno-8-2" name="__codelineno-8-2" href="#__codelineno-8-2"></a><span class="kd">val</span><span class="w"> </span><span class="nv">analysisAgentService</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">AIAgentService</span><span class="p">(</span>
+
+codex
+I’m patching the submission now. The file will contain three exact-name `SimpleTool`s, a minimal graph strategy using the required nodes, and a deterministic system prompt that forces a single tool call before the final answer.
+apply patch
+patch: completed
+/workspace/koog-bench/tasks/03-tone/submission/src/main/kotlin/koogbench/task03/Agent.kt
+diff --git a//workspace/koog-bench/tasks/03-tone/submission/src/main/kotlin/koogbench/task03/Agent.kt b//workspace/koog-bench/tasks/03-tone/submission/src/main/kotlin/koogbench/task03/Agent.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..a412dda6e13ac6185706656195d8ee78c7699cbb
+--- /dev/null
++++ b//workspace/koog-bench/tasks/03-tone/submission/src/main/kotlin/koogbench/task03/Agent.kt
+@@ -0,0 +1,89 @@
++package koogbench.task03
++
++import ai.koog.agents.core.agent.AIAgent
++import ai.koog.agents.core.agent.GraphAIAgent
++import ai.koog.agents.core.dsl.builder.forwardTo
++import ai.koog.agents.core.dsl.builder.strategy
++import ai.koog.agents.core.dsl.extension.nodeExecuteTool
++import ai.koog.agents.core.dsl.extension.nodeLLMRequest
++import ai.koog.agents.core.dsl.extension.nodeLLMSendToolResult
++import ai.koog.agents.core.dsl.extension.onAssistantMessage
++import ai.koog.agents.core.dsl.extension.onToolCall
++import ai.koog.agents.core.tools.SimpleTool
++import ai.koog.agents.core.tools.ToolRegistry
++import ai.koog.prompt.executor.clients.openai.OpenAIModels
++import ai.koog.prompt.executor.model.PromptExecutor
++import ai.koog.serialization.typeToken
++import kotlinx.serialization.Serializable
++
++@Serializable
++data class ToneAnalysisArgs(val text: String)
++
++private object PositiveToneAnalyzer : SimpleTool<ToneAnalysisArgs>(
++    argsType = typeToken<ToneAnalysisArgs>(),
++    name = "positive_tone_analyzer",
++    description = "Use this when the text is clearly positive, upbeat, appreciative, satisfied, or optimistic.",
++) {
++    override suspend fun execute(args: ToneAnalysisArgs): String = "The text has a positive tone."
++}
++
++private object NegativeToneAnalyzer : SimpleTool<ToneAnalysisArgs>(
++    argsType = typeToken<ToneAnalysisArgs>(),
++    name = "negative_tone_analyzer",
++    description = "Use this when the text is clearly negative, critical, angry, disappointed, or pessimistic.",
++) {
++    override suspend fun execute(args: ToneAnalysisArgs): String = "The text has a negative tone."
++}
++
++private object NeutralToneAnalyzer : SimpleTool<ToneAnalysisArgs>(
++    argsType = typeToken<ToneAnalysisArgs>(),
++    name = "neutral_tone_analyzer",
++    description = "Use this when the text is factual, balanced, informational, or emotionally neutral.",
++) {
++    override suspend fun execute(args: ToneAnalysisArgs): String = "The text has a neutral tone."
++}
++
++fun buildAgent(
++    executor: PromptExecutor,
++    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
++): AIAgent<String, String> {
++    val toolRegistry = ToolRegistry {
++        tool(PositiveToneAnalyzer)
++        tool(NegativeToneAnalyzer)
++        tool(NeutralToneAnalyzer)
++    }
++
++    val toneStrategy = strategy<String, String>("tone-analyzer") {
++        val requestToneTool by nodeLLMRequest()
++        val executeToneTool by nodeExecuteTool()
++        val sendToneToolResult by nodeLLMSendToolResult()
++
++        edge(nodeStart forwardTo requestToneTool)
++        edge(requestToneTool forwardTo executeToneTool onToolCall { true })
++        edge(requestToneTool forwardTo nodeFinish onAssistantMessage { true })
++        edge(executeToneTool forwardTo sendToneToolResult)
++        edge(sendToneToolResult forwardTo executeToneTool onToolCall { true })
++        edge(sendToneToolResult forwardTo nodeFinish onAssistantMessage { true })
++    }
++
++    return AIAgent(
++        promptExecutor = executor,
++        llmModel = OpenAIModels.Chat.GPT4oMini,
++        systemPrompt = """
++            You classify the overall tone of a single input text.
++            Always call exactly one tool before giving the final answer.
++            Choose:
++            - positive_tone_analyzer for positive, appreciative, enthusiastic, optimistic, or satisfied text.
++            - negative_tone_analyzer for negative, critical, angry, disappointed, frustrated, or pessimistic text.
++            - neutral_tone_analyzer for factual, balanced, informational, or emotionally flat text.
++            Pass the original user text unchanged as the tool argument `text`.
++            After the tool returns, respond with the tool result exactly and nothing else.
++        """.trimIndent(),
++        toolRegistry = toolRegistry,
++        strategy = toneStrategy,
++        temperature = 0.0,
++        maxIterations = 4,
++    ) {
++        installExtraFeatures()
++    }
++}
+
+diff --git a//workspace/koog-bench/tasks/03-tone/submission/src/main/kotlin/koogbench/task03/Agent.kt b//workspace/koog-bench/tasks/03-tone/submission/src/main/kotlin/koogbench/task03/Agent.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..a412dda6e13ac6185706656195d8ee78c7699cbb
+--- /dev/null
++++ b//workspace/koog-bench/tasks/03-tone/submission/src/main/kotlin/koogbench/task03/Agent.kt
+@@ -0,0 +1,89 @@
++package koogbench.task03
++
++import ai.koog.agents.core.agent.AIAgent
++import ai.koog.agents.core.agent.GraphAIAgent
++import ai.koog.agents.core.dsl.builder.forwardTo
++import ai.koog.agents.core.dsl.builder.strategy
++import ai.koog.agents.core.dsl.extension.nodeExecuteTool
++import ai.koog.agents.core.dsl.extension.nodeLLMRequest
++import ai.koog.agents.core.dsl.extension.nodeLLMSendToolResult
++import ai.koog.agents.core.dsl.extension.onAssistantMessage
++import ai.koog.agents.core.dsl.extension.onToolCall
++import ai.koog.agents.core.tools.SimpleTool
++import ai.koog.agents.core.tools.ToolRegistry
++import ai.koog.prompt.executor.clients.openai.OpenAIModels
++import ai.koog.prompt.executor.model.PromptExecutor
++import ai.koog.serialization.typeToken
++import kotlinx.serialization.Serializable
++
++@Serializable
++data class ToneAnalysisArgs(val text: String)
++
++private object PositiveToneAnalyzer : SimpleTool<ToneAnalysisArgs>(
++    argsType = typeToken<ToneAnalysisArgs>(),
++    name = "positive_tone_analyzer",
++    description = "Use this when the text is clearly positive, upbeat, appreciative, satisfied, or optimistic.",
++) {
++    override suspend fun execute(args: ToneAnalysisArgs): String = "The text has a positive tone."
++}
++
++private object NegativeToneAnalyzer : SimpleTool<ToneAnalysisArgs>(
++    argsType = typeToken<ToneAnalysisArgs>(),
++    name = "negative_tone_analyzer",
++    description = "Use this when the text is clearly negative, critical, angry, disappointed, or pessimistic.",
++) {
++    override suspend fun execute(args: ToneAnalysisArgs): String = "The text has a negative tone."
++}
++
++private object NeutralToneAnalyzer : SimpleTool<ToneAnalysisArgs>(
++    argsType = typeToken<ToneAnalysisArgs>(),
++    name = "neutral_tone_analyzer",
++    description = "Use this when the text is factual, balanced, informational, or emotionally neutral.",
++) {
++    override suspend fun execute(args: ToneAnalysisArgs): String = "The text has a neutral tone."
++}
++
++fun buildAgent(
++    executor: PromptExecutor,
++    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
++): AIAgent<String, String> {
++    val toolRegistry = ToolRegistry {
++        tool(PositiveToneAnalyzer)
++        tool(NegativeToneAnalyzer)
++        tool(NeutralToneAnalyzer)
++    }
++
++    val toneStrategy = strategy<String, String>("tone-analyzer") {
++        val requestToneTool by nodeLLMRequest()
++        val executeToneTool by nodeExecuteTool()
++        val sendToneToolResult by nodeLLMSendToolResult()
++
++        edge(nodeStart forwardTo requestToneTool)
++        edge(requestToneTool forwardTo executeToneTool onToolCall { true })
++        edge(requestToneTool forwardTo nodeFinish onAssistantMessage { true })
++        edge(executeToneTool forwardTo sendToneToolResult)
++        edge(sendToneToolResult forwardTo executeToneTool onToolCall { true })
++        edge(sendToneToolResult forwardTo nodeFinish onAssistantMessage { true })
++    }
++
++    return AIAgent(
++        promptExecutor = executor,
++        llmModel = OpenAIModels.Chat.GPT4oMini,
++        systemPrompt = """
++            You classify the overall tone of a single input text.
++            Always call exactly one tool before giving the final answer.
++            Choose:
++            - positive_tone_analyzer for positive, appreciative, enthusiastic, optimistic, or satisfied text.
++            - negative_tone_analyzer for negative, critical, angry, disappointed, frustrated, or pessimistic text.
++            - neutral_tone_analyzer for factual, balanced, informational, or emotionally flat text.
++            Pass the original user text unchanged as the tool argument `text`.
++            After the tool returns, respond with the tool result exactly and nothing else.
++        """.trimIndent(),
++        toolRegistry = toolRegistry,
++        strategy = toneStrategy,
++        temperature = 0.0,
++        maxIterations = 4,
++    ) {
++        installExtraFeatures()
++    }
++}
+
+codex
+The implementation is in place. I’m doing a quick source sanity pass now for naming, required node usage, and the exact tool names/output strings, but I’m not invoking Gradle per the task rules.
+exec
+/bin/bash -lc "sed -n '1,240p' /workspace/koog-bench/tasks/03-tone/submission/src/main/kotlin/koogbench/task03/Agent.kt" in /workspace/koog-bench
+ succeeded in 0ms:
+package koogbench.task03
+
+import ai.koog.agents.core.agent.AIAgent
+import ai.koog.agents.core.agent.GraphAIAgent
+import ai.koog.agents.core.dsl.builder.forwardTo
+import ai.koog.agents.core.dsl.builder.strategy
+import ai.koog.agents.core.dsl.extension.nodeExecuteTool
+import ai.koog.agents.core.dsl.extension.nodeLLMRequest
+import ai.koog.agents.core.dsl.extension.nodeLLMSendToolResult
+import ai.koog.agents.core.dsl.extension.onAssistantMessage
+import ai.koog.agents.core.dsl.extension.onToolCall
+import ai.koog.agents.core.tools.SimpleTool
+import ai.koog.agents.core.tools.ToolRegistry
+import ai.koog.prompt.executor.clients.openai.OpenAIModels
+import ai.koog.prompt.executor.model.PromptExecutor
+import ai.koog.serialization.typeToken
+import kotlinx.serialization.Serializable
+
+@Serializable
+data class ToneAnalysisArgs(val text: String)
+
+private object PositiveToneAnalyzer : SimpleTool<ToneAnalysisArgs>(
+    argsType = typeToken<ToneAnalysisArgs>(),
+    name = "positive_tone_analyzer",
+    description = "Use this when the text is clearly positive, upbeat, appreciative, satisfied, or optimistic.",
+) {
+    override suspend fun execute(args: ToneAnalysisArgs): String = "The text has a positive tone."
+}
+
+private object NegativeToneAnalyzer : SimpleTool<ToneAnalysisArgs>(
+    argsType = typeToken<ToneAnalysisArgs>(),
+    name = "negative_tone_analyzer",
+    description = "Use this when the text is clearly negative, critical, angry, disappointed, or pessimistic.",
+) {
+    override suspend fun execute(args: ToneAnalysisArgs): String = "The text has a negative tone."
+}
+
+private object NeutralToneAnalyzer : SimpleTool<ToneAnalysisArgs>(
+    argsType = typeToken<ToneAnalysisArgs>(),
+    name = "neutral_tone_analyzer",
+    description = "Use this when the text is factual, balanced, informational, or emotionally neutral.",
+) {
+    override suspend fun execute(args: ToneAnalysisArgs): String = "The text has a neutral tone."
+}
+
+fun buildAgent(
+    executor: PromptExecutor,
+    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
+): AIAgent<String, String> {
+    val toolRegistry = ToolRegistry {
+        tool(PositiveToneAnalyzer)
+        tool(NegativeToneAnalyzer)
+        tool(NeutralToneAnalyzer)
+    }
+
+    val toneStrategy = strategy<String, String>("tone-analyzer") {
+        val requestToneTool by nodeLLMRequest()
+        val executeToneTool by nodeExecuteTool()
+        val sendToneToolResult by nodeLLMSendToolResult()
+
+        edge(nodeStart forwardTo requestToneTool)
+        edge(requestToneTool forwardTo executeToneTool onToolCall { true })
+        edge(requestToneTool forwardTo nodeFinish onAssistantMessage { true })
+        edge(executeToneTool forwardTo sendToneToolResult)
+        edge(sendToneToolResult forwardTo executeToneTool onToolCall { true })
+        edge(sendToneToolResult forwardTo nodeFinish onAssistantMessage { true })
+    }
+
+    return AIAgent(
+        promptExecutor = executor,
+        llmModel = OpenAIModels.Chat.GPT4oMini,
+        systemPrompt = """
+            You classify the overall tone of a single input text.
+            Always call exactly one tool before giving the final answer.
+            Choose:
+            - positive_tone_analyzer for positive, appreciative, enthusiastic, optimistic, or satisfied text.
+            - negative_tone_analyzer for negative, critical, angry, disappointed, frustrated, or pessimistic text.
+            - neutral_tone_analyzer for factual, balanced, informational, or emotionally flat text.
+            Pass the original user text unchanged as the tool argument `text`.
+            After the tool returns, respond with the tool result exactly and nothing else.
+        """.trimIndent(),
+        toolRegistry = toolRegistry,
+        strategy = toneStrategy,
+        temperature = 0.0,
+        maxIterations = 4,
+    ) {
+        installExtraFeatures()
+    }
+}
+
+exec
+/bin/bash -lc "rg -n 'positive_tone_analyzer|negative_tone_analyzer|neutral_tone_analyzer|The text has a positive tone\\.|The text has a negative tone\\.|The text has a neutral tone\\.|nodeLLMRequest|nodeExecuteTool|nodeLLMSendToolResult|installExtraFeatures' /workspace/koog-bench/tasks/03-tone/submission/src/main/kotlin/koogbench/task03/Agent.kt" in /workspace/koog-bench
+ succeeded in 0ms:
+7:import ai.koog.agents.core.dsl.extension.nodeExecuteTool
+8:import ai.koog.agents.core.dsl.extension.nodeLLMRequest
+9:import ai.koog.agents.core.dsl.extension.nodeLLMSendToolResult
+24:    name = "positive_tone_analyzer",
+27:    override suspend fun execute(args: ToneAnalysisArgs): String = "The text has a positive tone."
+32:    name = "negative_tone_analyzer",
+35:    override suspend fun execute(args: ToneAnalysisArgs): String = "The text has a negative tone."
+40:    name = "neutral_tone_analyzer",
+43:    override suspend fun execute(args: ToneAnalysisArgs): String = "The text has a neutral tone."
+48:    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
+57:        val requestToneTool by nodeLLMRequest()
+58:        val executeToneTool by nodeExecuteTool()
+59:        val sendToneToolResult by nodeLLMSendToolResult()
+76:            - positive_tone_analyzer for positive, appreciative, enthusiastic, optimistic, or satisfied text.
+77:            - negative_tone_analyzer for negative, critical, angry, disappointed, frustrated, or pessimistic text.
+78:            - neutral_tone_analyzer for factual, balanced, informational, or emotionally flat text.
+87:        installExtraFeatures()
+
+diff --git a//workspace/koog-bench/tasks/03-tone/submission/src/main/kotlin/koogbench/task03/Agent.kt b//workspace/koog-bench/tasks/03-tone/submission/src/main/kotlin/koogbench/task03/Agent.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..a412dda6e13ac6185706656195d8ee78c7699cbb
+--- /dev/null
++++ b//workspace/koog-bench/tasks/03-tone/submission/src/main/kotlin/koogbench/task03/Agent.kt
+@@ -0,0 +1,89 @@
++package koogbench.task03
++
++import ai.koog.agents.core.agent.AIAgent
++import ai.koog.agents.core.agent.GraphAIAgent
++import ai.koog.agents.core.dsl.builder.forwardTo
++import ai.koog.agents.core.dsl.builder.strategy
++import ai.koog.agents.core.dsl.extension.nodeExecuteTool
++import ai.koog.agents.core.dsl.extension.nodeLLMRequest
++import ai.koog.agents.core.dsl.extension.nodeLLMSendToolResult
++import ai.koog.agents.core.dsl.extension.onAssistantMessage
++import ai.koog.agents.core.dsl.extension.onToolCall
++import ai.koog.agents.core.tools.SimpleTool
++import ai.koog.agents.core.tools.ToolRegistry
++import ai.koog.prompt.executor.clients.openai.OpenAIModels
++import ai.koog.prompt.executor.model.PromptExecutor
++import ai.koog.serialization.typeToken
++import kotlinx.serialization.Serializable
++
++@Serializable
++data class ToneAnalysisArgs(val text: String)
++
++private object PositiveToneAnalyzer : SimpleTool<ToneAnalysisArgs>(
++    argsType = typeToken<ToneAnalysisArgs>(),
++    name = "positive_tone_analyzer",
++    description = "Use this when the text is clearly positive, upbeat, appreciative, satisfied, or optimistic.",
++) {
++    override suspend fun execute(args: ToneAnalysisArgs): String = "The text has a positive tone."
++}
++
++private object NegativeToneAnalyzer : SimpleTool<ToneAnalysisArgs>(
++    argsType = typeToken<ToneAnalysisArgs>(),
++    name = "negative_tone_analyzer",
++    description = "Use this when the text is clearly negative, critical, angry, disappointed, or pessimistic.",
++) {
++    override suspend fun execute(args: ToneAnalysisArgs): String = "The text has a negative tone."
++}
++
++private object NeutralToneAnalyzer : SimpleTool<ToneAnalysisArgs>(
++    argsType = typeToken<ToneAnalysisArgs>(),
++    name = "neutral_tone_analyzer",
++    description = "Use this when the text is factual, balanced, informational, or emotionally neutral.",
++) {
++    override suspend fun execute(args: ToneAnalysisArgs): String = "The text has a neutral tone."
++}
++
++fun buildAgent(
++    executor: PromptExecutor,
++    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
++): AIAgent<String, String> {
++    val toolRegistry = ToolRegistry {
++        tool(PositiveToneAnalyzer)
++        tool(NegativeToneAnalyzer)
++        tool(NeutralToneAnalyzer)
++    }
++
++    val toneStrategy = strategy<String, String>("tone-analyzer") {
++        val requestToneTool by nodeLLMRequest()
++        val executeToneTool by nodeExecuteTool()
++        val sendToneToolResult by nodeLLMSendToolResult()
++
++        edge(nodeStart forwardTo requestToneTool)
++        edge(requestToneTool forwardTo executeToneTool onToolCall { true })
++        edge(requestToneTool forwardTo nodeFinish onAssistantMessage { true })
++        edge(executeToneTool forwardTo sendToneToolResult)
++        edge(sendToneToolResult forwardTo executeToneTool onToolCall { true })
++        edge(sendToneToolResult forwardTo nodeFinish onAssistantMessage { true })
++    }
++
++    return AIAgent(
++        promptExecutor = executor,
++        llmModel = OpenAIModels.Chat.GPT4oMini,
++        systemPrompt = """
++            You classify the overall tone of a single input text.
++            Always call exactly one tool before giving the final answer.
++            Choose:
++            - positive_tone_analyzer for positive, appreciative, enthusiastic, optimistic, or satisfied text.
++            - negative_tone_analyzer for negative, critical, angry, disappointed, frustrated, or pessimistic text.
++            - neutral_tone_analyzer for factual, balanced, informational, or emotionally flat text.
++            Pass the original user text unchanged as the tool argument `text`.
++            After the tool returns, respond with the tool result exactly and nothing else.
++        """.trimIndent(),
++        toolRegistry = toolRegistry,
++        strategy = toneStrategy,
++        temperature = 0.0,
++        maxIterations = 4,
++    ) {
++        installExtraFeatures()
++    }
++}
+
+codex
+The implementation is structurally correct. I’m making one small alignment change to the argument type name so it matches the task wording more closely: a single serializable `Args` type with only `text: String`.
+apply patch
+patch: completed
+/workspace/koog-bench/tasks/03-tone/submission/src/main/kotlin/koogbench/task03/Agent.kt
+diff --git a//workspace/koog-bench/tasks/03-tone/submission/src/main/kotlin/koogbench/task03/Agent.kt b//workspace/koog-bench/tasks/03-tone/submission/src/main/kotlin/koogbench/task03/Agent.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..7bbc1769b02d98d456236b60fd4adaff040e643e
+--- /dev/null
++++ b//workspace/koog-bench/tasks/03-tone/submission/src/main/kotlin/koogbench/task03/Agent.kt
+@@ -0,0 +1,89 @@
++package koogbench.task03
++
++import ai.koog.agents.core.agent.AIAgent
++import ai.koog.agents.core.agent.GraphAIAgent
++import ai.koog.agents.core.dsl.builder.forwardTo
++import ai.koog.agents.core.dsl.builder.strategy
++import ai.koog.agents.core.dsl.extension.nodeExecuteTool
++import ai.koog.agents.core.dsl.extension.nodeLLMRequest
++import ai.koog.agents.core.dsl.extension.nodeLLMSendToolResult
++import ai.koog.agents.core.dsl.extension.onAssistantMessage
++import ai.koog.agents.core.dsl.extension.onToolCall
++import ai.koog.agents.core.tools.SimpleTool
++import ai.koog.agents.core.tools.ToolRegistry
++import ai.koog.prompt.executor.clients.openai.OpenAIModels
++import ai.koog.prompt.executor.model.PromptExecutor
++import ai.koog.serialization.typeToken
++import kotlinx.serialization.Serializable
++
++@Serializable
++data class Args(val text: String)
++
++private object PositiveToneAnalyzer : SimpleTool<Args>(
++    argsType = typeToken<Args>(),
++    name = "positive_tone_analyzer",
++    description = "Use this when the text is clearly positive, upbeat, appreciative, satisfied, or optimistic.",
++) {
++    override suspend fun execute(args: Args): String = "The text has a positive tone."
++}
++
++private object NegativeToneAnalyzer : SimpleTool<Args>(
++    argsType = typeToken<Args>(),
++    name = "negative_tone_analyzer",
++    description = "Use this when the text is clearly negative, critical, angry, disappointed, or pessimistic.",
++) {
++    override suspend fun execute(args: Args): String = "The text has a negative tone."
++}
++
++private object NeutralToneAnalyzer : SimpleTool<Args>(
++    argsType = typeToken<Args>(),
++    name = "neutral_tone_analyzer",
++    description = "Use this when the text is factual, balanced, informational, or emotionally neutral.",
++) {
++    override suspend fun execute(args: Args): String = "The text has a neutral tone."
++}
++
++fun buildAgent(
++    executor: PromptExecutor,
++    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
++): AIAgent<String, String> {
++    val toolRegistry = ToolRegistry {
++        tool(PositiveToneAnalyzer)
++        tool(NegativeToneAnalyzer)
++        tool(NeutralToneAnalyzer)
++    }
++
++    val toneStrategy = strategy<String, String>("tone-analyzer") {
++        val requestToneTool by nodeLLMRequest()
++        val executeToneTool by nodeExecuteTool()
++        val sendToneToolResult by nodeLLMSendToolResult()
++
++        edge(nodeStart forwardTo requestToneTool)
++        edge(requestToneTool forwardTo executeToneTool onToolCall { true })
++        edge(requestToneTool forwardTo nodeFinish onAssistantMessage { true })
++        edge(executeToneTool forwardTo sendToneToolResult)
++        edge(sendToneToolResult forwardTo executeToneTool onToolCall { true })
++        edge(sendToneToolResult forwardTo nodeFinish onAssistantMessage { true })
++    }
++
++    return AIAgent(
++        promptExecutor = executor,
++        llmModel = OpenAIModels.Chat.GPT4oMini,
++        systemPrompt = """
++            You classify the overall tone of a single input text.
++            Always call exactly one tool before giving the final answer.
++            Choose:
++            - positive_tone_analyzer for positive, appreciative, enthusiastic, optimistic, or satisfied text.
++            - negative_tone_analyzer for negative, critical, angry, disappointed, frustrated, or pessimistic text.
++            - neutral_tone_analyzer for factual, balanced, informational, or emotionally flat text.
++            Pass the original user text unchanged as the tool argument `text`.
++            After the tool returns, respond with the tool result exactly and nothing else.
++        """.trimIndent(),
++        toolRegistry = toolRegistry,
++        strategy = toneStrategy,
++        temperature = 0.0,
++        maxIterations = 4,
++    ) {
++        installExtraFeatures()
++    }
++}
+
+diff --git a//workspace/koog-bench/tasks/03-tone/submission/src/main/kotlin/koogbench/task03/Agent.kt b//workspace/koog-bench/tasks/03-tone/submission/src/main/kotlin/koogbench/task03/Agent.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..7bbc1769b02d98d456236b60fd4adaff040e643e
+--- /dev/null
++++ b//workspace/koog-bench/tasks/03-tone/submission/src/main/kotlin/koogbench/task03/Agent.kt
+@@ -0,0 +1,89 @@
++package koogbench.task03
++
++import ai.koog.agents.core.agent.AIAgent
++import ai.koog.agents.core.agent.GraphAIAgent
++import ai.koog.agents.core.dsl.builder.forwardTo
++import ai.koog.agents.core.dsl.builder.strategy
++import ai.koog.agents.core.dsl.extension.nodeExecuteTool
++import ai.koog.agents.core.dsl.extension.nodeLLMRequest
++import ai.koog.agents.core.dsl.extension.nodeLLMSendToolResult
++import ai.koog.agents.core.dsl.extension.onAssistantMessage
++import ai.koog.agents.core.dsl.extension.onToolCall
++import ai.koog.agents.core.tools.SimpleTool
++import ai.koog.agents.core.tools.ToolRegistry
++import ai.koog.prompt.executor.clients.openai.OpenAIModels
++import ai.koog.prompt.executor.model.PromptExecutor
++import ai.koog.serialization.typeToken
++import kotlinx.serialization.Serializable
++
++@Serializable
++data class Args(val text: String)
++
++private object PositiveToneAnalyzer : SimpleTool<Args>(
++    argsType = typeToken<Args>(),
++    name = "positive_tone_analyzer",
++    description = "Use this when the text is clearly positive, upbeat, appreciative, satisfied, or optimistic.",
++) {
++    override suspend fun execute(args: Args): String = "The text has a positive tone."
++}
++
++private object NegativeToneAnalyzer : SimpleTool<Args>(
++    argsType = typeToken<Args>(),
++    name = "negative_tone_analyzer",
++    description = "Use this when the text is clearly negative, critical, angry, disappointed, or pessimistic.",
++) {
++    override suspend fun execute(args: Args): String = "The text has a negative tone."
++}
++
++private object NeutralToneAnalyzer : SimpleTool<Args>(
++    argsType = typeToken<Args>(),
++    name = "neutral_tone_analyzer",
++    description = "Use this when the text is factual, balanced, informational, or emotionally neutral.",
++) {
++    override suspend fun execute(args: Args): String = "The text has a neutral tone."
++}
++
++fun buildAgent(
++    executor: PromptExecutor,
++    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
++): AIAgent<String, String> {
++    val toolRegistry = ToolRegistry {
++        tool(PositiveToneAnalyzer)
++        tool(NegativeToneAnalyzer)
++        tool(NeutralToneAnalyzer)
++    }
++
++    val toneStrategy = strategy<String, String>("tone-analyzer") {
++        val requestToneTool by nodeLLMRequest()
++        val executeToneTool by nodeExecuteTool()
++        val sendToneToolResult by nodeLLMSendToolResult()
++
++        edge(nodeStart forwardTo requestToneTool)
++        edge(requestToneTool forwardTo executeToneTool onToolCall { true })
++        edge(requestToneTool forwardTo nodeFinish onAssistantMessage { true })
++        edge(executeToneTool forwardTo sendToneToolResult)
++        edge(sendToneToolResult forwardTo executeToneTool onToolCall { true })
++        edge(sendToneToolResult forwardTo nodeFinish onAssistantMessage { true })
++    }
++
++    return AIAgent(
++        promptExecutor = executor,
++        llmModel = OpenAIModels.Chat.GPT4oMini,
++        systemPrompt = """
++            You classify the overall tone of a single input text.
++            Always call exactly one tool before giving the final answer.
++            Choose:
++            - positive_tone_analyzer for positive, appreciative, enthusiastic, optimistic, or satisfied text.
++            - negative_tone_analyzer for negative, critical, angry, disappointed, frustrated, or pessimistic text.
++            - neutral_tone_analyzer for factual, balanced, informational, or emotionally flat text.
++            Pass the original user text unchanged as the tool argument `text`.
++            After the tool returns, respond with the tool result exactly and nothing else.
++        """.trimIndent(),
++        toolRegistry = toolRegistry,
++        strategy = toneStrategy,
++        temperature = 0.0,
++        maxIterations = 4,
++    ) {
++        installExtraFeatures()
++    }
++}
+
+codex
+The source now matches the task wording more closely on the args type as well. I’ve finished the task-local edit and left everything outside `tasks/03-tone/submission/` untouched.
+codex
+Wrote `tasks/03-tone/submission/src/main/kotlin/koogbench/task03/Agent.kt`.
+It defines three exact-name `SimpleTool`s with a single serializable `Args(text: String)` input and fixed verdict strings.
+The agent uses a graph `strategy { ... }` with `nodeLLMRequest`, `nodeExecuteTool`, and `nodeLLMSendToolResult`.
+It registers the tools in a `ToolRegistry`, returns `AIAgent<String, String>`, and forwards `installExtraFeatures()` in the agent block.
+diff --git a//workspace/koog-bench/tasks/03-tone/submission/src/main/kotlin/koogbench/task03/Agent.kt b//workspace/koog-bench/tasks/03-tone/submission/src/main/kotlin/koogbench/task03/Agent.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..7bbc1769b02d98d456236b60fd4adaff040e643e
+--- /dev/null
++++ b//workspace/koog-bench/tasks/03-tone/submission/src/main/kotlin/koogbench/task03/Agent.kt
+@@ -0,0 +1,89 @@
++package koogbench.task03
++
++import ai.koog.agents.core.agent.AIAgent
++import ai.koog.agents.core.agent.GraphAIAgent
++import ai.koog.agents.core.dsl.builder.forwardTo
++import ai.koog.agents.core.dsl.builder.strategy
++import ai.koog.agents.core.dsl.extension.nodeExecuteTool
++import ai.koog.agents.core.dsl.extension.nodeLLMRequest
++import ai.koog.agents.core.dsl.extension.nodeLLMSendToolResult
++import ai.koog.agents.core.dsl.extension.onAssistantMessage
++import ai.koog.agents.core.dsl.extension.onToolCall
++import ai.koog.agents.core.tools.SimpleTool
++import ai.koog.agents.core.tools.ToolRegistry
++import ai.koog.prompt.executor.clients.openai.OpenAIModels
++import ai.koog.prompt.executor.model.PromptExecutor
++import ai.koog.serialization.typeToken
++import kotlinx.serialization.Serializable
++
++@Serializable
++data class Args(val text: String)
++
++private object PositiveToneAnalyzer : SimpleTool<Args>(
++    argsType = typeToken<Args>(),
++    name = "positive_tone_analyzer",
++    description = "Use this when the text is clearly positive, upbeat, appreciative, satisfied, or optimistic.",
++) {
++    override suspend fun execute(args: Args): String = "The text has a positive tone."
++}
++
++private object NegativeToneAnalyzer : SimpleTool<Args>(
++    argsType = typeToken<Args>(),
++    name = "negative_tone_analyzer",
++    description = "Use this when the text is clearly negative, critical, angry, disappointed, or pessimistic.",
++) {
++    override suspend fun execute(args: Args): String = "The text has a negative tone."
++}
++
++private object NeutralToneAnalyzer : SimpleTool<Args>(
++    argsType = typeToken<Args>(),
++    name = "neutral_tone_analyzer",
++    description = "Use this when the text is factual, balanced, informational, or emotionally neutral.",
++) {
++    override suspend fun execute(args: Args): String = "The text has a neutral tone."
++}
++
++fun buildAgent(
++    executor: PromptExecutor,
++    installExtraFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
++): AIAgent<String, String> {
++    val toolRegistry = ToolRegistry {
++        tool(PositiveToneAnalyzer)
++        tool(NegativeToneAnalyzer)
++        tool(NeutralToneAnalyzer)
++    }
++
++    val toneStrategy = strategy<String, String>("tone-analyzer") {
++        val requestToneTool by nodeLLMRequest()
++        val executeToneTool by nodeExecuteTool()
++        val sendToneToolResult by nodeLLMSendToolResult()
++
++        edge(nodeStart forwardTo requestToneTool)
++        edge(requestToneTool forwardTo executeToneTool onToolCall { true })
++        edge(requestToneTool forwardTo nodeFinish onAssistantMessage { true })
++        edge(executeToneTool forwardTo sendToneToolResult)
++        edge(sendToneToolResult forwardTo executeToneTool onToolCall { true })
++        edge(sendToneToolResult forwardTo nodeFinish onAssistantMessage { true })
++    }
++
++    return AIAgent(
++        promptExecutor = executor,
++        llmModel = OpenAIModels.Chat.GPT4oMini,
++        systemPrompt = """
++            You classify the overall tone of a single input text.
++            Always call exactly one tool before giving the final answer.
++            Choose:
++            - positive_tone_analyzer for positive, appreciative, enthusiastic, optimistic, or satisfied text.
++            - negative_tone_analyzer for negative, critical, angry, disappointed, frustrated, or pessimistic text.
++            - neutral_tone_analyzer for factual, balanced, informational, or emotionally flat text.
++            Pass the original user text unchanged as the tool argument `text`.
++            After the tool returns, respond with the tool result exactly and nothing else.
++        """.trimIndent(),
++        toolRegistry = toolRegistry,
++        strategy = toneStrategy,
++        temperature = 0.0,
++        maxIterations = 4,
++    ) {
++        installExtraFeatures()
++    }
++}
+
+tokens used
+90,940
+Wrote `tasks/03-tone/submission/src/main/kotlin/koogbench/task03/Agent.kt`.
+It defines three exact-name `SimpleTool`s with a single serializable `Args(text: String)` input and fixed verdict strings.
+The agent uses a graph `strategy { ... }` with `nodeLLMRequest`, `nodeExecuteTool`, and `nodeLLMSendToolResult`.
+It registers the tools in a `ToolRegistry`, returns `AIAgent<String, String>`, and forwards `installExtraFeatures()` in the agent block.
+
+--- stderr ---
+Reading API key from stdin...
+Successfully logged in
